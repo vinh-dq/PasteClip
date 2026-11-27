@@ -266,7 +266,7 @@ final class NoteTextView: NSTextView {
             withAttributes: [.font: font, .foregroundColor: NSColor.tertiaryLabelColor])
     }
 
-    /// The length of a task, bullet or quote marker (and its line's start) when `location` is inside it.
+    /// The length of a task, bullet, quote or heading marker (and its line's start) when `location` is inside it.
     private func hiddenMarker(at location: Int) -> (start: Int, end: Int)? {
         let ns = string as NSString
         guard location <= ns.length else { return nil }
@@ -274,7 +274,7 @@ final class NoteTextView: NSTextView {
         var line = ns.substring(with: lineRange)
         if line.hasSuffix("\n") { line.removeLast() }
         switch NoteMarkdown.style(of: line) {
-        case .task?, .bullet?, .quote?:
+        case .task?, .bullet?, .quote?, .heading?:
             return (lineRange.location, lineRange.location + NoteMarkdown.markerLength(of: line))
         default: return nil
         }
@@ -395,6 +395,20 @@ final class NoteTextView: NSTextView {
     }
 
     override func insertNewline(_ sender: Any?) {
+        // A break inside a styled span closes it and reopens it on the next line, so both halves keep the
+        // style; one inside a hidden mark moves out of it, or it would tear the span and show the raw marks.
+        if settings?.notesMarkdown != false, let (line, range) = currentLine(),
+           let split = NoteStyler.split(in: line, at: selectedRange().location - range.location) {
+            var prefix = ""
+            if case .insert(let marker) = NoteMarkdown.continuation(afterLine: line) { prefix = marker }
+            let at = NSRange(location: range.location + split.range.location, length: split.range.length)
+            insertText(split.close + "\n" + prefix + split.open, replacementRange: at)
+            return
+        }
+        if settings?.notesMarkdown != false, let (line, range) = currentLine(),
+           let edge = NoteStyler.edgeOutsideSpan(in: line, at: selectedRange().location - range.location) {
+            setSelectedRange(NSRange(location: range.location + edge, length: 0))
+        }
         guard settings?.notesMarkdown != false, let (line, range) = currentLine(),
               selectedRange().location == range.location + (line as NSString).length else { return super.insertNewline(sender) }
         switch NoteMarkdown.continuation(afterLine: line) {
@@ -469,12 +483,18 @@ final class NoteTextView: NSTextView {
         return NSRange(location: lineRange.location, length: (line as NSString).length)
     }
 
-    /// The pointer is an arrow over a task's box (it clicks like a button) and an open hand over a grip or
+    /// The pointer is an arrow over the floating bars and over a task's box (it clicks like a button) and an open hand over a grip or
     /// a bullet (it drags). True when it took the event: the text view's own handling would put the
     /// text bar back on every move.
     private func showsBoxCursor(for event: NSEvent) -> Bool {
         let point = convert(event.locationInWindow, from: nil)
         updateHover(at: point)
+        // The format bar and the slash menu float over the text: they get the arrow, not the text bar.
+        if [selectionHost, slashHost].contains(where: { $0?.frame.contains(point) == true }) {
+            NSCursor.arrow.set()
+            arrowShown = true
+            return true
+        }
         if taskBox(at: point) != nil {
             NSCursor.arrow.set()
             arrowShown = true
@@ -828,7 +848,6 @@ struct NoteTextEditor: NSViewRepresentable {
         let settings: AppSettings
         var onChange: (String) -> Void
         var styleKey = ""
-        var lastSelection = NSRange(location: 0, length: 0)
 
         init(settings: AppSettings, onChange: @escaping (String) -> Void) {
             self.settings = settings
@@ -840,7 +859,7 @@ struct NoteTextEditor: NSViewRepresentable {
             let whole = NSRange(location: 0, length: storage.length)
             storage.beginEditing()
             if whole.length == 0 { storage.endEditing(); return }
-            NoteStyler.apply(to: storage, range: whole, settings: settings, active: view?.selectedRange() ?? NSRange(location: 0, length: 0))
+            NoteStyler.apply(to: storage, range: whole, settings: settings)
             storage.endEditing()
             view?.typingAttributes = [.font: settings.notesBodyFont, .foregroundColor: NSColor.labelColor]
         }
@@ -848,26 +867,12 @@ struct NoteTextEditor: NSViewRepresentable {
         func textStorage(_ storage: NSTextStorage, didProcessEditing actions: NSTextStorageEditActions,
                          range: NSRange, changeInLength delta: Int) {
             guard actions.contains(.editedCharacters) else { return }
-            NoteStyler.apply(to: storage, range: range, settings: settings, active: view?.selectedRange() ?? range)
+            NoteStyler.apply(to: storage, range: range, settings: settings)
         }
 
-        /// Moving the caret to another line shows that line's markers and hides the old one's.
+        /// New text typed after a styled span shouldn't carry its style.
         func textViewDidChangeSelection(_ notification: Notification) {
-            guard let view, let storage = view.textStorage, storage.length > 0 else { return }
-            let ns = storage.string as NSString
-            let now = view.selectedRange()
-            let old = lastSelection
-            lastSelection = now
-            func lines(_ r: NSRange) -> NSRange {
-                let loc = min(r.location, ns.length)
-                return ns.lineRange(for: NSRange(location: loc, length: min(r.length, ns.length - loc)))
-            }
-            let a = lines(old), b = lines(now)
-            guard a != b else { return }
-            storage.beginEditing()
-            for r in [a, b] where r.location < ns.length { NoteStyler.apply(to: storage, range: r, settings: settings, active: now) }
-            storage.endEditing()
-            view.typingAttributes = [.font: settings.notesBodyFont, .foregroundColor: NSColor.labelColor]
+            view?.typingAttributes = [.font: settings.notesBodyFont, .foregroundColor: NSColor.labelColor]
         }
 
         func textDidChange(_ notification: Notification) {
