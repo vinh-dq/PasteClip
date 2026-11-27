@@ -44,16 +44,16 @@ enum NoteMarker: Int {
 
 /// Styles the Markdown of a note as it's typed. The text itself stays plain, so a note reads the
 /// same anywhere. Nothing raw gets in the way of reading: list markers become a box, a dot or a
-/// bar, and the other markers (`**`, `#`, `` ` ``…) are hidden, except on the line being edited,
-/// where they show dimmed so they can be changed.
+/// bar, and the other markers (`**`, `#`, `` ` ``…) are hidden, also on the line being edited: a
+/// styled span never turns back into raw Markdown when the caret lands in it.
 enum NoteStyler {
     private static let inline: [(NSRegularExpression, (inout [NSAttributedString.Key: Any], NSFont) -> Void)] = {
         func rx(_ p: String) -> NSRegularExpression { try! NSRegularExpression(pattern: p) }
         return [
-            (rx(#"(\*\*)(?=\S)(.+?)(?<=\S)(\*\*)"#), { a, f in a[.font] = NSFontManager.shared.convert(f, toHaveTrait: .boldFontMask) }),
-            (rx(#"(?<![\*\w])(\*)(?=[^\s\*])(.+?)(?<=[^\s\*])(\*)(?![\*\w])"#), { a, f in a[.font] = NSFontManager.shared.convert(f, toHaveTrait: .italicFontMask) }),
-            (rx(#"(~~)(?=\S)(.+?)(?<=\S)(~~)"#), { a, _ in a[.strikethroughStyle] = NSUnderlineStyle.single.rawValue }),
-            (rx(#"(==)(?=\S)(.+?)(?<=\S)(==)"#), { a, _ in a[.backgroundColor] = NSColor.systemYellow.withAlphaComponent(0.4) }),
+            (rx(#"(\*\*)(?=\S)(.+?)(\*\*)"#), { a, f in a[.font] = NSFontManager.shared.convert(f, toHaveTrait: .boldFontMask) }),
+            (rx(#"(?<![\*\w])(\*)(?=[^\s\*])(.+?)(\*)(?![\*\w])"#), { a, f in a[.font] = NSFontManager.shared.convert(f, toHaveTrait: .italicFontMask) }),
+            (rx(#"(~~)(?=\S)(.+?)(~~)"#), { a, _ in a[.strikethroughStyle] = NSUnderlineStyle.single.rawValue }),
+            (rx(#"(==)(?=\S)(.+?)(==)"#), { a, _ in a[.backgroundColor] = NSColor.systemYellow.withAlphaComponent(0.4) }),
             (rx(#"(`)([^`\n]+)(`)"#), { a, f in
                 a[.font] = NSFont.monospacedSystemFont(ofSize: f.pointSize * 0.92, weight: .regular)
                 a[.backgroundColor] = NSColor.labelColor.withAlphaComponent(0.09) }),
@@ -72,18 +72,61 @@ enum NoteStyler {
         }
     }
 
+    /// Where a caret at `offset` in `line` should stand to break the line without cutting a styled span:
+    /// inside a hidden marker (or at the edge of the text next to it) a break would leave `==a` and `==`
+    /// on two lines, so it goes to the far side of that marker. Nil when no hidden marker is involved.
+    static func edgeOutsideSpan(in line: String, at offset: Int) -> Int? {
+        let ns = line as NSString
+        for (regex, _) in inline {
+            for m in regex.matches(in: line, range: NSRange(location: 0, length: ns.length)) {
+                let open = m.range(at: 1), close = m.range(at: 3)
+                let textStart = open.location + open.length
+                if offset >= close.location, offset < close.location + close.length { return close.location + close.length }
+                if offset > open.location, offset <= textStart { return open.location }
+                // Only spaces between the caret and a mark: the break goes outside the span.
+                if offset > textStart, offset < close.location {
+                    let left = ns.substring(with: NSRange(location: textStart, length: offset - textStart))
+                    let right = ns.substring(with: NSRange(location: offset, length: close.location - offset))
+                    if left.allSatisfy({ $0 == " " }) { return open.location }
+                    if right.allSatisfy({ $0 == " " }) { return close.location + close.length }
+                }
+            }
+        }
+        return nil
+    }
+
+    /// How to break a line in the middle of a styled span (`==a|b==`) so both halves keep the style:
+    /// replace `range` (the caret and the spaces around it) with `close`, the break and `open`. The
+    /// spaces go, as a mark can't touch a space (`==a ==` isn't a span). Nil when `offset` isn't inside
+    /// the text of a span, or one side would be empty.
+    static func split(in line: String, at offset: Int) -> (range: NSRange, close: String, open: String)? {
+        let ns = line as NSString
+        for (regex, _) in inline {
+            for m in regex.matches(in: line, range: NSRange(location: 0, length: ns.length)) {
+                let open = m.range(at: 1), close = m.range(at: 3)
+                let textStart = open.location + open.length
+                guard offset > textStart, offset < close.location else { continue }
+                var from = offset, to = offset
+                while from > textStart, ns.character(at: from - 1) == 32 { from -= 1 }
+                while to < close.location, ns.character(at: to) == 32 { to += 1 }
+                guard from > textStart, to < close.location else { return nil }
+                return (NSRange(location: from, length: to - from), ns.substring(with: close), ns.substring(with: open))
+            }
+        }
+        return nil
+    }
+
     static func indentUnit(fontSize: CGFloat) -> CGFloat { fontSize * 1.3 }
 
-    /// Restyles the paragraphs touching `range`. `active` is the selection: its lines show their markers.
-    static func apply(to storage: NSTextStorage, range: NSRange, settings: AppSettings, active: NSRange) {
+    /// Restyles the paragraphs touching `range`.
+    static func apply(to storage: NSTextStorage, range: NSRange, settings: AppSettings) {
         let text = storage.string as NSString
         guard text.length > 0 else { return }
         let font = settings.notesBodyFont
         let start = min(range.location, text.length - 1)
         let paragraphs = text.paragraphRange(for: NSRange(location: start, length: max(0, min(range.length, text.length - start))))
         text.enumerateSubstrings(in: paragraphs, options: [.byParagraphs, .substringNotRequired]) { _, lineRange, _, _ in
-            let isActive = active.location <= lineRange.location + lineRange.length && active.location + active.length >= lineRange.location
-            style(storage, text.substring(with: lineRange), lineRange, font, settings.notesMarkdown, isActive)
+            style(storage, text.substring(with: lineRange), lineRange, font, settings.notesMarkdown)
         }
     }
 
@@ -99,7 +142,7 @@ enum NoteStyler {
         storage.addAttributes([.font: NSFont.systemFont(ofSize: 0.1), .foregroundColor: NSColor.clear], range: range)
     }
 
-    private static func style(_ storage: NSTextStorage, _ line: String, _ range: NSRange, _ font: NSFont, _ markdown: Bool, _ active: Bool) {
+    private static func style(_ storage: NSTextStorage, _ line: String, _ range: NSRange, _ font: NSFont, _ markdown: Bool) {
         let para = NSMutableParagraphStyle()
         para.lineSpacing = 3
         var base: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: NSColor.labelColor, .paragraphStyle: para]
@@ -148,7 +191,7 @@ enum NoteStyler {
             case .numbered:
                 storage.addAttribute(.foregroundColor, value: NSColor.secondaryLabelColor, range: mr)
             case .heading:
-                if active { storage.addAttribute(.foregroundColor, value: NSColor.tertiaryLabelColor, range: mr) } else { hide(storage, mr) }
+                hide(storage, mr)
             }
         }
         for m in links.matches(in: line, range: NSRange(location: 0, length: (line as NSString).length)) {
@@ -167,9 +210,17 @@ enum NoteStyler {
                 var a: [NSAttributedString.Key: Any] = [:]
                 attrs(&a, (storage.attribute(.font, at: whole.location, effectiveRange: nil) as? NSFont) ?? font)
                 storage.addAttributes(a, range: whole)
+                // Spaces before the closing mark belong to the span's text, but they aren't painted.
+                let content = (line as NSString).substring(with: m.range(at: 2))
+                let trailing = content.count - (content.replacingOccurrences(of: #"\s+$"#, with: "", options: .regularExpression)).count
+                if trailing > 0 {
+                    let r = NSRange(location: range.location + m.range(at: 2).location + m.range(at: 2).length - trailing, length: trailing)
+                    storage.removeAttribute(.backgroundColor, range: r)
+                    storage.removeAttribute(.strikethroughStyle, range: r)
+                }
                 for g in [1, 3] {
                     let r = NSRange(location: range.location + m.range(at: g).location, length: m.range(at: g).length)
-                    if active { storage.addAttribute(.foregroundColor, value: NSColor.tertiaryLabelColor, range: r) } else { hide(storage, r) }
+                    hide(storage, r)
                 }
             }
         }
