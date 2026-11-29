@@ -181,6 +181,24 @@ Removed in 1.9.0. History and pinboards stay on this Mac.
 | 14.8b | The first time Notes starts with no notes (a new install, or an update that brings Notes), five welcome notes are added: Welcome to Notes (the bar), Type / for formats, Checklist, Keys worth knowing, Save a clip as a note. They are ordinary notes, and deleting them doesn't bring them back | ✅ |
 | 14.9 | Not done: images in notes, rich text beyond Markdown, hiding the bar in chosen apps, encrypted or iCloud-synced notes | ⬜ |
 
+## 15. Timer
+
+| # | Requirement | Status |
+|---|---|---|
+| 15.1 | Settings → Timer (on by default): show timers above the Dock, play a sound when one ends (on), the New timer shortcut (⌥⌘T). A small glass "+" sits at the bottom left of the main screen's usable area, and a ring per running task beside it; the window is only as big as what it shows | ✅ |
+| 15.2 | A task has a name, a length (1 minute to 24 hours) and an end time; it is kept as the end time, so it stays right across sleep and relaunch, and is saved with the history in `timers.json` beside the notes | ✅ |
+| 15.3 | "+" (or ⌥⌘T) opens a pill to add a task: a length (1 min to start), a name, and an arrow (or Return) to add it; "+" turns into "×" to cancel (or Esc). There is no popup. Several tasks can run at once, each with its own ring showing the minutes left | ✅ |
+| 15.4 | Clicking a ring opens the pill for that task (clicking it again closes it): the minutes left, when it ends, and a handle. Pointing at a ring shows its name and the time it ends, and, with the pill open, a small × (cancel) and ✓ (done) on its corners | ✅ |
+| 15.5 | Dragging the length (the minutes, or the handle) sets it: a minute per 10 points at first, faster further out so a whole day fits in one screen width; the pill stretches after the pointer, narrowing in the middle while both ends keep their size, and springs back when let go; the trackpad ticks once per minute (a stronger tick on the hour) | ✅ |
+| 15.6 | Clicking the end time lets a time be typed (16:30, 1630, 9h05, 4:30pm); a time that has passed today means tomorrow, a time more than 24 hours off is refused (shown red). Esc or an empty Return leaves it | ✅ |
+| 15.7 | A task that falls due opens its pill (wide enough for the whole of Snooze +5 and Done), plays a sound (if on) and sends a notification. Notifications are asked for the first time a timer is added | ✅ |
+| 15.8 | Done and cancelled tasks go to the first tab of the notes bar, "Timer"; pointing at it lists them newest first with ✓ (done) or × (cancelled), the length and when they finished. The tab is shown while Timer is on; the last 200 are kept. Clicking the tab opens a glass window beside the bar with every one of them, a delete button on each (on hover), Clear All, and Esc or a click elsewhere to close | ✅ |
+| 15.8b | The widget is 80% of its first size by default (Settings → Timer → Size, 60–120%). Dragging the "+" or a ring moves it to any place on any screen; the place is remembered and kept inside the screen it is on; Settings → Position resets it to the bottom left | ✅ |
+| 15.8c | A click in another app, or switching to one, folds the pill back to the rings (a name being typed is dropped), so the bar never stays over the work | ✅ |
+| 15.8d | Placed on the right half of a screen, the widget is mirrored and opens to the left, so it can sit at the bottom right beside the Dock; it can go down to the screen's very bottom. A ring shows the minutes left, or hours once that is four digits (1437 → 24h) | ✅ |
+| 15.8e | The widget is dark glass by default whatever the system looks like (Settings → Timer → Dark glass; off follows the system), so it reads on light desktops. A ring under a minute left turns red, and a task that has run out shows a full red ring with a red "!". Pointing at a ring shows its name in a small window of its own above it (taking no mouse, so the widget's window never changes size while pointed at), even at the screen's edge. The glass is 15% less see-through (a shade under it) and the red is a soft coral. Rings and the "+" keep one size, the pill only fades in and out, in the same place on either side of the screen (the room for it is always there, so nothing moves), and the widget is redrawn only when a minute number changes or a task is under two minutes. The widget's window is wide enough for the open bar and never changes size (opening, folding, adding or removing a task can't make it flash); it takes the mouse only while the pointer is on the widget, so clicks elsewhere reach the app underneath | ✅ |
+| 15.9 | Not planned: scheduled and repeating reminders, pause, keys for Snooze and Done on the widget, buttons on the notification | ⬜ |
+
 ## Architecture
 
 ```

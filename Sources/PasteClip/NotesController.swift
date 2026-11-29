@@ -61,6 +61,8 @@ final class NotesEdgeBar {
     private var holdOpenUntil = Date.distantPast
     /// Height of the strip for the notes now, kept so that watching the pointer costs no more than a comparison.
     private var stripHeight = NotesEdgeView.columnHeight(count: 0)
+    /// One more row when the Timer tab is shown.
+    private var extraRows: Int { controller.settings.timerEnabled && controller.timers != nil ? 1 : 0 }
 
     init(controller: NotesController, screen: NSScreen) {
         self.controller = controller
@@ -82,7 +84,10 @@ final class NotesEdgeBar {
             onColor: { [controller] id, color in controller.store.setColor(id, color) },
             onArchive: { [controller] id in controller.archive(id) },
             onDelete: { [controller] id in controller.delete(id) },
-            onCopy: { [controller] id in controller.copyText(id) }))
+            onCopy: { [controller] id in controller.copyText(id) },
+            timers: controller.timers,
+            onTimerHover: { [weak self] inside in guard let self else { return }; controller.timerTabHover(inside, bar: self) },
+            onTimerOpen: { [weak self] in guard let self else { return }; controller.showTimerHistory(beside: self) }))
         // A menu opened from a tab keeps the bar open while it's showing.
         for (name, tracking) in [(NSMenu.didBeginTrackingNotification, true), (NSMenu.didEndTrackingNotification, false)] {
             observers.append(NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
@@ -126,7 +131,7 @@ final class NotesEdgeBar {
     }
 
     func refit() {
-        stripHeight = NotesEdgeView.columnHeight(count: controller.store.active.count)
+        stripHeight = NotesEdgeView.columnHeight(count: controller.store.active.count + extraRows)
         panel.setFrame(frame(), display: true)
     }
 
@@ -279,6 +284,9 @@ final class NotesController {
     private var previewNote: Note?
     private var hideWork: DispatchWorkItem?
     private var listPanel: NotesPanel?
+    private var timerHistoryPanel: NotesPanel?
+    private var timerHistoryHalo: GlowHalo?
+    private let timerHistoryTone = GlowTone()
     private var listHalo: GlowHalo?
     private let listModel = NotesListModel()
     private let listTone = GlowTone()
@@ -286,9 +294,13 @@ final class NotesController {
     private var toastHalo: GlowHalo?
     private let toastTone = GlowTone()
 
-    init(store: NoteStore, settings: AppSettings) {
+    /// The timers whose history is the first tab of the bar.
+    let timers: TimerStore?
+
+    init(store: NoteStore, settings: AppSettings, timers: TimerStore? = nil) {
         self.store = store
         self.settings = settings
+        self.timers = timers
         previewPanel = NotesPanel(size: NSSize(width: NotePreviewView.width, height: 120), allowsKey: false, fullScreen: true)
         previewPanel.ignoresMouseEvents = true
         previewPanel.alphaValue = 0
@@ -300,6 +312,7 @@ final class NotesController {
             settings.$notesPlacement.map { _ in }.eraseToAnyPublisher(),
             settings.$notesOnAllScreens.map { _ in }.eraseToAnyPublisher(),
             settings.$notesShowInFullScreen.map { _ in }.eraseToAnyPublisher(),
+            settings.$timerEnabled.map { _ in }.eraseToAnyPublisher(),
             settings.$hideDuringScreenSharing.map { _ in }.eraseToAnyPublisher(),
             NotificationCenter.default.publisher(for: NSApplication.didChangeScreenParametersNotification).map { _ in }.eraseToAnyPublisher(),
         ]
@@ -377,6 +390,72 @@ final class NotesController {
         if wasShown { previewPanel.alphaValue = 1 } else {
             NSAnimationContext.runAnimationGroup { $0.duration = 0.12; previewPanel.animator().alphaValue = 1 }
         }
+    }
+
+    /// The Timer tab: the pointer on it shows the finished timers beside the bar, like a note's preview.
+    func timerTabHover(_ inside: Bool, bar: NotesEdgeBar) {
+        bar.model.timerHot = inside
+        guard inside, let timers, !hasEditor(on: bar) else { hidePreviewSoon(); return }
+        hideWork?.cancel()
+        hideWork = nil
+        previewNote = nil
+        previewID = Self.timerPreviewID
+        previewToken += 1
+        let wasShown = previewPanel.isVisible && previewPanel.alphaValue > 0.5
+        let hosting = rounded(TimerHistoryPreview(store: timers, tone: previewTone), radius: TimerHistoryPreview.cornerRadius)
+        previewPanel.contentView = hosting
+        hosting.layoutSubtreeIfNeeded()
+        let size = NSSize(width: TimerHistoryPreview.width, height: min(hosting.fittingSize.height, 460))
+        let barFrame = bar.frame()
+        let visible = bar.screen.visibleFrame
+        let x = settings.notesEdge == .right ? barFrame.minX - size.width - 10 : barFrame.maxX + 10
+        // Level with the first row, where the tab is.
+        let y = min(max(barFrame.maxY - NotesEdgeView.padding - NotesEdgeView.rowHeight - size.height + 40, visible.minY + 10), visible.maxY - size.height - 10)
+        previewPanel.sharingType = settings.hideDuringScreenSharing ? .none : .readOnly
+        previewPanel.setFrame(NSRect(x: x, y: y, width: size.width, height: size.height), display: true)
+        previewPanel.orderFrontRegardless()
+        previewHalo?.cornerRadius = TimerHistoryPreview.cornerRadius
+        previewHalo?.syncVisibility()
+        if wasShown { previewPanel.alphaValue = 1 } else {
+            NSAnimationContext.runAnimationGroup { $0.duration = 0.12; previewPanel.animator().alphaValue = 1 }
+        }
+    }
+
+    private static let timerPreviewID = UUID()
+
+    /// Clicking the Timer tab opens every finished task beside the bar, with a delete button on each.
+    func showTimerHistory(beside bar: NotesEdgeBar) {
+        guard let timers else { return }
+        hidePreview()
+        listPanel?.orderOut(nil)
+        if timerHistoryPanel == nil {
+            let panel = NotesPanel(size: TimerHistoryList.size, allowsKey: true, fullScreen: true)
+            panel.onEscape = { [weak self] in self?.closeTimerHistory() }
+            panel.contentView = rounded(TimerHistoryList(store: timers, tone: timerHistoryTone,
+                                                         onClose: { [weak self] in self?.closeTimerHistory() }),
+                                        radius: TimerHistoryList.cornerRadius)
+            timerHistoryHalo = GlowHalo(around: panel, kind: .panel, cornerRadius: TimerHistoryList.cornerRadius, tone: timerHistoryTone)
+            NotificationCenter.default.addObserver(forName: NSWindow.didResignKeyNotification, object: panel, queue: .main) {
+                [weak self] _ in self?.closeTimerHistory()
+            }
+            timerHistoryPanel = panel
+        }
+        guard let panel = timerHistoryPanel else { return }
+        let size = TimerHistoryList.size
+        let barFrame = bar.frame()
+        let visible = bar.screen.visibleFrame
+        let x = settings.notesEdge == .right ? barFrame.minX - size.width - 10 : barFrame.maxX + 10
+        let y = min(max(bar.stripMidY - size.height / 2, visible.minY + 10), visible.maxY - size.height - 10)
+        panel.sharingType = settings.hideDuringScreenSharing ? .none : .readOnly
+        panel.setFrame(NSRect(x: x, y: y, width: size.width, height: size.height), display: true)
+        panel.makeKeyAndOrderFront(nil)
+        timerHistoryHalo?.syncVisibility()
+        bar.model.current = nil
+    }
+
+    private func closeTimerHistory() {
+        timerHistoryPanel?.orderOut(nil)
+        timerHistoryHalo?.syncVisibility()
     }
 
     private func hidePreview() {

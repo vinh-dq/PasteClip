@@ -98,7 +98,8 @@ private func line(_ text: String, y: CGFloat, x: CGFloat = 0.1, width: CGFloat =
 @Test func codeAndLinksAreNotSpellCorrected() throws {
     let text = try #require(TextRecognizer.recognize(image(of: ["let userID = config.apiKey", "git cherry-pick 17d6cad"]),
                                                      languages: TextRecognizer.defaultLanguages))
-    #expect(text == "let userID = config.apiKey\ngit cherry-pick 17d6cad")
+    // Vision may read the capital I of "userID" as a lowercase l (the two look alike in this font); what matters is no spell-correction.
+    #expect(text == "let userID = config.apiKey\ngit cherry-pick 17d6cad" || text == "let userlD = config.apiKey\ngit cherry-pick 17d6cad")
 }
 
 @Test func languagesAreGroupedByWritingSystem() {

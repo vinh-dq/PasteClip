@@ -1,0 +1,539 @@
+import AppKit
+import PasteClipCore
+import SwiftUI
+
+/// What the widget shows and what the person is doing in it. The controller changes it for the
+/// things that come from outside (a task falling due, the shortcut).
+/// The pill's drag: how far it is pulled, and the minutes it started from.
+final class PillDrag: ObservableObject {
+    @Published var pull: CGFloat = 0
+    @Published var dragging = false
+    var start = 0
+    var last = 0
+}
+
+final class TimerModel: ObservableObject {
+    @Published var now = Date()
+    /// The task whose bar is open beside the rings.
+    @Published var open: UUID?
+    @Published var adding = false
+    @Published var addMinutes = 1
+    @Published var draft = ""
+    @Published var editingEnd = false
+    @Published var endText = ""
+    @Published var endInvalid = false
+    /// The widget sits on the right half of a screen, so it opens to the left (everything mirrored).
+    @Published var rightSide = false
+
+    var barVisible: Bool { adding || open != nil }
+}
+
+struct TimerActions {
+    var add: () -> Void
+    var finish: (UUID, TimerOutcome) -> Void
+    var snooze: (UUID) -> Void
+    var setMinutes: (UUID, Int) -> Void
+    /// False when the text isn't a time between a minute and a day away.
+    var setEnd: (UUID, String) -> Bool
+    /// The widget is dragged by its "+" or a ring: the controller follows the pointer.
+    var moved: () -> Void
+    var moveEnded: () -> Void
+    /// The pointer is on a ring (or has left it): the name shows in a small window of its own.
+    var hover: (UUID?) -> Void
+}
+
+/// The pill: both ends keep their height, the middle narrows as it is pulled long, like clay.
+struct ClayShape: Shape {
+    var pull: CGFloat
+
+    var animatableData: CGFloat {
+        get { pull }
+        set { pull = newValue }
+    }
+
+    func path(in rect: CGRect) -> Path {
+        let w = rect.width, h = rect.height, r = h / 2
+        let waist = min(1, max(0, pull / 150)) * 7
+        var p = Path()
+        p.move(to: CGPoint(x: r, y: 0))
+        p.addQuadCurve(to: CGPoint(x: w - r, y: 0), control: CGPoint(x: w / 2, y: 2 * waist))
+        p.addArc(center: CGPoint(x: w - r, y: r), radius: r, startAngle: .degrees(-90), endAngle: .degrees(90), clockwise: false)
+        p.addQuadCurve(to: CGPoint(x: r, y: h), control: CGPoint(x: w / 2, y: h - 2 * waist))
+        p.addArc(center: CGPoint(x: r, y: r), radius: r, startAngle: .degrees(90), endAngle: .degrees(270), clockwise: false)
+        p.closeSubpath()
+        return p
+    }
+}
+
+private extension View {
+    /// Liquid Glass in `shape`, lit from above like the app's other glass; a blur before macOS 26.
+    @ViewBuilder
+    func timerGlass<S: Shape>(_ shape: S, light: Bool) -> some View {
+        let rim = LinearGradient(gradient: TopLight.rim(light: light), startPoint: .top, endPoint: .bottom)
+        // A shade under the glass makes it 15% less see-through, so the rings read on any desktop.
+        let under = shape.fill(light ? Color.white.opacity(0.15) : Color.black.opacity(0.15))
+        if #available(macOS 26.0, *) {
+            background(under).glassEffect(Glass.regular, in: shape).overlay(shape.stroke(rim, lineWidth: 1).allowsHitTesting(false))
+        } else {
+            background(under).background(shape.fill(.ultraThinMaterial)).overlay(shape.stroke(rim, lineWidth: 1).allowsHitTesting(false))
+        }
+    }
+}
+
+enum TimerHaptics {
+    static func tick(strong: Bool = false) {
+        NSHapticFeedbackManager.defaultPerformer.perform(strong ? .levelChange : .alignment, performanceTime: .now)
+    }
+}
+
+/// The widget at the screen's bottom edge: a "+" to add, a ring per task, and, for the task that was
+/// clicked (or while adding), a pill to set its time.
+struct TimerWidget: View {
+    /// One size for rings and the "+", so opening the bar changes nothing but the pill and nothing is resized.
+    static let ringSize: CGFloat = 46
+    /// Under a minute left, the ring turns red.
+    static let urgent = Color(red: 0.93, green: 0.44, blue: 0.42)
+    static let ringPad: CGFloat = 5
+    static let barHeight: CGFloat = 52
+    static let pillWidth: CGFloat = 284
+    static let pillWidthAdding: CGFloat = 380
+    /// Wide enough for Snooze and Done.
+    static let pillWidthDue: CGFloat = 440
+    /// Room the pill may be pulled into.
+    static let stretch: CGFloat = 190
+
+    @ObservedObject var store: TimerStore
+    @ObservedObject var model: TimerModel
+    @ObservedObject var settings: AppSettings
+    let actions: TimerActions
+    @Environment(\.colorScheme) private var scheme
+    private var light: Bool { scheme == .light }
+
+    var body: some View {
+        HStack(spacing: 0) {
+            plusButton
+            ForEach(store.tasks) { task in
+                TimerRing(task: task, now: model.now, barOpen: model.barVisible, selected: model.open == task.id && !model.adding,
+                          light: scheme == .light,
+                          onTap: { toggle(task.id) },
+                          onHover: { actions.hover($0 ? task.id : nil) },
+                          onFinish: { actions.finish(task.id, $0) },
+                          onMove: actions.moved, onMoveEnd: actions.moveEnded)
+            }
+            // The room for the pill is always there, so opening it moves nothing, on either side: it only fades in.
+            ZStack(alignment: .leading) {
+                if model.barVisible {
+                    TimerPill(store: store, model: model, actions: actions, light: scheme == .light)
+                        .transition(.opacity)
+                }
+            }
+            .frame(width: Self.pillWidthDue + Self.stretch, height: Self.barHeight, alignment: .leading)
+            .padding(.leading, Self.ringPad)
+            .allowsHitTesting(model.barVisible)
+        }
+        .padding(.bottom, 4)
+        // .bottomLeading flips with the layout direction, so it is the widget's outer edge on either side.
+        .scaleEffect(CGFloat(settings.timerScale), anchor: .bottomLeading)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
+        .environment(\.layoutDirection, model.rightSide ? .rightToLeft : .leftToRight)
+        .animation(.easeOut(duration: 0.18), value: model.barVisible)
+    }
+
+    /// Dragging a ring or the "+" moves the whole widget; a click still opens or adds.
+    private var moveGesture: some Gesture {
+        DragGesture(minimumDistance: 8, coordinateSpace: .global)
+            .onChanged { _ in actions.moved() }
+            .onEnded { _ in actions.moveEnded() }
+    }
+
+    private func toggle(_ id: UUID) {
+        if model.adding { model.adding = false }
+        model.editingEnd = false
+        model.open = model.open == id ? nil : id
+    }
+
+    private var plusButton: some View {
+        Button {
+            model.editingEnd = false
+            if model.adding { model.adding = false } else {
+                model.draft = ""
+                model.addMinutes = 1
+                model.adding = true
+            }
+        } label: {
+            Image(systemName: "plus").font(.system(size: 17, weight: .semibold))
+                .rotationEffect(.degrees(model.adding ? 45 : 0))
+                .frame(width: Self.ringSize, height: Self.ringSize)
+                .timerGlass(Circle(), light: light)
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .focusable(false)
+        .simultaneousGesture(moveGesture)
+        .padding(Self.ringPad)
+        .help(model.adding ? "Cancel" : "New timer")
+        .animation(.easeOut(duration: 0.18), value: model.adding)
+    }
+}
+
+/// One task's ring: minutes left in the middle. The pointer on it shows the name and the time it ends,
+/// and, with the bar open, a small ✕ (cancel) and ✓ (done) on its corners.
+private struct TimerRing: View {
+    let task: TimerTask
+    let now: Date
+    let barOpen: Bool
+    let selected: Bool
+    let light: Bool
+    let onTap: () -> Void
+    let onHover: (Bool) -> Void
+    let onFinish: (TimerOutcome) -> Void
+    let onMove: () -> Void
+    let onMoveEnd: () -> Void
+    @StateObject private var hoverState = ViewState(false)
+    private var hover: Bool { hoverState.value }
+
+    var body: some View {
+        let size = TimerWidget.ringSize
+        let due = task.isDue(at: now)
+        let urgent = task.remaining(at: now) < 60
+        ZStack {
+            Circle().stroke(Color.primary.opacity(0.16), lineWidth: 3.5)
+            // A task that has run out shows a full red ring, so it reads as ended and not as empty.
+            Circle().trim(from: 0, to: due ? 1 : task.progress(at: now))
+                .stroke(urgent ? TimerWidget.urgent : Color.primary, style: StrokeStyle(lineWidth: 3.5, lineCap: .round))
+                .rotationEffect(.degrees(-90))
+            Text(verbatim: due ? "!" : TimerMath.ringLabel(minutes: task.minutesLeft(at: now)))
+                .font(.system(size: 14.5, weight: .semibold)).monospacedDigit()
+                .foregroundStyle(urgent ? TimerWidget.urgent : Color.primary)
+                .lineLimit(1).minimumScaleFactor(0.6)
+                .padding(.horizontal, 6)
+        }
+        .padding(2)
+        .frame(width: size, height: size)
+        .timerGlass(Circle(), light: light)
+        .overlay(Circle().strokeBorder(Color.accentColor.opacity(selected ? 0.75 : 0), lineWidth: 2))
+        .contentShape(Circle())
+        .onTapGesture(perform: onTap)
+        .simultaneousGesture(DragGesture(minimumDistance: 8, coordinateSpace: .global)
+            .onChanged { _ in onMove() }.onEnded { _ in onMoveEnd() })
+        .padding(TimerWidget.ringPad + 4)
+        .overlay(alignment: .topTrailing) { if hover && barOpen { badge("xmark", .primary, "Cancel timer") { onFinish(.cancelled) } } }
+        .overlay(alignment: .bottomTrailing) { if hover && barOpen { badge("checkmark", .green, "Done") { onFinish(.done) } } }
+        .padding(-4)
+        .onHover { hoverState.value = $0; onHover($0) }
+        .animation(.easeOut(duration: 0.12), value: hover)
+        .accessibilityLabel("\(task.name), \(task.minutesLeft(at: now)) minutes left")
+    }
+
+    private func badge(_ symbol: String, _ color: Color, _ help: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: symbol).font(.system(size: 9.5, weight: .bold)).foregroundStyle(color)
+                .frame(width: 20, height: 20)
+                .timerGlass(Circle(), light: light)
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .help(help)
+        .transition(.opacity.combined(with: .scale(scale: 0.7)))
+    }
+}
+
+/// The pill beside the rings. Running: the minutes left and when it ends (click the time to type another),
+/// with a handle to drag the length. Adding: the length, a name, and a send arrow. Due: Snooze and Done.
+private struct TimerPill: View {
+    @ObservedObject var store: TimerStore
+    @ObservedObject var model: TimerModel
+    let actions: TimerActions
+    let light: Bool
+
+    @StateObject private var drag = PillDrag()
+    @FocusState private var focus: Field?
+    private enum Field { case name, end }
+
+    private var task: TimerTask? { model.open.flatMap(store.task) }
+    private var due: Bool { !model.adding && (task?.isDue(at: model.now) ?? false) }
+    private var minutes: Int { model.adding ? model.addMinutes : (task?.minutesLeft(at: model.now) ?? 1) }
+    private var base: CGFloat { model.adding ? TimerWidget.pillWidthAdding : due ? TimerWidget.pillWidthDue : TimerWidget.pillWidth }
+
+    var body: some View {
+        let pull = drag.pull
+        let shape = ClayShape(pull: pull)
+        HStack(spacing: 12) {
+            durationCapsule
+            if due {
+                Spacer(minLength: 0)
+                capsule("Snooze +\(TimerMath.snoozeMinutes)") { if let id = task?.id { actions.snooze(id) } }
+                capsule("Done", prominent: true) { if let id = task?.id { actions.finish(id, .done) } }
+            } else if model.adding {
+                TextField("Task name", text: $model.draft)
+                    .environment(\.layoutDirection, .leftToRight)
+                    .textFieldStyle(.plain).font(.system(size: 17, weight: .medium))
+                    .focused($focus, equals: .name)
+                    .onSubmit(actions.add)
+                Button(action: actions.add) {
+                    Image(systemName: "arrow.up").font(.system(size: 14, weight: .bold))
+                        .foregroundStyle(model.draft.trimmingCharacters(in: .whitespaces).isEmpty ? .secondary : .primary)
+                }
+                .buttonStyle(.plain).focusable(false).help("Add timer (Return)")
+                handle
+            } else {
+                endLabel
+                Spacer(minLength: 0)
+                handle
+            }
+        }
+        .padding(.leading, 8).padding(.trailing, 18)
+        .frame(width: base + pull, height: TimerWidget.barHeight)
+        .timerGlass(shape, light: light)
+        .shadow(color: .black.opacity(0.18), radius: 14, y: 8)
+        .frame(width: TimerWidget.pillWidthDue + TimerWidget.stretch, height: TimerWidget.barHeight, alignment: .leading)
+        .animation(.easeOut(duration: 0.18), value: model.adding)
+        .onChange(of: model.adding) { _, adding in if adding { focusLater(.name) } }
+        .onChange(of: model.editingEnd) { _, editing in if editing { focusLater(.end) } }
+        .onAppear { if model.adding { focusLater(.name) } }
+    }
+
+    private func focusLater(_ field: Field) { DispatchQueue.main.async { focus = field } }
+
+    // MARK: Pieces
+
+    private var durationCapsule: some View {
+        HStack(spacing: 8) {
+            Image(systemName: due ? "bell.fill" : "timer").font(.system(size: 14)).foregroundStyle(due ? TimerWidget.urgent : Color.secondary)
+            Text(due ? "Time's up" : TimerMath.label(minutes: minutes))
+                .font(.system(size: 17, weight: .semibold)).monospacedDigit().lineLimit(1)
+        }
+        .padding(.horizontal, 14).frame(height: 36)
+        .fixedSize()
+        .background(Capsule().fill(Color.primary.opacity(0.1)))
+        .scaleEffect(x: 1, y: 1 - min(1, max(0, drag.pull / 150)) * 0.1)
+        .contentShape(Capsule())
+        .gesture(dragGesture)
+        .help("Drag to set the time")
+    }
+
+    @ViewBuilder
+    private var endLabel: some View {
+        if model.editingEnd {
+            // Starts empty with the current end time as the hint, so typing replaces it without selecting first.
+            TextField(task?.endsAt.formatted(.dateTime.hour(.twoDigits(amPM: .omitted)).minute(.twoDigits)) ?? "hh:mm", text: $model.endText)
+                .textFieldStyle(.plain).font(.system(size: 16, weight: .medium)).monospacedDigit()
+                .frame(width: 58)
+                .environment(\.layoutDirection, .leftToRight)
+                .focused($focus, equals: .end)
+                .foregroundStyle(model.endInvalid ? Color.red : Color.primary)
+                .onChange(of: model.endText) { _, _ in model.endInvalid = false }
+                .onSubmit {
+                    guard let id = task?.id else { return }
+                    if model.endText.trimmingCharacters(in: .whitespaces).isEmpty { model.editingEnd = false; return }
+                    if actions.setEnd(id, model.endText) { model.editingEnd = false } else { model.endInvalid = true }
+                }
+        } else if let task {
+            Button {
+                model.endText = ""
+                model.endInvalid = false
+                model.editingEnd = true
+            } label: {
+                Text("· " + task.endsAt.formatted(date: .omitted, time: .shortened))
+                    .font(.system(size: 16, weight: .medium)).monospacedDigit().foregroundStyle(.secondary)
+                    .lineLimit(1).fixedSize()
+            }
+            .buttonStyle(.plain).focusable(false)
+            .help("Click to type the time it ends, such as 16:30")
+        }
+    }
+
+    private var handle: some View {
+        HStack(spacing: 3) {
+            ForEach(0..<3, id: \.self) { _ in
+                Capsule().fill(Color.primary.opacity(drag.dragging ? 0.9 : 0.5)).frame(width: 3, height: drag.dragging ? 21 : 17)
+            }
+        }
+        .frame(width: 26, height: 36)
+        .contentShape(Rectangle())
+        .gesture(dragGesture)
+        .help("Drag to set the time")
+    }
+
+    private func capsule(_ title: String, prominent: Bool = false, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title).font(.system(size: 12.5, weight: .semibold)).lineLimit(1).fixedSize()
+                .foregroundStyle(prominent ? Color.white : Color.primary)
+                .padding(.horizontal, 12).frame(height: 30)
+                .background(Capsule().fill(prominent ? Color.accentColor : Color.primary.opacity(0.1)))
+        }
+        .buttonStyle(.plain).focusable(false)
+    }
+
+    // MARK: Dragging
+
+    /// Dragging the length: the pill stretches after the pointer and springs back when let go, and the
+    /// trackpad gives a tick for every minute. Measured on screen, since the handle moves with the pill.
+    private var dragGesture: some Gesture {
+        DragGesture(minimumDistance: 2, coordinateSpace: .global)
+            .onChanged { value in
+                if !drag.dragging {
+                    drag.dragging = true
+                    drag.start = minutes
+                    drag.last = minutes
+                    model.editingEnd = false
+                }
+                // Mirrored on the right half, where the pill opens to the left: pulling left lengthens.
+                let dx = value.translation.width * (model.rightSide ? -1 : 1)
+                withAnimation(.interactiveSpring(response: 0.14, dampingFraction: 0.86)) { drag.pull = min(170, max(-8, dx * 0.7)) }
+                let m = TimerMath.clampMinutes(drag.start + TimerMath.dragMinutes(distance: dx))
+                guard m != drag.last else { return }
+                drag.last = m
+                TimerHaptics.tick(strong: m % 60 == 0)
+                if model.adding { model.addMinutes = m } else if let id = task?.id { actions.setMinutes(id, m) }
+            }
+            .onEnded { _ in
+                drag.dragging = false
+                withAnimation(.spring(response: 0.5, dampingFraction: 0.42)) { drag.pull = 0 }
+            }
+    }
+}
+
+/// What the pointer on the Timer tab shows: the finished tasks, newest first.
+struct TimerHistoryPreview: View {
+    static let width: CGFloat = 300
+    static let cornerRadius: CGFloat = 22
+    static let rows = 12
+    @ObservedObject var store: TimerStore
+    let tone: GlowTone
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Timer history").font(.system(size: 14, weight: .semibold))
+            if store.history.isEmpty {
+                Text("Finished timers show up here.").font(.system(size: 12.5)).foregroundStyle(.secondary)
+            }
+            ForEach(store.history.prefix(Self.rows)) { record in
+                HStack(spacing: 8) {
+                    Image(systemName: record.outcome == .done ? "checkmark" : "xmark")
+                        .font(.system(size: 10.5, weight: .bold))
+                        .foregroundStyle(record.outcome == .done ? Color.green : Color.orange)
+                        .frame(width: 14)
+                    Text(record.name).font(.system(size: 13)).lineLimit(1)
+                    Text(TimerMath.label(minutes: record.minutes)).font(.system(size: 11.5)).foregroundStyle(.secondary).lineLimit(1)
+                    Spacer(minLength: 6)
+                    Text(Self.time(record.finishedAt)).font(.system(size: 11.5)).monospacedDigit().foregroundStyle(.secondary)
+                }
+            }
+        }
+        .padding(.horizontal, 18).padding(.vertical, 16)
+        .frame(width: Self.width, alignment: .topLeading)
+        .background(NoteGlassPlain(cornerRadius: Self.cornerRadius, tone: tone))
+    }
+
+    private static func time(_ date: Date) -> String {
+        Calendar.current.isDateInToday(date)
+            ? date.formatted(date: .omitted, time: .shortened)
+            : date.formatted(.dateTime.day().month(.abbreviated).hour().minute())
+    }
+}
+
+/// The window opened by clicking the Timer tab: every finished task, each with a button to delete it.
+struct TimerHistoryList: View {
+    static let size = NSSize(width: 360, height: 440)
+    static let cornerRadius: CGFloat = 22
+    @ObservedObject var store: TimerStore
+    let tone: GlowTone
+    let onClose: () -> Void
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 8) {
+                Text("Timer history").font(.system(size: 14, weight: .semibold))
+                Text("\(store.history.count)").font(.system(size: 12)).foregroundStyle(.secondary).monospacedDigit()
+                Spacer()
+                if !store.history.isEmpty {
+                    Button("Clear All") { store.clearHistory() }
+                        .buttonStyle(.plain).focusable(false)
+                        .font(.system(size: 12, weight: .medium)).foregroundStyle(.secondary)
+                        .padding(.horizontal, 10).frame(height: 26).glassCapsule()
+                }
+                Button(action: onClose) {
+                    Image(systemName: "xmark").font(.system(size: 10.5, weight: .bold)).frame(width: 26, height: 26).glassCircle()
+                }
+                .buttonStyle(.plain).focusable(false).help("Close (Esc)")
+            }
+            .padding(.horizontal, 16).padding(.top, 14).padding(.bottom, 8)
+            if store.history.isEmpty {
+                Spacer()
+                Text("Finished timers show up here.").font(.system(size: 13)).foregroundStyle(.secondary)
+                Spacer()
+            } else {
+                ScrollView {
+                    LazyVStack(spacing: 0) {
+                        ForEach(store.history) { record in
+                            TimerHistoryRow(record: record) { store.deleteRecord(record.id) }
+                        }
+                    }
+                    .padding(.horizontal, 8).padding(.bottom, 10)
+                }
+                .scrollIndicators(.never)
+            }
+        }
+        .frame(width: Self.size.width, height: Self.size.height)
+        .background(NoteGlassPlain(cornerRadius: Self.cornerRadius, tone: tone))
+    }
+}
+
+private struct TimerHistoryRow: View {
+    let record: TimerRecord
+    let onDelete: () -> Void
+    @StateObject private var hover = ViewState(false)
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Image(systemName: record.outcome == .done ? "checkmark" : "xmark")
+                .font(.system(size: 11, weight: .bold))
+                .foregroundStyle(record.outcome == .done ? Color.green : Color.orange)
+                .frame(width: 16)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(record.name).font(.system(size: 13.5, weight: .medium)).lineLimit(1)
+                Text(TimerMath.label(minutes: record.minutes) + (record.outcome == .cancelled ? " · cancelled" : ""))
+                    .font(.system(size: 11.5)).foregroundStyle(.secondary)
+            }
+            Spacer(minLength: 6)
+            Text(Self.time(record.finishedAt)).font(.system(size: 11.5)).monospacedDigit().foregroundStyle(.secondary)
+            Button(action: onDelete) {
+                Image(systemName: "trash").font(.system(size: 11.5)).foregroundStyle(.secondary).frame(width: 24, height: 24)
+            }
+            .buttonStyle(.plain).focusable(false).help("Delete")
+            .opacity(hover.value ? 1 : 0)
+        }
+        .padding(.horizontal, 10).padding(.vertical, 7)
+        .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Color.primary.opacity(hover.value ? 0.07 : 0)))
+        .contentShape(Rectangle())
+        .onHover { hover.value = $0 }
+        .animation(.easeOut(duration: 0.12), value: hover.value)
+    }
+
+    private static func time(_ date: Date) -> String {
+        Calendar.current.isDateInToday(date)
+            ? date.formatted(date: .omitted, time: .shortened)
+            : date.formatted(.dateTime.day().month(.abbreviated).hour().minute())
+    }
+}
+
+
+/// The name and end time of the ring the pointer is on, in a small window of its own so that the widget's window never changes.
+struct TimerTip: View {
+    let name: String
+    let end: Date
+    let light: Bool
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Text(name).font(.system(size: 12.5, weight: .semibold)).lineLimit(1)
+            Text("· " + end.formatted(date: .omitted, time: .shortened)).font(.system(size: 12.5)).foregroundStyle(.secondary).monospacedDigit()
+        }
+        .frame(maxWidth: 260)
+        .fixedSize()
+        .padding(.horizontal, 12).padding(.vertical, 6)
+        .timerGlass(Capsule(), light: light)
+        .padding(10)
+    }
+}
