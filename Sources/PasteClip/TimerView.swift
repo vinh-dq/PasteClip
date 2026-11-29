@@ -24,6 +24,8 @@ final class TimerModel: ObservableObject {
     @Published var endInvalid = false
     /// The widget sits on the right half of a screen, so it opens to the left (everything mirrored).
     @Published var rightSide = false
+    /// The "+N" list is held open by a click on the chip.
+    @Published var morePinned = false
 
     var barVisible: Bool { adding || open != nil }
 }
@@ -40,6 +42,9 @@ struct TimerActions {
     var moveEnded: () -> Void
     /// The pointer is on a ring (or has left it): the name shows in a small window of its own.
     var hover: (UUID?) -> Void
+    /// The pointer is on the "+N" chip or its list; a click on the chip keeps the list open.
+    var hoverMore: (Bool) -> Void
+    var toggleMore: () -> Void
 }
 
 /// The pill: both ends keep their height, the middle narrows as it is pulled long, like clay.
@@ -98,7 +103,7 @@ struct TimerWidget: View {
     static let pillWidth: CGFloat = 284
     static let pillWidthAdding: CGFloat = 380
     /// Wide enough for Snooze and Done.
-    static let pillWidthDue: CGFloat = 440
+    static let pillWidthDue: CGFloat = 352
     /// Room the pill may be pulled into.
     static let stretch: CGFloat = 190
 
@@ -112,7 +117,9 @@ struct TimerWidget: View {
     var body: some View {
         HStack(spacing: 0) {
             plusButton
-            ForEach(store.tasks) { task in
+            let layout = TimerLayout.visible(store.tasks, limit: settings.timerMaxVisible, byRemaining: settings.timerSortByRemaining,
+                                             pinned: model.open, now: model.now)
+            ForEach(layout.shown) { task in
                 TimerRing(task: task, now: model.now, barOpen: model.barVisible, selected: model.open == task.id && !model.adding,
                           light: scheme == .light,
                           onTap: { toggle(task.id) },
@@ -120,6 +127,7 @@ struct TimerWidget: View {
                           onFinish: { actions.finish(task.id, $0) },
                           onMove: actions.moved, onMoveEnd: actions.moveEnded)
             }
+            if layout.hidden > 0 { overflowChip(layout.hidden) }
             // The room for the pill is always there, so opening it moves nothing, on either side: it only fades in.
             ZStack(alignment: .leading) {
                 if model.barVisible {
@@ -146,8 +154,23 @@ struct TimerWidget: View {
             .onEnded { _ in actions.moveEnded() }
     }
 
+    /// The tasks past the limit are still running; they take a ring's place as others finish.
+    private func overflowChip(_ count: Int) -> some View {
+        Text(verbatim: "+\(count)")
+            .font(.system(size: 14, weight: .semibold, design: .rounded)).monospacedDigit()
+            .foregroundStyle(Color.primary.opacity(0.7))
+            .frame(width: Self.ringSize, height: Self.ringSize)
+            .timerGlass(Circle(), light: light)
+            .overlay(Circle().strokeBorder(Color.accentColor.opacity(model.morePinned ? 0.8 : 0), lineWidth: 1.25))
+            .contentShape(Circle())
+            .onTapGesture { actions.toggleMore() }
+            .onHover { actions.hoverMore($0) }
+            .padding(Self.ringPad)
+    }
+
     private func toggle(_ id: UUID) {
         if model.adding { model.adding = false }
+        model.morePinned = false
         model.editingEnd = false
         model.open = model.open == id ? nil : id
     }
@@ -539,5 +562,100 @@ struct TimerTip: View {
         .padding(.horizontal, 12).padding(.vertical, 6)
         .timerGlass(Capsule(), light: light)
         .padding(10)
+    }
+}
+
+
+/// The timers past the widget's limit, in a glass list above the "+N" chip: point to peek, click the chip
+/// to keep it open. A row opens that timer's pill (it takes a ring's place); on hover it offers cancel and done.
+struct TimerMoreList: View {
+    @ObservedObject var store: TimerStore
+    @ObservedObject var model: TimerModel
+    @ObservedObject var settings: AppSettings
+    let actions: TimerActions
+    @Environment(\.colorScheme) private var scheme
+
+    static let rowHeight: CGFloat = 42
+    static let maxRows = 8
+
+    var body: some View {
+        let rest = TimerLayout.visible(store.tasks, limit: settings.timerMaxVisible, byRemaining: settings.timerSortByRemaining,
+                                       pinned: model.open, now: model.now).rest
+        VStack(alignment: .leading, spacing: 0) {
+            Text(verbatim: "\(rest.count) MORE RUNNING")
+                .font(.system(size: 10.5, weight: .semibold)).tracking(0.6).foregroundStyle(.secondary)
+                .padding(.horizontal, 10).padding(.top, 6).padding(.bottom, 4)
+            ScrollView(showsIndicators: false) {
+                VStack(spacing: 0) {
+                    ForEach(rest) { task in
+                        TimerMoreRow(task: task, now: model.now, light: scheme == .light,
+                                     onOpen: { model.open = task.id; model.morePinned = false; actions.hoverMore(false) },
+                                     onFinish: { actions.finish(task.id, $0) })
+                    }
+                }
+            }
+            .frame(height: CGFloat(min(rest.count, Self.maxRows)) * Self.rowHeight)
+        }
+        .padding(6)
+        .frame(width: 292)
+        .timerGlass(RoundedRectangle(cornerRadius: 20, style: .continuous), light: scheme == .light)
+        .padding(10)
+        .onHover { actions.hoverMore($0) }
+    }
+}
+
+private struct TimerMoreRow: View {
+    let task: TimerTask
+    let now: Date
+    let light: Bool
+    let onOpen: () -> Void
+    let onFinish: (TimerOutcome) -> Void
+    @StateObject private var hoverState = ViewState(false)
+    private var hover: Bool { hoverState.value }
+
+    var body: some View {
+        let due = task.isDue(at: now)
+        let urgent = task.remaining(at: now) < 60
+        let tint = urgent ? TimerWidget.urgent : Color.primary
+        HStack(spacing: 10) {
+            ZStack {
+                Circle().stroke(Color.primary.opacity(0.13), lineWidth: 2.2)
+                Circle().trim(from: 0, to: due ? 1 : task.progress(at: now))
+                    .stroke(tint, style: StrokeStyle(lineWidth: 2.2, lineCap: .round)).rotationEffect(.degrees(-90))
+                Text(verbatim: due ? "!" : TimerMath.ringLabel(minutes: task.minutesLeft(at: now)))
+                    .font(.system(size: 9.5, weight: .semibold, design: .rounded)).monospacedDigit()
+                    .foregroundStyle(tint).lineLimit(1).minimumScaleFactor(0.5)
+            }
+            .frame(width: 28, height: 28)
+            Text(task.name).font(.system(size: 13, weight: .medium)).lineLimit(1)
+            Spacer(minLength: 4)
+            if hover {
+                HStack(spacing: 4) {
+                    button("xmark", .primary, "Cancel timer") { onFinish(.cancelled) }
+                    button("checkmark", .green, "Done") { onFinish(.done) }
+                }
+            } else {
+                Text(verbatim: due ? "Due" : TimerMath.label(minutes: task.minutesLeft(at: now)))
+                    .font(.system(size: 12)).foregroundStyle(.secondary).monospacedDigit()
+            }
+        }
+        .padding(.horizontal, 8)
+        .frame(height: TimerMoreList.rowHeight)
+        .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Color.primary.opacity(hover ? 0.07 : 0)))
+        .contentShape(Rectangle())
+        .onTapGesture(perform: onOpen)
+        .onHover { hoverState.value = $0 }
+        .animation(.easeOut(duration: 0.12), value: hover)
+    }
+
+    private func button(_ symbol: String, _ color: Color, _ help: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: symbol).font(.system(size: 9.5, weight: .bold)).foregroundStyle(color)
+                .frame(width: 22, height: 22)
+                .overlay(Circle().strokeBorder(Color.primary.opacity(0.18), lineWidth: 0.5))
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .help(help)
     }
 }

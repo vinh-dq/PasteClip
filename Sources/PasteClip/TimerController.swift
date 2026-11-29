@@ -30,6 +30,7 @@ final class TimerController {
             settings.$timerEnabled.map { _ in }.eraseToAnyPublisher(),
             settings.$hideDuringScreenSharing.map { _ in }.eraseToAnyPublisher(),
             settings.$timerScale.map { _ in }.eraseToAnyPublisher(),
+            settings.$timerMaxVisible.map { _ in }.eraseToAnyPublisher(),
             settings.$timerPosition.map { _ in }.eraseToAnyPublisher(),
             NotificationCenter.default.publisher(for: NSApplication.didChangeScreenParametersNotification).map { _ in }.eraseToAnyPublisher(),
         ]
@@ -42,6 +43,7 @@ final class TimerController {
             store.$tasks.map { _ in }.eraseToAnyPublisher(),
             model.$open.map { _ in }.eraseToAnyPublisher(),
             model.$adding.map { _ in }.eraseToAnyPublisher(),
+            model.$morePinned.map { _ in }.eraseToAnyPublisher(),
         ])
         .receive(on: DispatchQueue.main)
         .sink { [weak self] in self?.refit(); self?.syncKeyboard(); self?.syncTicker() }
@@ -61,6 +63,7 @@ final class TimerController {
             panel?.orderOut(nil)
             panel = nil
             ticker?.invalidate(); ticker = nil
+            morePanel?.orderOut(nil)
             removeCollapseWatchers()
             return
         }
@@ -99,7 +102,8 @@ final class TimerController {
     /// The widget's own width (what shows, not the room the pill may be stretched into).
     private func widgetWidth(open: Bool) -> CGFloat {
         let ring = TimerWidget.ringSize + TimerWidget.ringPad * 2
-        var width: CGFloat = ring + CGFloat(store.tasks.count) * ring
+        let layout = TimerLayout.visible(store.tasks, limit: settings.timerMaxVisible, byRemaining: false, pinned: model.open)
+        var width: CGFloat = ring + CGFloat(layout.shown.count + (layout.hidden > 0 ? 1 : 0)) * ring
         if open {
             let due = model.open.flatMap(store.task)?.isDue() ?? false
             width += (model.adding ? TimerWidget.pillWidthAdding : due ? TimerWidget.pillWidthDue : TimerWidget.pillWidth) + TimerWidget.ringPad
@@ -133,6 +137,59 @@ final class TimerController {
         let frame = NSRect(x: anchorRight ? left + content - width : left, y: y, width: width, height: h)
         if panel.frame != frame { panel.setFrame(frame, display: true) }
         updatePointer()
+        updateMore()
+    }
+
+    // MARK: Hidden timers
+
+    private var morePanel: NotesPanel?
+    private var moreOver = false
+    private var moreHide: DispatchWorkItem?
+
+    /// The pointer is on the "+N" chip or on its list. Leaving waits a beat, so crossing from one to the other doesn't blink it.
+    private func hoverMore(_ on: Bool) {
+        moreOver = on
+        moreHide?.cancel()
+        if on { updateMore(); return }
+        let work = DispatchWorkItem { [weak self] in self?.updateMore() }
+        moreHide = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.12, execute: work)
+    }
+
+    private func toggleMore() {
+        model.open = nil
+        model.adding = false
+        model.morePinned.toggle()
+    }
+
+    /// Shows the list of the timers past the limit above the chip while it is pointed at or pinned open.
+    private func updateMore() {
+        let rest = TimerLayout.visible(store.tasks, limit: settings.timerMaxVisible, byRemaining: false, pinned: model.open).hidden
+        if rest == 0, model.morePinned { model.morePinned = false }
+        guard let panel, settings.timerEnabled, rest > 0, moveStart == nil, model.morePinned || moreOver else {
+            morePanel?.orderOut(nil)
+            return
+        }
+        if morePanel == nil {
+            let p = NotesPanel(size: NSSize(width: 312, height: 100), allowsKey: false, fullScreen: false)
+            p.hasShadow = false
+            p.contentView = HostingView(rootView: TimerMoreList(store: store, model: model, settings: settings, actions: actions))
+            morePanel = p
+        }
+        guard let more = morePanel, let hosting = more.contentView else { return }
+        more.sharingType = settings.hideDuringScreenSharing ? .none : .readOnly
+        hosting.layoutSubtreeIfNeeded()
+        let size = hosting.fittingSize
+        let scale = CGFloat(settings.timerScale)
+        let ring = (TimerWidget.ringSize + TimerWidget.ringPad * 2) * scale
+        let shown = min(store.tasks.count, settings.timerMaxVisible)
+        // The chip is the widget's (shown + 1)th slot (after the "+" and the rings), counted from the edge it grows from.
+        let offset = ring * CGFloat(shown + 1) + ring / 2
+        let center = anchorRight ? contentRect.maxX - offset : contentRect.minX + offset
+        let screen = screen(containing: NSPoint(x: center, y: panel.frame.minY))
+        let x = min(max(center - size.width / 2, screen.frame.minX + 4), screen.frame.maxX - size.width - 4)
+        more.setFrame(NSRect(x: x, y: panel.frame.minY + 60 * scale, width: size.width, height: size.height), display: true)
+        more.orderFrontRegardless()
     }
 
     /// Lets clicks through to what is under the empty part of the window; only the widget takes the mouse.
@@ -247,7 +304,8 @@ final class TimerController {
     }
 
     private func collapse() {
-        guard model.barVisible || model.editingEnd else { return }
+        guard model.barVisible || model.editingEnd || model.morePinned else { return }
+        model.morePinned = false
         model.editingEnd = false
         model.adding = false
         model.draft = ""
@@ -304,7 +362,9 @@ final class TimerController {
         },
         moved: { [weak self] in self?.moved() },
         moveEnded: { [weak self] in self?.moveEnded() },
-        hover: { [weak self] id in self?.hoverRing(id) })
+        hover: { [weak self] id in self?.hoverRing(id) },
+        hoverMore: { [weak self] on in self?.hoverMore(on) },
+        toggleMore: { [weak self] in self?.toggleMore() })
 
     private func addFromDraft() {
         let task = store.add(name: model.draft, minutes: model.addMinutes)

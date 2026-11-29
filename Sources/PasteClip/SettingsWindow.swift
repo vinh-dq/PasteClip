@@ -38,7 +38,7 @@ final class SettingsWindowController {
 }
 
 enum SettingsPage: String, CaseIterable, Identifiable {
-    case general, text, translation, notes, privacy, shortcuts
+    case general, text, translation, timer, notes, privacy, shortcuts
     var id: String { rawValue }
 
     var title: String { self == .text ? "Text Recognition" : rawValue.capitalized }
@@ -48,6 +48,7 @@ enum SettingsPage: String, CaseIterable, Identifiable {
         case .general: return "gearshape"
         case .text: return "text.viewfinder"
         case .translation: return "character.bubble"
+        case .timer: return "timer"
         case .notes: return "note.text"
         case .privacy: return "hand.raised"
         case .shortcuts: return "keyboard"
@@ -110,6 +111,7 @@ struct SettingsView: View {
                 case .general: GeneralPage(settings: settings, store: store)
                 case .text: TextRecognitionPage(settings: settings)
                 case .translation: TranslationPage(settings: settings, keys: keys)
+                case .timer: TimerPage(settings: settings)
                 case .notes: NotesPage(settings: settings, notes: notes)
                 case .privacy: PrivacyPage(settings: settings)
                 case .shortcuts: ShortcutsPage(settings: settings)
@@ -873,12 +875,10 @@ private struct PrivacyPage: View {
     }
 }
 
-// MARK: - Notes
+// MARK: - Timer
 
-private struct NotesPage: View {
+private struct TimerPage: View {
     @ObservedObject var settings: AppSettings
-    @ObservedObject var notes: NoteStore
-    @StateObject private var message = ViewState<String?>(nil)
 
     var body: some View {
         Form {
@@ -892,6 +892,13 @@ private struct NotesPage: View {
                             Text("\(Int((settings.timerScale * 100).rounded()))%").monospacedDigit().foregroundStyle(.secondary).frame(width: 40, alignment: .trailing)
                         }
                     }
+                    Picker("Show at most", selection: $settings.timerMaxVisible) {
+                        ForEach(TimerLayout.minLimit...TimerLayout.maxLimit, id: \.self) { Text("\($0) timers").tag($0) }
+                    }
+                    Picker("Order", selection: $settings.timerSortByRemaining) {
+                        Text("Order added").tag(false)
+                        Text("Time left, soonest first").tag(true)
+                    }
                     LabeledContent("Position") {
                         Button("Reset to the bottom left") { settings.timerPosition = [] }.disabled(settings.timerPosition.isEmpty)
                     }
@@ -903,6 +910,19 @@ private struct NotesPage: View {
                 Text("A small + at the bottom left of the screen; drag it, or a ring, to move the widget to any screen. Add a task, drag its time to set it (up to 24 hours), click a ring to open it. Finished timers are listed in the Timer tab of the notes bar.")
                     .font(.caption).foregroundStyle(.secondary)
             }
+        }
+    }
+}
+
+// MARK: - Notes
+
+private struct NotesPage: View {
+    @ObservedObject var settings: AppSettings
+    @ObservedObject var notes: NoteStore
+    @StateObject private var message = ViewState<String?>(nil)
+
+    var body: some View {
+        Form {
             Section {
                 Toggle("Show notes on the screen edge", isOn: $settings.notesEnabled)
             } footer: {

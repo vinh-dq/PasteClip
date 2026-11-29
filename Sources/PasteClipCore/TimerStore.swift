@@ -234,3 +234,25 @@ public final class TimerStore: ObservableObject {
         if sync { ioQueue.sync(execute: job) } else { ioQueue.async(execute: job) }
     }
 }
+
+/// Which rings the widget draws: the window is only so wide, so past `limit` the rest are counted, not drawn.
+public enum TimerLayout {
+    public static let minLimit = 4
+    public static let maxLimit = 10
+    public static let defaultLimit = 8
+
+    /// The tasks to draw, in order, and how many are left out. A task the pill is open on is always drawn
+    /// (it takes the last place), so a task that falls due is never hidden behind the "+N".
+    public static func visible(_ tasks: [TimerTask], limit: Int, byRemaining: Bool, pinned: UUID? = nil,
+                               now: Date = Date()) -> (shown: [TimerTask], hidden: Int, rest: [TimerTask]) {
+        let ordered = byRemaining ? tasks.sorted { $0.endsAt < $1.endsAt } : tasks
+        let limit = max(1, limit)
+        guard ordered.count > limit else { return (ordered, 0, []) }
+        var shown = Array(ordered.prefix(limit))
+        if let pinned, !shown.contains(where: { $0.id == pinned }), let task = ordered.first(where: { $0.id == pinned }) {
+            shown[limit - 1] = task
+        }
+        let rest = ordered.filter { task in !shown.contains { $0.id == task.id } }
+        return (shown, rest.count, rest)
+    }
+}

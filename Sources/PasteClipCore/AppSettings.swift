@@ -265,6 +265,10 @@ public final class AppSettings: ObservableObject {
     @Published public var timerPosition: [Double] { didSet { defaults.set(timerPosition, forKey: "timerPosition") } }
     /// How big the widget is, 0.6 to 1.2 of its full size.
     @Published public var timerScale: Double { didSet { defaults.set(timerScale, forKey: "timerScale") } }
+    /// How many rings the widget shows at most (4 to 10); the rest are counted in a "+N" chip, so the widget never outgrows its window.
+    @Published public var timerMaxVisible: Int { didSet { defaults.set(timerMaxVisible, forKey: "timerMaxVisible") } }
+    /// Rings ordered by the time left (soonest first) instead of the order the tasks were added.
+    @Published public var timerSortByRemaining: Bool { didSet { defaults.set(timerSortByRemaining, forKey: "timerSortByRemaining") } }
 
     // Notes
     @Published public var notesEnabled: Bool { didSet { defaults.set(notesEnabled, forKey: "notesEnabled") } }
@@ -316,6 +320,8 @@ public final class AppSettings: ObservableObject {
         timerSound = defaults.object(forKey: "timerSound") as? Bool ?? true
         timerPosition = defaults.array(forKey: "timerPosition") as? [Double] ?? []
         timerScale = min(1.2, max(0.6, defaults.object(forKey: "timerScale") as? Double ?? 0.8))
+        timerMaxVisible = min(TimerLayout.maxLimit, max(TimerLayout.minLimit, defaults.object(forKey: "timerMaxVisible") as? Int ?? TimerLayout.defaultLimit))
+        timerSortByRemaining = defaults.object(forKey: "timerSortByRemaining") as? Bool ?? false
         newTimerHotKey = Self.load(defaults, "newTimerHotKey", default: .newTimer)
         notesEnabled = defaults.object(forKey: "notesEnabled") as? Bool ?? true
         notesEdge = NotesEdge(rawValue: defaults.string(forKey: "notesEdge") ?? "") ?? .right
