@@ -92,3 +92,26 @@ private func date(_ h: Int, _ m: Int, day: Int = 1) -> Date {
     #expect(TimerMath.dragMinutes(distance: 1400) >= 1440)
     #expect(TimerMath.dragMinutes(distance: 1000) < 1440)
 }
+
+private func tasks(_ minutes: [Int]) -> [TimerTask] {
+    minutes.enumerated().map { TimerTask(name: "t\($0.offset)", total: Double($0.element) * 60, endsAt: date(10, 0).addingTimeInterval(Double($0.element) * 60)) }
+}
+
+@Test func widgetShowsAtMostTheLimitAndCountsTheRest() {
+    let all = tasks(Array(1...15))
+    let r = TimerLayout.visible(all, limit: 8, byRemaining: false)
+    #expect(r.shown.map(\.name) == all.prefix(8).map(\.name) && r.hidden == 7)
+    #expect(TimerLayout.visible(all, limit: 20, byRemaining: false).hidden == 0)
+}
+
+@Test func ringsCanBeOrderedBySoonestEnd() {
+    let all = tasks([30, 5, 20])
+    let r = TimerLayout.visible(all, limit: 2, byRemaining: true)
+    #expect(r.shown.map(\.name) == ["t1", "t2"] && r.hidden == 1 && r.rest.map(\.name) == ["t0"])
+}
+
+@Test func theOpenTaskIsNeverHidden() {
+    let all = tasks(Array(1...12))
+    let r = TimerLayout.visible(all, limit: 4, byRemaining: false, pinned: all[10].id)
+    #expect(r.shown.contains { $0.id == all[10].id } && r.shown.count == 4 && r.hidden == 8)
+}
