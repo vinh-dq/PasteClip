@@ -238,7 +238,6 @@ public final class AppSettings: ObservableObject {
     /// Show a translation of text copied from the screen.
     @Published public var translateScreenText: Bool { didSet { defaults.set(translateScreenText, forKey: "translateScreenText") } }
     /// Add copied and pasted translations to history.
-    @Published public var saveTranslations: Bool { didSet { defaults.set(saveTranslations, forKey: "saveTranslations") } }
     /// Add images translated where their text is to history.
     @Published public var saveImageTranslations: Bool {
         didSet { defaults.set(saveImageTranslations, forKey: "saveImageTranslations") }
@@ -260,8 +259,6 @@ public final class AppSettings: ObservableObject {
 
     // Timer
     @Published public var timerEnabled: Bool { didSet { defaults.set(timerEnabled, forKey: "timerEnabled") } }
-    /// The widget in dark glass whatever the system looks like, which reads better on light desktops.
-    @Published public var timerDark: Bool { didSet { defaults.set(timerDark, forKey: "timerDark") } }
     @Published public var timerSound: Bool { didSet { defaults.set(timerSound, forKey: "timerSound") } }
     @Published public var newTimerHotKey: KeyCombo? { didSet { store(newTimerHotKey, "newTimerHotKey") } }
     /// Where the widget was left: the window's bottom left corner on screen; empty until it is moved.
@@ -317,7 +314,6 @@ public final class AppSettings: ObservableObject {
         floatImageKey = Self.load(defaults, "floatImageKey", default: .floatImage)
         timerEnabled = defaults.object(forKey: "timerEnabled") as? Bool ?? true
         timerSound = defaults.object(forKey: "timerSound") as? Bool ?? true
-        timerDark = defaults.object(forKey: "timerDark") as? Bool ?? true
         timerPosition = defaults.array(forKey: "timerPosition") as? [Double] ?? []
         timerScale = min(1.2, max(0.6, defaults.object(forKey: "timerScale") as? Double ?? 0.8))
         newTimerHotKey = Self.load(defaults, "newTimerHotKey", default: .newTimer)
@@ -352,7 +348,6 @@ public final class AppSettings: ObservableObject {
         translationService = TranslationService(rawValue: defaults.string(forKey: "translationService") ?? "") ?? .google
         translateSelection = defaults.object(forKey: "translateSelection") as? Bool ?? true
         translateScreenText = defaults.object(forKey: "translateScreenText") as? Bool ?? true
-        saveTranslations = defaults.object(forKey: "saveTranslations") as? Bool ?? true
         saveImageTranslations = defaults.object(forKey: "saveImageTranslations") as? Bool ?? true
         microsoftRegion = defaults.string(forKey: "microsoftRegion") ?? ""
         translationModelLists = defaults.dictionary(forKey: "translationModelLists") as? [String: [String]] ?? [:]

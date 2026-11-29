@@ -90,7 +90,7 @@ enum TimerHaptics {
 /// clicked (or while adding), a pill to set its time.
 struct TimerWidget: View {
     /// One size for rings and the "+", so opening the bar changes nothing but the pill and nothing is resized.
-    static let ringSize: CGFloat = 46
+    static let ringSize: CGFloat = 50
     /// Under a minute left, the ring turns red.
     static let urgent = Color(red: 0.93, green: 0.44, blue: 0.42)
     static let ringPad: CGFloat = 5
@@ -161,7 +161,7 @@ struct TimerWidget: View {
                 model.adding = true
             }
         } label: {
-            Image(systemName: "plus").font(.system(size: 17, weight: .semibold))
+            Image(systemName: "plus").font(.system(size: 17, weight: .medium))
                 .rotationEffect(.degrees(model.adding ? 45 : 0))
                 .frame(width: Self.ringSize, height: Self.ringSize)
                 .timerGlass(Circle(), light: light)
@@ -196,22 +196,26 @@ private struct TimerRing: View {
         let size = TimerWidget.ringSize
         let due = task.isDue(at: now)
         let urgent = task.remaining(at: now) < 60
+        let tint = urgent ? TimerWidget.urgent : Color.primary
+        let progress = due ? 1 : task.progress(at: now)
         ZStack {
-            Circle().stroke(Color.primary.opacity(0.16), lineWidth: 3.5)
-            // A task that has run out shows a full red ring, so it reads as ended and not as empty.
-            Circle().trim(from: 0, to: due ? 1 : task.progress(at: now))
-                .stroke(urgent ? TimerWidget.urgent : Color.primary, style: StrokeStyle(lineWidth: 3.5, lineCap: .round))
+            Circle().stroke(Color.primary.opacity(0.12), lineWidth: 2.4)
+            // A thin arc that brightens toward its head; a task that has run out shows a full red ring.
+            Circle().trim(from: 0, to: progress)
+                .stroke(AngularGradient(colors: [tint.opacity(0.45), tint], center: .center, startAngle: .degrees(0),
+                                        endAngle: .degrees(max(1, 360 * progress))),
+                        style: StrokeStyle(lineWidth: 2.4, lineCap: .round))
                 .rotationEffect(.degrees(-90))
             Text(verbatim: due ? "!" : TimerMath.ringLabel(minutes: task.minutesLeft(at: now)))
-                .font(.system(size: 14.5, weight: .semibold)).monospacedDigit()
-                .foregroundStyle(urgent ? TimerWidget.urgent : Color.primary)
+                .font(.system(size: 14, weight: .semibold, design: .rounded)).monospacedDigit()
+                .foregroundStyle(urgent ? TimerWidget.urgent : Color.primary.opacity(0.92))
                 .lineLimit(1).minimumScaleFactor(0.6)
-                .padding(.horizontal, 6)
         }
-        .padding(2)
+        // The arc sits inside the glass edge, far enough that the two never touch and a three-digit number still has room.
+        .padding(5.5)
         .frame(width: size, height: size)
         .timerGlass(Circle(), light: light)
-        .overlay(Circle().strokeBorder(Color.accentColor.opacity(selected ? 0.75 : 0), lineWidth: 2))
+        .overlay(Circle().strokeBorder(Color.accentColor.opacity(selected ? 0.8 : 0), lineWidth: 1.25))
         .contentShape(Circle())
         .onTapGesture(perform: onTap)
         .simultaneousGesture(DragGesture(minimumDistance: 8, coordinateSpace: .global)

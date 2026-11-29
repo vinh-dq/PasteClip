@@ -196,8 +196,6 @@ private func line(_ text: String, _ rect: CGRect, size: CGFloat = 1000) -> TextR
     #expect(settings.saveImageTranslations)
     settings.saveImageTranslations = false
     #expect(!AppSettings(defaults: defaults).saveImageTranslations)
-    // Text translations keep their own setting.
-    #expect(AppSettings(defaults: defaults).saveTranslations)
 }
 
 @Test func lettersOnAGradientAreTakenOutWithoutAPatch() throws {
