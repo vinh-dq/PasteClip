@@ -159,12 +159,12 @@ public final class TimerStore: ObservableObject {
         return task
     }
 
-    /// Sets how long is left (the drag handle): the ring's total grows if the task now runs longer.
+    /// Sets how long is left (the drag handle): the ring restarts full at the new length, so dragging back down never leaves it at the largest value passed.
     public func setRemaining(_ id: UUID, minutes: Int, now: Date = Date()) {
         change(id) {
             let seconds = TimeInterval(TimerMath.clampMinutes(minutes) * 60)
             $0.endsAt = now.addingTimeInterval(seconds)
-            $0.total = max($0.total, seconds)
+            $0.total = seconds
         }
     }
 
@@ -175,7 +175,7 @@ public final class TimerStore: ObservableObject {
         // Ends exactly at the typed time, not at the nearest whole minute from now.
         change(id) {
             $0.endsAt = end
-            $0.total = max($0.total, end.timeIntervalSince(now))
+            $0.total = end.timeIntervalSince(now)
         }
         return true
     }
