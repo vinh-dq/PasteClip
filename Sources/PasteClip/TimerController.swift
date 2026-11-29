@@ -1,0 +1,375 @@
+import AppKit
+import Combine
+import PasteClipCore
+import SwiftUI
+import UserNotifications
+
+/// The timer widget on the screen's bottom edge, beside the Dock: its window, the once-a-second
+/// tick, and what happens when a task falls due (sound, notification, the bar opening on it).
+final class TimerController {
+    let store: TimerStore
+    let settings: AppSettings
+    private let model = TimerModel()
+    private var panel: NotesPanel?
+    private var ticker: Timer?
+    private var subscriptions = Set<AnyCancellable>()
+    /// Tasks already announced, so a due task is told once; snoozing a task makes it eligible again.
+    private var announced = Set<UUID>()
+    private var clickMonitor: Any?
+    private var pointerMonitors: [Any] = []
+    private var shownMinutes: [UUID: Int] = [:]
+    private var appObserver: NSObjectProtocol?
+    /// While the widget is dragged: where the pointer and the window were when it started.
+    private var moveStart: (mouse: NSPoint, origin: NSPoint)?
+
+    init(store: TimerStore, settings: AppSettings) {
+        self.store = store
+        self.settings = settings
+
+        let layout: [AnyPublisher<Void, Never>] = [
+            settings.$timerEnabled.map { _ in }.eraseToAnyPublisher(),
+            settings.$hideDuringScreenSharing.map { _ in }.eraseToAnyPublisher(),
+            settings.$timerScale.map { _ in }.eraseToAnyPublisher(),
+            settings.$timerDark.map { _ in }.eraseToAnyPublisher(),
+            settings.$timerPosition.map { _ in }.eraseToAnyPublisher(),
+            NotificationCenter.default.publisher(for: NSApplication.didChangeScreenParametersNotification).map { _ in }.eraseToAnyPublisher(),
+        ]
+        Publishers.MergeMany(layout)
+            .debounce(for: .milliseconds(60), scheduler: DispatchQueue.main)
+            .sink { [weak self] in self?.sync() }
+            .store(in: &subscriptions)
+        // The window is as big as the widget, so the rest of the screen stays clickable.
+        Publishers.MergeMany([
+            store.$tasks.map { _ in }.eraseToAnyPublisher(),
+            model.$open.map { _ in }.eraseToAnyPublisher(),
+            model.$adding.map { _ in }.eraseToAnyPublisher(),
+        ])
+        .receive(on: DispatchQueue.main)
+        .sink { [weak self] in self?.refit(); self?.syncKeyboard(); self?.syncTicker() }
+        .store(in: &subscriptions)
+        model.$editingEnd.receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in self?.syncKeyboard() }
+            .store(in: &subscriptions)
+    }
+
+    func start() { sync() }
+    func flush() { store.flush() }
+
+    // MARK: Window
+
+    private func sync() {
+        guard settings.timerEnabled else {
+            panel?.orderOut(nil)
+            panel = nil
+            ticker?.invalidate(); ticker = nil
+            removeCollapseWatchers()
+            return
+        }
+        installCollapseWatchers()
+        loadAnchor()
+        if panel == nil {
+            let panel = NotesPanel(size: NSSize(width: 200, height: 120), allowsKey: false, fullScreen: false)
+            panel.hasShadow = false
+            panel.onEscape = { [weak self] in self?.escape() }
+            panel.contentView = HostingView(rootView: TimerWidget(store: store, model: model, settings: settings, actions: actions))
+            NotificationCenter.default.addObserver(forName: NSWindow.didResignKeyNotification, object: panel, queue: .main) { [weak self] _ in
+                self?.lostKeyboard()
+            }
+            self.panel = panel
+        }
+        panel?.sharingType = settings.hideDuringScreenSharing ? .none : .readOnly
+        panel?.appearance = settings.timerDark ? NSAppearance(named: .darkAqua) : nil
+        refit()
+        panel?.orderFrontRegardless()
+        syncTicker()
+    }
+
+    // MARK: Position
+
+    /// Where the widget is held: the x of the edge it grows away from (its left edge, or its right edge
+    /// when it sits on the right half of a screen and opens to the left), and the bottom y.
+    private var anchor: NSPoint?
+    private var anchorRight = false
+
+    private func loadAnchor() {
+        let p = settings.timerPosition
+        guard p.count >= 2 else { anchor = nil; anchorRight = false; return }
+        anchor = NSPoint(x: p[0], y: p[1])
+        anchorRight = p.count > 2 && p[2] > 0
+    }
+
+    /// The widget's own width (what shows, not the room the pill may be stretched into).
+    private func widgetWidth(open: Bool) -> CGFloat {
+        let ring = TimerWidget.ringSize + TimerWidget.ringPad * 2
+        var width: CGFloat = ring + CGFloat(store.tasks.count) * ring
+        if open {
+            let due = model.open.flatMap(store.task)?.isDue() ?? false
+            width += (model.adding ? TimerWidget.pillWidthAdding : due ? TimerWidget.pillWidthDue : TimerWidget.pillWidth) + TimerWidget.ringPad
+        }
+        return width * CGFloat(settings.timerScale)
+    }
+
+    /// Where the widget is on screen, for knowing when the pointer is on it.
+    private var contentRect = NSRect.zero
+
+    private func screen(containing point: NSPoint) -> NSScreen {
+        NSScreen.screens.first { $0.frame.contains(point) } ?? NSScreen.main ?? NSScreen.screens[0]
+    }
+
+    /// The window is wide enough for the open bar and never changes size, so opening, folding, adding or
+    /// removing a task can't make it flash; the widget sits at one side of it, and the window takes the mouse
+    /// only while the pointer is on the widget (`updatePointer`).
+    private func refit() {
+        guard let panel, let main = NSScreen.main ?? NSScreen.screens.first else { return }
+        let h = 76 * CGFloat(settings.timerScale)
+        let content = widgetWidth(open: model.barVisible)
+        let a = anchor ?? NSPoint(x: main.visibleFrame.minX + 12, y: main.visibleFrame.minY)
+        let screen = screen(containing: NSPoint(x: a.x + (anchorRight ? -20 : 20), y: a.y + 20))
+        let f = screen.frame
+        var left = anchorRight ? a.x - content : a.x
+        left = min(max(left, f.minX), max(f.minX, f.maxX - content))
+        let y = min(max(a.y, f.minY), max(f.minY, screen.visibleFrame.maxY - h))
+        contentRect = NSRect(x: left, y: y, width: content, height: h)
+        if model.rightSide != anchorRight { model.rightSide = anchorRight }
+        let width = min(f.width, 1500)
+        let frame = NSRect(x: anchorRight ? left + content - width : left, y: y, width: width, height: h)
+        if panel.frame != frame { panel.setFrame(frame, display: true) }
+        updatePointer()
+    }
+
+    /// Lets clicks through to what is under the empty part of the window; only the widget takes the mouse.
+    private func updatePointer() {
+        guard let panel else { return }
+        let inside = contentRect.insetBy(dx: -8, dy: -8).contains(NSEvent.mouseLocation)
+        let busy = moveStart != nil || model.adding || model.editingEnd || (NSEvent.pressedMouseButtons != 0 && !panel.ignoresMouseEvents)
+        let ignore = !(inside || busy)
+        if panel.ignoresMouseEvents != ignore { panel.ignoresMouseEvents = ignore }
+        if ignore { hoverRing(nil) }
+    }
+
+    private func moved() {
+        guard let panel else { return }
+        let mouse = NSEvent.mouseLocation
+        if moveStart == nil {
+            // The bar folds while the widget is carried, so it is the rings that are placed.
+            collapse()
+            let a = anchor ?? NSPoint(x: panel.frame.minX, y: panel.frame.minY)
+            moveStart = (mouse, a)
+            if anchor == nil { anchor = a }
+        }
+        guard let start = moveStart else { return }
+        let screen = screen(containing: mouse)
+        let cw = widgetWidth(open: false)
+        var a = NSPoint(x: start.origin.x + mouse.x - start.mouse.x, y: start.origin.y + mouse.y - start.mouse.y)
+        a.y = min(max(a.y, screen.frame.minY), screen.visibleFrame.maxY - 76 * CGFloat(settings.timerScale))
+        // Which half of the screen the rings are on decides which way it opens.
+        let center = anchorRight ? a.x - cw / 2 : a.x + cw / 2
+        let right = center > screen.frame.midX
+        if right != anchorRight { a.x += right ? cw : -cw; moveStart = (mouse, a) }
+        anchorRight = right
+        anchor = a
+        refit()
+    }
+
+    private func moveEnded() {
+        guard moveStart != nil, let a = anchor else { return }
+        moveStart = nil
+        let f = screen(containing: NSEvent.mouseLocation).frame
+        let x = min(max(a.x, f.minX), f.maxX)
+        anchor = NSPoint(x: x, y: a.y)
+        settings.timerPosition = [Double(x), Double(a.y), anchorRight ? 1 : 0]
+    }
+
+    // MARK: Name tip
+
+    private var tipPanel: NotesPanel?
+    private var tipHide: DispatchWorkItem?
+
+    /// The name and end time of the ring under the pointer, above it, in a window that takes no mouse.
+    private func hoverRing(_ id: UUID?) {
+        tipHide?.cancel()
+        guard let id, let task = store.task(id), let panel else {
+            // A beat of grace, so crossing from one ring to the next moves the tip instead of blinking it.
+            let work = DispatchWorkItem { [weak self] in self?.tipPanel?.orderOut(nil) }
+            tipHide = work
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.08, execute: work)
+            return
+        }
+        if tipPanel == nil {
+            let tip = NotesPanel(size: NSSize(width: 200, height: 50), allowsKey: false, fullScreen: false)
+            tip.hasShadow = false
+            tip.ignoresMouseEvents = true
+            self.tipPanel = tip
+        }
+        guard let tip = tipPanel else { return }
+        tip.appearance = settings.timerDark ? NSAppearance(named: .darkAqua) : nil
+        tip.sharingType = settings.hideDuringScreenSharing ? .none : .readOnly
+        let hosting = NSHostingView(rootView: TimerTip(name: task.name, end: task.endsAt, light: !settings.timerDark && NSApp.effectiveAppearance.name == .aqua))
+        hosting.layoutSubtreeIfNeeded()
+        let size = hosting.fittingSize
+        tip.contentView = hosting
+        let mouse = NSEvent.mouseLocation
+        let screen = screen(containing: mouse)
+        let scale = CGFloat(settings.timerScale)
+        let x = min(max(mouse.x - size.width / 2, screen.frame.minX + 4), screen.frame.maxX - size.width - 4)
+        let y = panel.frame.minY + 58 * scale
+        tip.setFrame(NSRect(x: x, y: min(y, screen.frame.maxY - size.height), width: size.width, height: size.height), display: true)
+        tip.orderFrontRegardless()
+    }
+
+    // MARK: Folding
+
+    /// Clicking in another app, or switching to one, folds the bar back to the rings, so it never
+    /// stays over the work.
+    private func installCollapseWatchers() {
+        if pointerMonitors.isEmpty {
+            let handler: (NSEvent) -> Void = { [weak self] _ in self?.updatePointer() }
+            if let global = NSEvent.addGlobalMonitorForEvents(matching: [.mouseMoved], handler: handler) { pointerMonitors.append(global) }
+            if let local = NSEvent.addLocalMonitorForEvents(matching: [.mouseMoved], handler: { event in handler(event); return event }) {
+                pointerMonitors.append(local)
+            }
+        }
+        if clickMonitor == nil {
+            clickMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown, .otherMouseDown]) { [weak self] _ in
+                self?.collapse()
+            }
+        }
+        if appObserver == nil {
+            appObserver = NSWorkspace.shared.notificationCenter.addObserver(
+                forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main) { [weak self] _ in self?.collapse() }
+        }
+    }
+
+    private func removeCollapseWatchers() {
+        pointerMonitors.forEach(NSEvent.removeMonitor)
+        pointerMonitors = []
+        if let clickMonitor { NSEvent.removeMonitor(clickMonitor) }
+        if let appObserver { NSWorkspace.shared.notificationCenter.removeObserver(appObserver) }
+        clickMonitor = nil
+        appObserver = nil
+    }
+
+    private func collapse() {
+        guard model.barVisible || model.editingEnd else { return }
+        model.editingEnd = false
+        model.adding = false
+        model.draft = ""
+        model.open = nil
+    }
+
+    // MARK: Keyboard
+
+    /// The panel takes keys only while a name or a time is being typed, and without bringing PasteClip forward.
+    private func syncKeyboard() {
+        guard let panel else { return }
+        let typing = model.adding || model.editingEnd
+        panel.allowsKey = typing
+        if typing { panel.makeKey() }
+    }
+
+    private func lostKeyboard() {
+        if model.editingEnd { model.editingEnd = false }
+        if model.adding, model.draft.trimmingCharacters(in: .whitespaces).isEmpty { model.adding = false }
+    }
+
+    private func escape() {
+        if model.editingEnd { model.editingEnd = false } else if model.adding { model.adding = false } else { model.open = nil }
+    }
+
+    /// The shortcut: opens the bar ready for a new task.
+    func beginAdd() {
+        guard settings.timerEnabled else { return }
+        sync()
+        model.editingEnd = false
+        model.draft = ""
+        model.addMinutes = 1
+        model.adding = true
+    }
+
+    // MARK: Actions
+
+    private lazy var actions = TimerActions(
+        add: { [weak self] in self?.addFromDraft() },
+        finish: { [weak self] id, outcome in self?.finish(id, outcome) },
+        snooze: { [weak self] id in
+            self?.announced.remove(id)
+            self?.store.snooze(id)
+        },
+        setMinutes: { [weak self] id, minutes in
+            self?.announced.remove(id)
+            self?.store.setRemaining(id, minutes: minutes)
+        },
+        setEnd: { [weak self] id, text in
+            guard let self, let end = TimerMath.parseClock(text) else { return false }
+            let ok = store.setEnd(id, to: end)
+            if ok { announced.remove(id) }
+            return ok
+        },
+        moved: { [weak self] in self?.moved() },
+        moveEnded: { [weak self] in self?.moveEnded() },
+        hover: { [weak self] id in self?.hoverRing(id) })
+
+    private func addFromDraft() {
+        let task = store.add(name: model.draft, minutes: model.addMinutes)
+        model.adding = false
+        model.draft = ""
+        model.open = task.id
+        requestNotificationsOnce()
+    }
+
+    private func finish(_ id: UUID, _ outcome: TimerOutcome) {
+        store.finish(id, as: outcome)
+        announced.remove(id)
+        if model.open == id { model.open = nil }
+    }
+
+    // MARK: Ticking
+
+    private func syncTicker() {
+        guard settings.timerEnabled, !store.tasks.isEmpty else {
+            ticker?.invalidate(); ticker = nil
+            return
+        }
+        guard ticker == nil else { return }
+        let timer = Timer(timeInterval: 1, repeats: true) { [weak self] _ in self?.tick() }
+        timer.tolerance = 0.1
+        RunLoop.main.add(timer, forMode: .common)
+        ticker = timer
+        tick()
+    }
+
+    private func tick() {
+        let now = Date()
+        // The widget is redrawn only when something on it changes: a minute number, or any second of a task
+        // that is under two minutes (it turns red at one), or while a pill is open to show the end time.
+        let minutes = Dictionary(uniqueKeysWithValues: store.tasks.map { ($0.id, $0.minutesLeft(at: now)) })
+        let urgent = store.tasks.contains { (-1.5..<120).contains($0.remaining(at: now)) }
+        if minutes != shownMinutes || urgent {
+            shownMinutes = minutes
+            model.now = now
+        }
+        for task in store.tasks where task.isDue(at: now) && !announced.contains(task.id) {
+            announced.insert(task.id)
+            fallDue(task)
+        }
+    }
+
+    /// A task is due: its bar opens on Snooze and Done, a sound plays, and a notification is sent.
+    private func fallDue(_ task: TimerTask) {
+        if !model.adding { model.open = task.id }
+        if settings.timerSound { NSSound(named: "Glass")?.play() }
+        guard Bundle.main.bundleIdentifier != nil else { return }
+        let content = UNMutableNotificationContent()
+        content.title = "Time's up"
+        content.body = task.name
+        UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: task.id.uuidString, content: content, trigger: nil))
+    }
+
+    /// Notifications are asked for the first time a timer is added, which is the person's own action.
+    private func requestNotificationsOnce() {
+        let key = "timerNotificationsAsked"
+        guard Bundle.main.bundleIdentifier != nil, !UserDefaults.standard.bool(forKey: key) else { return }
+        UserDefaults.standard.set(true, forKey: key)
+        UNUserNotificationCenter.current().requestAuthorization(options: [.alert]) { _, _ in }
+    }
+}

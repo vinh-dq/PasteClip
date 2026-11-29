@@ -123,6 +123,10 @@ Without it, PasteClip still copies the clip, and you press ⌘V yourself.
 - **Float images**: ⌃F keeps an image above every window. Its text can be selected (drag; double click a word, triple click a row, ⌘A all) and copied (⌘C), read the same way translation reads it, so Vietnamese, English and Japanese in one sentence copy right. Scroll up or down to make it clearer or fainter, pinch to zoom, L to let clicks pass through
 - **Copy text from the screen**: ⌥Space, pick an area, and its text is copied. English, Vietnamese, Japanese and Chinese by default; more languages in Settings → Text Recognition. Read on your Mac with Vision (needs Screen Recording permission)
 
+### Timer
+
+- **Timers above the Dock**: a small "+" at the bottom left of the screen adds a task (⌥⌘T): a length, a name, Return. Each running task has its own ring with the minutes left; point at it for its name and end time, click it to open its pill. Drag the minutes (or the handle) to set the length, up to 24 hours: the pill stretches like clay and the trackpad ticks per minute. Click the end time to type one (16:30). When a task ends you get a sound and a notification, with Snooze and Done on the widget. Done and cancelled tasks are listed in the first tab of the notes bar: point to peek, click to open the list and delete lines. Drag the "+" or a ring to put the widget anywhere, on any screen; it folds back to the rings when you click in another app. Settings → Timer (size, position, sound, shortcut)
+
 ### Notes
 
 - **Notes on the screen edge**: a slim bar with a coloured pill per note sits on the right edge of the screen. Rest the pointer on it and it opens into one tab per note; point at a tab to peek at the note, click to write. Drag a tab to reorder your notes; right-click one to pin, colour, copy, archive or delete it. Not while you scroll or drag

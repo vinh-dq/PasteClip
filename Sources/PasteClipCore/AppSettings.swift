@@ -42,6 +42,8 @@ public struct KeyCombo: Codable, Equatable {
     // F = 3. Floats the latest image, or the ones selected in the shelf. It was ⌥⌘P before.
     public static let floatImage = KeyCombo(keyCode: 3, modifiers: control, keyName: "F")
     // Notes: N = 45, A = 0, L = 37.
+    // T = 17
+    public static let newTimer = KeyCombo(keyCode: 17, modifiers: option | command, keyName: "T")
     public static let newNote = KeyCombo(keyCode: 45, modifiers: option | command, keyName: "N")
     public static let allNotes = KeyCombo(keyCode: 0, modifiers: option | command, keyName: "A")
     public static let archivedNotes = KeyCombo(keyCode: 37, modifiers: option | command, keyName: "L")
@@ -256,6 +258,17 @@ public final class AppSettings: ObservableObject {
     /// Azure region of the Microsoft Translator key; empty for a global resource.
     @Published public var microsoftRegion: String { didSet { defaults.set(microsoftRegion, forKey: "microsoftRegion") } }
 
+    // Timer
+    @Published public var timerEnabled: Bool { didSet { defaults.set(timerEnabled, forKey: "timerEnabled") } }
+    /// The widget in dark glass whatever the system looks like, which reads better on light desktops.
+    @Published public var timerDark: Bool { didSet { defaults.set(timerDark, forKey: "timerDark") } }
+    @Published public var timerSound: Bool { didSet { defaults.set(timerSound, forKey: "timerSound") } }
+    @Published public var newTimerHotKey: KeyCombo? { didSet { store(newTimerHotKey, "newTimerHotKey") } }
+    /// Where the widget was left: the window's bottom left corner on screen; empty until it is moved.
+    @Published public var timerPosition: [Double] { didSet { defaults.set(timerPosition, forKey: "timerPosition") } }
+    /// How big the widget is, 0.6 to 1.2 of its full size.
+    @Published public var timerScale: Double { didSet { defaults.set(timerScale, forKey: "timerScale") } }
+
     // Notes
     @Published public var notesEnabled: Bool { didSet { defaults.set(notesEnabled, forKey: "notesEnabled") } }
     @Published public var notesEdge: NotesEdge { didSet { defaults.set(notesEdge.rawValue, forKey: "notesEdge") } }
@@ -302,6 +315,12 @@ public final class AppSettings: ObservableObject {
         previousPinboardKey = Self.load(defaults, "previousPinboardKey", default: .previousPinboard)
         captureTextHotKey = Self.load(defaults, "captureTextHotKey", default: .captureText)
         floatImageKey = Self.load(defaults, "floatImageKey", default: .floatImage)
+        timerEnabled = defaults.object(forKey: "timerEnabled") as? Bool ?? true
+        timerSound = defaults.object(forKey: "timerSound") as? Bool ?? true
+        timerDark = defaults.object(forKey: "timerDark") as? Bool ?? true
+        timerPosition = defaults.array(forKey: "timerPosition") as? [Double] ?? []
+        timerScale = min(1.2, max(0.6, defaults.object(forKey: "timerScale") as? Double ?? 0.8))
+        newTimerHotKey = Self.load(defaults, "newTimerHotKey", default: .newTimer)
         notesEnabled = defaults.object(forKey: "notesEnabled") as? Bool ?? true
         notesEdge = NotesEdge(rawValue: defaults.string(forKey: "notesEdge") ?? "") ?? .right
         notesPlacement = NotesPlacement(rawValue: defaults.string(forKey: "notesPlacement") ?? "") ?? .center
@@ -373,6 +392,7 @@ public final class AppSettings: ObservableObject {
         screenshotHotKey = .captureArea
         translateScreenHotKey = .translateScreen
         translateHotKey = .translate
+        newTimerHotKey = .newTimer
         newNoteHotKey = .newNote
         allNotesHotKey = .allNotes
         archivedNotesHotKey = .archivedNotes

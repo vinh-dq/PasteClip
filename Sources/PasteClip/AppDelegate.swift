@@ -19,7 +19,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
     private lazy var stackPanel = StackController(store: store, settings: settings)
     private lazy var noteStore = NoteStore(directory: store.directory)
-    private lazy var notes = NotesController(store: noteStore, settings: settings)
+    private lazy var timerStore = TimerStore(directory: store.directory)
+    private lazy var timers = TimerController(store: timerStore, settings: settings)
+    private lazy var notes = NotesController(store: noteStore, settings: settings, timers: timerStore)
     private lazy var screenText = ScreenTextCapture(store: store, settings: settings)
     private lazy var screenshot = ScreenshotCapture(store: store, settings: settings)
     private let screenshotOffer = ScreenshotOffer()
@@ -66,6 +68,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         store.start()
         notes.start()
+        timers.start()
         // Moves keys left in a plain file by earlier builds into the keychain, without reading it otherwise.
         _ = apiKeys
         setupStatusItem()
@@ -137,6 +140,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     func applicationWillTerminate(_ notification: Notification) {
         store.flush()
         notes.flush()
+        timers.flush()
     }
 
     private func bindSettings() {
@@ -167,10 +171,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let shortcuts = [settings.$shelfHotKey, settings.$stackHotKey, settings.$pasteNextHotKey,
                          settings.$captureTextHotKey, settings.$screenshotHotKey, settings.$translateHotKey,
                          settings.$translateScreenHotKey, settings.$floatImageKey,
-                         settings.$newNoteHotKey, settings.$allNotesHotKey, settings.$archivedNotesHotKey]
+                         settings.$newNoteHotKey, settings.$allNotesHotKey, settings.$archivedNotesHotKey,
+                         settings.$newTimerHotKey]
         Publishers.MergeMany(shortcuts.map { $0.map { _ in () }.eraseToAnyPublisher() }
                              + [settings.$isRecordingShortcut.map { _ in () }.eraseToAnyPublisher(),
-                                settings.$notesEnabled.map { _ in () }.eraseToAnyPublisher()])
+                                settings.$notesEnabled.map { _ in () }.eraseToAnyPublisher(),
+                                settings.$timerEnabled.map { _ in () }.eraseToAnyPublisher()])
             .debounce(for: .milliseconds(10), scheduler: DispatchQueue.main)
             .sink { [weak self] in self?.registerHotKeys() }
             .store(in: &subscriptions)
@@ -207,7 +213,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             (settings.translateScreenHotKey, { [weak self] in self?.translateScreen() }),
             (settings.floatImageKey, { [weak self] in self?.floatImage() }),
             (settings.translateHotKey, { [weak self] in self?.translate() }),
-        ] + (settings.notesEnabled ? [
+        ] + (settings.timerEnabled ? [
+            (settings.newTimerHotKey, { [weak self] in self?.timers.beginAdd() }),
+        ] : []) + (settings.notesEnabled ? [
             (settings.newNoteHotKey, { [weak self] in self?.notes.newNote() }),
             (settings.allNotesHotKey, { [weak self] in self?.notes.showList(.all) }),
             (settings.archivedNotesHotKey, { [weak self] in self?.notes.showList(.archived) }),
@@ -330,6 +338,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.addItem(item("Translate Screen Area", #selector(translateScreen), settings.translateScreenHotKey))
         menu.addItem(item("Float Latest Image", #selector(floatImage), settings.floatImageKey))
         menu.addItem(item("Translate Selection or Clipboard", #selector(translate), settings.translateHotKey))
+        if settings.timerEnabled {
+            menu.addItem(.separator())
+            menu.addItem(item("New Timer", #selector(newTimer), settings.newTimerHotKey))
+        }
         if settings.notesEnabled {
             menu.addItem(.separator())
             menu.addItem(item("New Note", #selector(newNote), settings.newNoteHotKey))
@@ -373,6 +385,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     @objc private func openShelf() { shelf.show() }
+
+    @objc private func newTimer() { timers.beginAdd() }
 
     @objc private func newNote() { notes.newNote() }
 

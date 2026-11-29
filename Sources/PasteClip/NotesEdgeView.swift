@@ -11,6 +11,8 @@ final class EdgeModel: ObservableObject {
     @Published var current: UUID?
     /// A note that was just added: its tab is lit for a moment.
     @Published var flashed: UUID?
+    /// The pointer is on the Timer tab.
+    @Published var timerHot = false
     /// A tab being dragged to a new place, how far it has been moved and which place it is over.
     @Published var dragID: UUID?
     @Published var dragOffset: CGFloat = 0
@@ -54,6 +56,10 @@ struct NotesEdgeView: View {
     let onArchive: (UUID) -> Void
     let onDelete: (UUID) -> Void
     let onCopy: (UUID) -> Void
+    /// The Timer tab (its history) is the first row while timers are on.
+    var timers: TimerStore?
+    var onTimerHover: (Bool) -> Void = { _ in }
+    var onTimerOpen: () -> Void = {}
 
     private var edge: NotesEdge { settings.notesEdge }
     private var open: Bool { model.open }
@@ -61,9 +67,11 @@ struct NotesEdgeView: View {
 
     var body: some View {
         let notes = store.active
-        let height = Self.columnHeight(count: notes.count)
+        let showTimer = settings.timerEnabled && timers != nil
+        let height = Self.columnHeight(count: notes.count + (showTimer ? 1 : 0))
         let column = VStack(alignment: trailing ? .trailing : .leading, spacing: 0) {
-            if notes.isEmpty {
+            if showTimer, let timers { timerTab(timers) }
+            if notes.isEmpty && !showTimer {
                 Capsule().fill(Color.primary.opacity(0.35)).frame(width: Self.pillWidth, height: Self.rowHeight)
                     .padding(.vertical, Self.rowGap / 2)
                     .padding(trailing ? .trailing : .leading, open ? 0 : 5)
@@ -78,7 +86,7 @@ struct NotesEdgeView: View {
             ZStack(alignment: trailing ? .topTrailing : .topLeading) {
                 rail.frame(width: Self.railWidth, height: height).opacity(open ? 0 : 1)
                 Group {
-                    if notes.count > Self.maxTabs {
+                    if notes.count + (showTimer ? 1 : 0) > Self.maxTabs {
                         ScrollView { column }.scrollIndicators(.never)
                     } else {
                         column
@@ -87,7 +95,7 @@ struct NotesEdgeView: View {
                 .frame(height: height, alignment: .top)
                 .clipped()
             }
-            newButton(empty: notes.isEmpty)
+            newButton(empty: notes.isEmpty && !showTimer)
                 .opacity(open ? 1 : 0)
                 .allowsHitTesting(open)
         }
@@ -96,6 +104,7 @@ struct NotesEdgeView: View {
         .onHover(perform: onHover)
         .animation(.easeOut(duration: 0.2), value: open)
         .animation(.easeOut(duration: 0.14), value: model.hovered)
+        .animation(.easeOut(duration: 0.14), value: model.timerHot)
         .animation(.easeOut(duration: 0.18), value: model.current)
         .animation(.easeOut(duration: 0.15), value: model.dragTarget)
     }
@@ -112,6 +121,46 @@ struct NotesEdgeView: View {
         } else {
             shape.fill(Color.black.opacity(0.4))
         }
+    }
+
+    /// The first row: the finished timers, pointed at to peek. Not a note, so it isn't dragged or coloured.
+    private func timerTab(_ timers: TimerStore) -> some View {
+        let hot = model.timerHot
+        let width = open ? (hot ? Self.tabHotWidth : Self.tabWidth) : Self.pillWidth
+        let r: CGFloat = open ? 10 : Self.pillWidth / 2
+        let edgeR: CGFloat = open ? 0 : Self.pillWidth / 2
+        let shape = UnevenRoundedRectangle(topLeadingRadius: trailing ? r : edgeR, bottomLeadingRadius: trailing ? r : edgeR,
+                                           bottomTrailingRadius: trailing ? edgeR : r, topTrailingRadius: trailing ? edgeR : r,
+                                           style: .continuous)
+        return HStack(spacing: 0) {
+            if !trailing { Spacer(minLength: 0) }
+            HStack(spacing: 6) {
+                Image(systemName: "timer").font(.system(size: 11.5, weight: .semibold))
+                Text("Timer").font(.system(size: 12.5, weight: .semibold)).lineLimit(1)
+                if !timers.history.isEmpty {
+                    Text("\(timers.history.count)").font(.system(size: 11, weight: .medium)).foregroundStyle(.secondary).monospacedDigit()
+                }
+            }
+            .padding(.horizontal, 13)
+            .opacity(open ? 1 : 0)
+            if trailing { Spacer(minLength: 0) }
+        }
+        .frame(width: width, height: Self.rowHeight, alignment: trailing ? .leading : .trailing)
+        .background {
+            ZStack {
+                if #available(macOS 26.0, *) { Color.clear.glassEffect(Glass.regular, in: shape).opacity(open ? 1 : 0) }
+                shape.fill(Color.accentColor.opacity(open ? (hot ? 0.5 : 0.34) : 0.95))
+                shape.stroke(rim, lineWidth: 2).opacity(open ? 1 : 0)
+            }
+        }
+        .clipShape(shape)
+        .contentShape(shape)
+        .padding(trailing ? .trailing : .leading, open ? 0 : 5)
+        .padding(.vertical, Self.rowGap / 2)
+        .contentShape(Rectangle())
+        .onHover { inside in if model.dragID == nil { onTimerHover(inside) } }
+        .onTapGesture(perform: onTimerOpen)
+        .accessibilityLabel("Timer history")
     }
 
     /// How far a tab is moved aside while another is dragged past it.

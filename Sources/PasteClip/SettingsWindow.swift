@@ -887,6 +887,28 @@ private struct NotesPage: View {
     var body: some View {
         Form {
             Section {
+                Toggle("Show timers above the Dock", isOn: $settings.timerEnabled)
+                if settings.timerEnabled {
+                    Toggle("Dark glass, easier to read on any desktop", isOn: $settings.timerDark)
+                    Toggle("Play a sound when a timer ends", isOn: $settings.timerSound)
+                    LabeledContent("Size") {
+                        HStack {
+                            Slider(value: $settings.timerScale, in: 0.6...1.2, step: 0.05)
+                            Text("\(Int((settings.timerScale * 100).rounded()))%").monospacedDigit().foregroundStyle(.secondary).frame(width: 40, alignment: .trailing)
+                        }
+                    }
+                    LabeledContent("Position") {
+                        Button("Reset to the bottom left") { settings.timerPosition = [] }.disabled(settings.timerPosition.isEmpty)
+                    }
+                    LabeledContent("New timer") { ShortcutField(combo: $settings.newTimerHotKey, settings: settings) }
+                }
+            } header: {
+                Text("Timer")
+            } footer: {
+                Text("A small + at the bottom left of the screen; drag it, or a ring, to move the widget to any screen. Add a task, drag its time to set it (up to 24 hours), click a ring to open it. Finished timers are listed in the Timer tab of the notes bar.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            Section {
                 Toggle("Show notes on the screen edge", isOn: $settings.notesEnabled)
             } footer: {
                 Text("Rest the pointer on the small bar to open your notes, point at one to peek, click to write.")
@@ -1013,6 +1035,7 @@ private struct ShortcutsPage: View {
                 LabeledContent("Translate screen area") { ShortcutField(combo: $settings.translateScreenHotKey, settings: settings) }
                 LabeledContent("Float latest image") { ShortcutField(combo: $settings.floatImageKey, settings: settings) }
                 LabeledContent("Translate selection or clipboard") { ShortcutField(combo: $settings.translateHotKey, settings: settings) }
+                LabeledContent("New timer") { ShortcutField(combo: $settings.newTimerHotKey, settings: settings) }
                 LabeledContent("New note") { ShortcutField(combo: $settings.newNoteHotKey, settings: settings) }
                 LabeledContent("All notes") { ShortcutField(combo: $settings.allNotesHotKey, settings: settings) }
                 LabeledContent("Archived notes") { ShortcutField(combo: $settings.archivedNotesHotKey, settings: settings) }
