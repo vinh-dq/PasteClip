@@ -355,10 +355,6 @@ private struct TranslationPage: View {
                     Text("Translate text copied from the screen")
                     Text("Show a translation after \(settings.captureTextHotKey?.display ?? "Copy Text from Screen").")
                 }
-                Toggle(isOn: $settings.saveTranslations) {
-                    Text("Save translations to history")
-                    Text("Translations you copy or paste are added to the clip list, from “Translation”. Turn off to only put them on the clipboard.")
-                }
                 Toggle(isOn: $settings.saveImageTranslations) {
                     Text("Save translated images to history")
                     Text("An image translated where its text is (T on a floating image, \(settings.translateScreenHotKey?.display ?? "Translate Screen Area")) "
@@ -889,7 +885,6 @@ private struct NotesPage: View {
             Section {
                 Toggle("Show timers above the Dock", isOn: $settings.timerEnabled)
                 if settings.timerEnabled {
-                    Toggle("Dark glass, easier to read on any desktop", isOn: $settings.timerDark)
                     Toggle("Play a sound when a timer ends", isOn: $settings.timerSound)
                     LabeledContent("Size") {
                         HStack {

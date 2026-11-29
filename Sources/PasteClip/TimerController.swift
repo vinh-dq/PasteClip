@@ -30,7 +30,6 @@ final class TimerController {
             settings.$timerEnabled.map { _ in }.eraseToAnyPublisher(),
             settings.$hideDuringScreenSharing.map { _ in }.eraseToAnyPublisher(),
             settings.$timerScale.map { _ in }.eraseToAnyPublisher(),
-            settings.$timerDark.map { _ in }.eraseToAnyPublisher(),
             settings.$timerPosition.map { _ in }.eraseToAnyPublisher(),
             NotificationCenter.default.publisher(for: NSApplication.didChangeScreenParametersNotification).map { _ in }.eraseToAnyPublisher(),
         ]
@@ -78,7 +77,6 @@ final class TimerController {
             self.panel = panel
         }
         panel?.sharingType = settings.hideDuringScreenSharing ? .none : .readOnly
-        panel?.appearance = settings.timerDark ? NSAppearance(named: .darkAqua) : nil
         refit()
         panel?.orderFrontRegardless()
         syncTicker()
@@ -202,9 +200,8 @@ final class TimerController {
             self.tipPanel = tip
         }
         guard let tip = tipPanel else { return }
-        tip.appearance = settings.timerDark ? NSAppearance(named: .darkAqua) : nil
         tip.sharingType = settings.hideDuringScreenSharing ? .none : .readOnly
-        let hosting = NSHostingView(rootView: TimerTip(name: task.name, end: task.endsAt, light: !settings.timerDark && NSApp.effectiveAppearance.name == .aqua))
+        let hosting = NSHostingView(rootView: TimerTip(name: task.name, end: task.endsAt, light: NSApp.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .aqua))
         hosting.layoutSubtreeIfNeeded()
         let size = hosting.fittingSize
         tip.contentView = hosting

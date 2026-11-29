@@ -253,7 +253,8 @@ final class TranslationController {
 
     private func copy() {
         guard let text = model.translation else { return NSSound.beep() }
-        if settings.saveTranslations, let item = store.addText(text, source: "Translation") {
+        // Copy and Paste both keep the translation in the clip list, from "Translation".
+        if let item = store.addText(text, source: "Translation") {
             store.copyToPasteboard(item)
         } else {
             store.copyWithoutSaving(text)
