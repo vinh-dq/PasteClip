@@ -31,6 +31,7 @@ final class TimerController {
             settings.$hideDuringScreenSharing.map { _ in }.eraseToAnyPublisher(),
             settings.$timerScale.map { _ in }.eraseToAnyPublisher(),
             settings.$timerMaxVisible.map { _ in }.eraseToAnyPublisher(),
+            settings.$timerVertical.map { _ in }.eraseToAnyPublisher(),
             settings.$timerPosition.map { _ in }.eraseToAnyPublisher(),
             NotificationCenter.default.publisher(for: NSApplication.didChangeScreenParametersNotification).map { _ in }.eraseToAnyPublisher(),
         ]
@@ -46,7 +47,7 @@ final class TimerController {
             model.$morePinned.map { _ in }.eraseToAnyPublisher(),
         ])
         .receive(on: DispatchQueue.main)
-        .sink { [weak self] in self?.refit(); self?.syncKeyboard(); self?.syncTicker() }
+        .sink { [weak self] in self?.refit(); self?.syncKeyboard(); self?.syncTicker(); self?.refreshTip() }
         .store(in: &subscriptions)
         model.$editingEnd.receive(on: DispatchQueue.main)
             .sink { [weak self] _ in self?.syncKeyboard() }
@@ -91,28 +92,78 @@ final class TimerController {
     /// when it sits on the right half of a screen and opens to the left), and the bottom y.
     private var anchor: NSPoint?
     private var anchorRight = false
+    /// A vertical column hangs below its "+" (upper half of the screen) instead of standing on it. It is decided
+    /// when the widget is placed and kept, so adding or finishing a task never flips the column.
+    private var growDown = false
+
+    private var scale: CGFloat { CGFloat(settings.timerScale) }
+    private var vertical: Bool { settings.timerVertical }
+    private let slot = TimerWidget.slot
+    private let edgePad = TimerWidget.edgePad
 
     private func loadAnchor() {
         let p = settings.timerPosition
-        guard p.count >= 2 else { anchor = nil; anchorRight = false; return }
+        guard p.count >= 2 else { anchor = nil; anchorRight = false; growDown = false; return }
         anchor = NSPoint(x: p[0], y: p[1])
         anchorRight = p.count > 2 && p[2] > 0
+        if p.count > 3 {
+            growDown = p[3] > 0
+        } else {
+            // A position saved before columns existed: the half of the screen the "+" is on decides.
+            growDown = plusMidY(p[1]) > screen(containing: NSPoint(x: p[0] + (anchorRight ? -20 : 20), y: p[1] + 20)).frame.midY
+        }
     }
+
+    /// The anchor's y is the bottom of the "+" slot less the edge gap, in a row and in a column that grows up.
+    private func plusMidY(_ y: CGFloat) -> CGFloat { y + (edgePad + slot / 2) * scale }
+
+    private var layoutNow: (shown: [TimerTask], hidden: Int, rest: [TimerTask]) {
+        TimerLayout.visible(store.tasks, limit: settings.timerMaxVisible, byRemaining: settings.timerSortByRemaining, pinned: model.open)
+    }
+
+    /// A column's height, "+" and chip included, and the room kept for the tallest one the limit allows
+    /// (the window is that tall and never changes, whatever the number of tasks).
+    private func columnHeight() -> CGFloat {
+        let l = layoutNow
+        return (edgePad + CGFloat(1 + l.shown.count + (l.hidden > 0 ? 1 : 0)) * slot) * scale
+    }
+    /// Not scaled, and a row to spare: the column is laid out at full size and only drawn smaller, so a window as
+    /// tall as the scaled column would be shorter than the layout, and the rows at the "+" end would fall outside it.
+    private func columnRoom() -> CGFloat { edgePad + CGFloat(settings.timerMaxVisible + 3) * slot }
+    /// Distance from the anchor's y to the "+" end when the column hangs down: the "+" slot plus both edge gaps.
+    private var flip: CGFloat { (slot + edgePad * 2) * scale }
 
     /// The widget's own width (what shows, not the room the pill may be stretched into).
     private func widgetWidth(open: Bool) -> CGFloat {
-        let ring = TimerWidget.ringSize + TimerWidget.ringPad * 2
-        let layout = TimerLayout.visible(store.tasks, limit: settings.timerMaxVisible, byRemaining: false, pinned: model.open)
-        var width: CGFloat = ring + CGFloat(layout.shown.count + (layout.hidden > 0 ? 1 : 0)) * ring
+        let ring = slot
+        let layout = layoutNow
+        var width: CGFloat = vertical ? ring : ring + CGFloat(layout.shown.count + (layout.hidden > 0 ? 1 : 0)) * ring
         if open {
             let due = model.open.flatMap(store.task)?.isDue() ?? false
             width += (model.adding ? TimerWidget.pillWidthAdding : due ? TimerWidget.pillWidthDue : TimerWidget.pillWidth) + TimerWidget.ringPad
         }
-        return width * CGFloat(settings.timerScale)
+        return width * scale
     }
 
-    /// Where the widget is on screen, for knowing when the pointer is on it.
+    /// Where the widget is on screen, for knowing when the pointer is on it. A column that has its pill open
+    /// also has the pill's row (`hitRects`), so the empty rows beside the column never take a click.
     private var contentRect = NSRect.zero
+    private var hitRects: [NSRect] = []
+
+    /// A column's row `k` slots from its "+" (0 is the "+" itself), in screen coordinates.
+    private func rowRect(_ k: Int) -> NSRect {
+        let y = growDown ? contentRect.maxY - (edgePad + CGFloat(k + 1) * slot) * scale
+                         : contentRect.minY + (edgePad + CGFloat(k) * slot) * scale
+        return NSRect(x: contentRect.minX, y: y, width: contentRect.width, height: slot * scale)
+    }
+
+    /// The row the open pill sits in (the "+" while adding, else the open task's ring).
+    private func pillRow() -> Int? {
+        guard model.barVisible else { return nil }
+        if model.adding { return 0 }
+        guard let id = model.open, let i = layoutNow.shown.firstIndex(where: { $0.id == id }) else { return nil }
+        return i + 1
+    }
 
     private func screen(containing point: NSPoint) -> NSScreen {
         NSScreen.screens.first { $0.frame.contains(point) } ?? NSScreen.main ?? NSScreen.screens[0]
@@ -123,18 +174,40 @@ final class TimerController {
     /// only while the pointer is on the widget (`updatePointer`).
     private func refit() {
         guard let panel, let main = NSScreen.main ?? NSScreen.screens.first else { return }
-        let h = 76 * CGFloat(settings.timerScale)
+        let h = vertical ? columnRoom() : 76 * scale
         let content = widgetWidth(open: model.barVisible)
         let a = anchor ?? NSPoint(x: main.visibleFrame.minX + 12, y: main.visibleFrame.minY)
         let screen = screen(containing: NSPoint(x: a.x + (anchorRight ? -20 : 20), y: a.y + 20))
         let f = screen.frame
         var left = anchorRight ? a.x - content : a.x
         left = min(max(left, f.minX), max(f.minX, f.maxX - content))
-        let y = min(max(a.y, f.minY), max(f.minY, screen.visibleFrame.maxY - h))
-        contentRect = NSRect(x: left, y: y, width: content, height: h)
+        let y: CGFloat
+        var windowY: CGFloat
+        if vertical {
+            let hc = columnHeight()
+            y = clampColumnY(a.y, height: hc, down: growDown, screen: screen)
+            // The window is the tallest column; it is held at the "+" end, which is also where the widget is aligned.
+            windowY = growDown ? y + flip - h : y
+            let colW = slot * scale
+            let colLeft = anchorRight ? left + content - colW : left
+            contentRect = NSRect(x: colLeft, y: growDown ? y + flip - hc : y, width: colW, height: hc)
+            hitRects = [contentRect]
+            if let k = pillRow() {
+                var r = rowRect(k)
+                r.size.width = content
+                if anchorRight { r.origin.x = left }
+                hitRects.append(r)
+            }
+        } else {
+            y = min(max(a.y, f.minY), max(f.minY, screen.visibleFrame.maxY - h))
+            windowY = y
+            contentRect = NSRect(x: left, y: y, width: content, height: h)
+            hitRects = [contentRect]
+        }
         if model.rightSide != anchorRight { model.rightSide = anchorRight }
+        if model.growDown != growDown { model.growDown = growDown }
         let width = min(f.width, 1500)
-        let frame = NSRect(x: anchorRight ? left + content - width : left, y: y, width: width, height: h)
+        let frame = NSRect(x: anchorRight ? left + content - width : left, y: windowY, width: width, height: h)
         if panel.frame != frame { panel.setFrame(frame, display: true) }
         updatePointer()
         updateMore()
@@ -164,7 +237,7 @@ final class TimerController {
 
     /// Shows the list of the timers past the limit above the chip while it is pointed at or pinned open.
     private func updateMore() {
-        let rest = TimerLayout.visible(store.tasks, limit: settings.timerMaxVisible, byRemaining: false, pinned: model.open).hidden
+        let rest = layoutNow.hidden
         if rest == 0, model.morePinned { model.morePinned = false }
         guard let panel, settings.timerEnabled, rest > 0, moveStart == nil, model.morePinned || moreOver else {
             morePanel?.orderOut(nil)
@@ -180,9 +253,19 @@ final class TimerController {
         more.sharingType = settings.hideDuringScreenSharing ? .none : .readOnly
         hosting.layoutSubtreeIfNeeded()
         let size = hosting.fittingSize
-        let scale = CGFloat(settings.timerScale)
-        let ring = (TimerWidget.ringSize + TimerWidget.ringPad * 2) * scale
+        let ring = slot * scale
         let shown = min(store.tasks.count, settings.timerMaxVisible)
+        if vertical {
+            // Beside the chip's row, on the side the pill opens to; its own 10 pt margin overlaps the column's gap.
+            let row = rowRect(shown + 1)
+            let screen = screen(containing: NSPoint(x: row.midX, y: row.midY))
+            let x = anchorRight ? row.minX + 4 - size.width : row.maxX - 4
+            let vis = screen.visibleFrame
+            let y = min(max(row.midY - size.height / 2, vis.minY + 4), max(vis.minY + 4, vis.maxY - size.height - 4))
+            more.setFrame(NSRect(x: x, y: y, width: size.width, height: size.height), display: true)
+            more.orderFrontRegardless()
+            return
+        }
         // The chip is the widget's (shown + 1)th slot (after the "+" and the rings), counted from the edge it grows from.
         let offset = ring * CGFloat(shown + 1) + ring / 2
         let center = anchorRight ? contentRect.maxX - offset : contentRect.minX + offset
@@ -195,7 +278,8 @@ final class TimerController {
     /// Lets clicks through to what is under the empty part of the window; only the widget takes the mouse.
     private func updatePointer() {
         guard let panel else { return }
-        let inside = contentRect.insetBy(dx: -8, dy: -8).contains(NSEvent.mouseLocation)
+        let mouse = NSEvent.mouseLocation
+        let inside = hitRects.contains { $0.insetBy(dx: -8, dy: -8).contains(mouse) }
         let busy = moveStart != nil || model.adding || model.editingEnd || (NSEvent.pressedMouseButtons != 0 && !panel.ignoresMouseEvents)
         let ignore = !(inside || busy)
         if panel.ignoresMouseEvents != ignore { panel.ignoresMouseEvents = ignore }
@@ -216,7 +300,20 @@ final class TimerController {
         let screen = screen(containing: mouse)
         let cw = widgetWidth(open: false)
         var a = NSPoint(x: start.origin.x + mouse.x - start.mouse.x, y: start.origin.y + mouse.y - start.mouse.y)
-        a.y = min(max(a.y, screen.frame.minY), screen.visibleFrame.maxY - 76 * CGFloat(settings.timerScale))
+        if vertical {
+            // The half of the screen the "+" is on decides the direction; if that side has no room for the column,
+            // the other side does. The "+" stays where it is, so the flip moves nothing under the pointer.
+            let hc = columnHeight()
+            var down = plusMidY(a.y) > screen.frame.midY
+            let fitsUp = a.y + hc <= screen.visibleFrame.maxY
+            let fitsDown = a.y + flip - hc >= screen.frame.minY
+            if down, !fitsDown, fitsUp { down = false } else if !down, !fitsUp, fitsDown { down = true }
+            growDown = down
+            a.y = clampColumnY(a.y, height: hc, down: down, screen: screen)
+        } else {
+            a.y = min(max(a.y, screen.frame.minY), screen.visibleFrame.maxY - 76 * scale)
+            growDown = plusMidY(a.y) > screen.frame.midY
+        }
         // Which half of the screen the rings are on decides which way it opens.
         let center = anchorRight ? a.x - cw / 2 : a.x + cw / 2
         let right = center > screen.frame.midX
@@ -226,23 +323,37 @@ final class TimerController {
         refit()
     }
 
+    /// Keeps a column on its screen: standing on its "+" it needs room above, hanging from it, room below.
+    private func clampColumnY(_ y: CGFloat, height: CGFloat, down: Bool, screen: NSScreen) -> CGFloat {
+        let lo = down ? screen.frame.minY + height - flip : screen.frame.minY
+        let hi = down ? screen.visibleFrame.maxY - flip : screen.visibleFrame.maxY - height
+        return min(max(y, lo), max(lo, hi))
+    }
+
     private func moveEnded() {
         guard moveStart != nil, let a = anchor else { return }
         moveStart = nil
         let f = screen(containing: NSEvent.mouseLocation).frame
         let x = min(max(a.x, f.minX), f.maxX)
         anchor = NSPoint(x: x, y: a.y)
-        settings.timerPosition = [Double(x), Double(a.y), anchorRight ? 1 : 0]
+        settings.timerPosition = [Double(x), Double(a.y), anchorRight ? 1 : 0, growDown ? 1 : 0]
     }
 
     // MARK: Name tip
 
     private var tipPanel: NotesPanel?
     private var tipHide: DispatchWorkItem?
+    private var hoveredRing: UUID?
 
-    /// The name and end time of the ring under the pointer, above it, in a window that takes no mouse.
+    /// The pill opening or closing on the ring under the pointer shows or hides its tip.
+    private func refreshTip() {
+        if let id = hoveredRing, vertical { hoverRing(id) }
+    }
+
+    /// The name and end time of the ring under the pointer, above it (beside it in a column), in a window that takes no mouse.
     private func hoverRing(_ id: UUID?) {
         tipHide?.cancel()
+        hoveredRing = id
         guard let id, let task = store.task(id), let panel else {
             // A beat of grace, so crossing from one ring to the next moves the tip instead of blinking it.
             let work = DispatchWorkItem { [weak self] in self?.tipPanel?.orderOut(nil) }
@@ -257,6 +368,8 @@ final class TimerController {
             self.tipPanel = tip
         }
         guard let tip = tipPanel else { return }
+        // In a column the pill opens beside its own ring and already says when it ends.
+        if vertical, model.barVisible, !model.adding, model.open == id { tip.orderOut(nil); return }
         tip.sharingType = settings.hideDuringScreenSharing ? .none : .readOnly
         let hosting = NSHostingView(rootView: TimerTip(name: task.name, end: task.endsAt, light: NSApp.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .aqua))
         hosting.layoutSubtreeIfNeeded()
@@ -264,7 +377,16 @@ final class TimerController {
         tip.contentView = hosting
         let mouse = NSEvent.mouseLocation
         let screen = screen(containing: mouse)
-        let scale = CGFloat(settings.timerScale)
+        if vertical, let i = layoutNow.shown.firstIndex(where: { $0.id == id }) {
+            // Beside the ring, on the side the pill opens to, centred on its row.
+            let row = rowRect(i + 1)
+            let x = anchorRight ? row.minX + 4 - size.width : row.maxX - 4
+            let vis = screen.visibleFrame
+            let y = min(max(row.midY - size.height / 2, vis.minY + 4), max(vis.minY + 4, vis.maxY - size.height - 4))
+            tip.setFrame(NSRect(x: x, y: y, width: size.width, height: size.height), display: true)
+            tip.orderFrontRegardless()
+            return
+        }
         let x = min(max(mouse.x - size.width / 2, screen.frame.minX + 4), screen.frame.maxX - size.width - 4)
         let y = panel.frame.minY + 58 * scale
         tip.setFrame(NSRect(x: x, y: min(y, screen.frame.maxY - size.height), width: size.width, height: size.height), display: true)

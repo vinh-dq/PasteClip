@@ -24,6 +24,8 @@ final class TimerModel: ObservableObject {
     @Published var endInvalid = false
     /// The widget sits on the right half of a screen, so it opens to the left (everything mirrored).
     @Published var rightSide = false
+    /// A vertical column grows down from its "+" (the "+" is on the upper half of the screen) instead of up.
+    @Published var growDown = false
     /// The "+N" list is held open by a click on the chip.
     @Published var morePinned = false
 
@@ -99,6 +101,10 @@ struct TimerWidget: View {
     /// Under a minute left, the ring turns red.
     static let urgent = Color(red: 0.93, green: 0.44, blue: 0.42)
     static let ringPad: CGFloat = 5
+    /// One ring or "+" with its padding: the step of the row or column.
+    static let slot: CGFloat = ringSize + ringPad * 2
+    /// The gap between the widget and the screen edge it sits on.
+    static let edgePad: CGFloat = 4
     static let barHeight: CGFloat = 52
     static let pillWidth: CGFloat = 284
     static let pillWidthAdding: CGFloat = 380
@@ -114,37 +120,96 @@ struct TimerWidget: View {
     @Environment(\.colorScheme) private var scheme
     private var light: Bool { scheme == .light }
 
+    private var layout: (shown: [TimerTask], hidden: Int, rest: [TimerTask]) {
+        TimerLayout.visible(store.tasks, limit: settings.timerMaxVisible, byRemaining: settings.timerSortByRemaining,
+                            pinned: model.open, now: model.now)
+    }
+
     var body: some View {
-        HStack(spacing: 0) {
-            plusButton
-            let layout = TimerLayout.visible(store.tasks, limit: settings.timerMaxVisible, byRemaining: settings.timerSortByRemaining,
-                                             pinned: model.open, now: model.now)
-            ForEach(layout.shown) { task in
-                TimerRing(task: task, now: model.now, barOpen: model.barVisible, selected: model.open == task.id && !model.adding,
-                          light: scheme == .light,
-                          onTap: { toggle(task.id) },
-                          onHover: { actions.hover($0 ? task.id : nil) },
-                          onFinish: { actions.finish(task.id, $0) },
-                          onMove: actions.moved, onMoveEnd: actions.moveEnded)
-            }
-            if layout.hidden > 0 { overflowChip(layout.hidden) }
-            // The room for the pill is always there, so opening it moves nothing, on either side: it only fades in.
-            ZStack(alignment: .leading) {
-                if model.barVisible {
-                    TimerPill(store: store, model: model, actions: actions, light: scheme == .light)
-                        .transition(.opacity)
-                }
-            }
-            .frame(width: Self.pillWidthDue + Self.stretch, height: Self.barHeight, alignment: .leading)
-            .padding(.leading, Self.ringPad)
-            .allowsHitTesting(model.barVisible)
+        let vertical = settings.timerVertical
+        let down = vertical && model.growDown
+        let corner: Alignment = down ? .topLeading : .bottomLeading
+        Group {
+            if vertical { column } else { row }
         }
-        .padding(.bottom, 4)
-        // .bottomLeading flips with the layout direction, so it is the widget's outer edge on either side.
-        .scaleEffect(CGFloat(settings.timerScale), anchor: .bottomLeading)
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
+        .padding(down ? .top : .bottom, Self.edgePad)
+        // The corner flips with the layout direction, so it is the widget's outer edge on either side.
+        .scaleEffect(CGFloat(settings.timerScale), anchor: corner == .topLeading ? .topLeading : .bottomLeading)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: corner)
         .environment(\.layoutDirection, model.rightSide ? .rightToLeft : .leftToRight)
         .animation(.easeOut(duration: 0.18), value: model.barVisible)
+    }
+
+    private func ring(_ task: TimerTask) -> some View {
+        TimerRing(task: task, now: model.now, barOpen: model.barVisible, selected: model.open == task.id && !model.adding,
+                  light: scheme == .light,
+                  onTap: { toggle(task.id) },
+                  onHover: { actions.hover($0 ? task.id : nil) },
+                  onFinish: { actions.finish(task.id, $0) },
+                  onMove: actions.moved, onMoveEnd: actions.moveEnded)
+    }
+
+    /// The room for the pill is always there, so opening it moves nothing, on either side: it only fades in.
+    private var pillZone: some View {
+        ZStack(alignment: .leading) {
+            if model.barVisible {
+                TimerPill(store: store, model: model, actions: actions, light: scheme == .light)
+                    .transition(.opacity)
+            }
+        }
+        .frame(width: Self.pillWidthDue + Self.stretch, height: Self.barHeight, alignment: .leading)
+        .padding(.leading, Self.ringPad)
+        .allowsHitTesting(model.barVisible)
+    }
+
+    private var row: some View {
+        HStack(spacing: 0) {
+            plusButton
+            let layout = layout
+            ForEach(layout.shown) { ring($0) }
+            if layout.hidden > 0 { overflowChip(layout.hidden) }
+            pillZone
+        }
+    }
+
+    private enum Slot: Identifiable {
+        case plus, ring(TimerTask), chip(Int)
+        var id: String {
+            switch self {
+            case .plus: return "plus"
+            case .ring(let task): return task.id.uuidString
+            case .chip: return "chip"
+            }
+        }
+    }
+
+    /// The same widget stacked: the "+" at the end it grows from, then the rings, then the chip. The pill opens
+    /// beside the row of the ring (or the "+") it belongs to, so no row moves when it opens.
+    private var column: some View {
+        let layout = layout
+        var slots: [Slot] = [.plus] + layout.shown.map(Slot.ring)
+        if layout.hidden > 0 { slots.append(.chip(layout.hidden)) }
+        if !model.growDown { slots.reverse() }
+        return VStack(alignment: .leading, spacing: 0) {
+            ForEach(slots) { slot in
+                HStack(spacing: 0) {
+                    switch slot {
+                    case .plus: plusButton
+                    case .ring(let task): ring(task)
+                    case .chip(let count): overflowChip(count)
+                    }
+                    if hasPill(slot) { pillZone }
+                }
+            }
+        }
+    }
+
+    private func hasPill(_ slot: Slot) -> Bool {
+        switch slot {
+        case .plus: return model.adding
+        case .ring(let task): return !model.adding && model.open == task.id
+        case .chip: return false
+        }
     }
 
     /// Dragging a ring or the "+" moves the whole widget; a click still opens or adds.
@@ -546,21 +611,42 @@ private struct TimerHistoryRow: View {
 }
 
 
-/// The name and end time of the ring the pointer is on, in a small window of its own so that the widget's window never changes.
+/// The name (in full, over a few lines) and the time it ends, of the ring the pointer is on, in a small window of
+/// its own so that the widget's window never changes.
 struct TimerTip: View {
     let name: String
     let end: Date
     let light: Bool
 
+    static let maxTextWidth: CGFloat = 320
+    private static let nameFont = NSFont.systemFont(ofSize: 12.5, weight: .semibold)
+    private static let endFont = NSFont.systemFont(ofSize: 12)
+
+    private var endText: String {
+        let time = Calendar.current.isDateInToday(end)
+            ? end.formatted(date: .omitted, time: .shortened)
+            : end.formatted(.dateTime.day().month(.abbreviated).hour().minute())
+        return "Ends at " + time
+    }
+
+    /// Measured here, so a long name wraps at a fixed width and the window can be sized from the view.
+    private var textWidth: CGFloat {
+        let n = (name as NSString).size(withAttributes: [.font: Self.nameFont]).width
+        let e = (endText as NSString).size(withAttributes: [.font: Self.endFont]).width
+        // Digits are monospaced in the view, so they come out wider than measured: leave room, and keep the time on one line.
+        return min(Self.maxTextWidth, ceil(max(n, e + 8)) + 6)
+    }
+
     var body: some View {
-        HStack(spacing: 6) {
-            Text(name).font(.system(size: 12.5, weight: .semibold)).lineLimit(1)
-            Text("· " + end.formatted(date: .omitted, time: .shortened)).font(.system(size: 12.5)).foregroundStyle(.secondary).monospacedDigit()
+        VStack(alignment: .leading, spacing: 2) {
+            Text(name).font(.system(size: 12.5, weight: .semibold)).lineLimit(3)
+            Text(endText).font(.system(size: 12)).foregroundStyle(.secondary).monospacedDigit()
+                .lineLimit(1).fixedSize(horizontal: true, vertical: false)
         }
-        .frame(maxWidth: 260)
-        .fixedSize()
-        .padding(.horizontal, 12).padding(.vertical, 6)
-        .timerGlass(Capsule(), light: light)
+        .frame(width: textWidth, alignment: .leading)
+        .fixedSize(horizontal: false, vertical: true)
+        .padding(.horizontal, 14).padding(.vertical, 8)
+        .timerGlass(RoundedRectangle(cornerRadius: 16, style: .continuous), light: light)
         .padding(10)
     }
 }
