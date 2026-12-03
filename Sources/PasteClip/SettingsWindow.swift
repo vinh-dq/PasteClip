@@ -899,6 +899,10 @@ private struct TimerPage: View {
                         Text("Order added").tag(false)
                         Text("Time left, soonest first").tag(true)
                     }
+                    Picker("Layout", selection: $settings.timerVertical) {
+                        Text("Horizontal row").tag(false)
+                        Text("Vertical column").tag(true)
+                    }
                     LabeledContent("Position") {
                         Button("Reset to the bottom left") { settings.timerPosition = [] }.disabled(settings.timerPosition.isEmpty)
                     }
@@ -907,7 +911,7 @@ private struct TimerPage: View {
             } header: {
                 Text("Timer")
             } footer: {
-                Text("A small + at the bottom left of the screen; drag it, or a ring, to move the widget to any screen. Add a task, drag its time to set it (up to 24 hours), click a ring to open it. Finished timers are listed in the Timer tab of the notes bar.")
+                Text("A small + at the bottom left of the screen; drag it, or a ring, to move the widget to any screen (a vertical column grows up from the lower half of the screen and down from the upper half). Add a task, drag its time to set it (up to 24 hours), click a ring to open it. Finished timers are listed in the Timer tab of the notes bar.")
                     .font(.caption).foregroundStyle(.secondary)
             }
         }

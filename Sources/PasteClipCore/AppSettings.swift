@@ -269,6 +269,8 @@ public final class AppSettings: ObservableObject {
     @Published public var timerMaxVisible: Int { didSet { defaults.set(timerMaxVisible, forKey: "timerMaxVisible") } }
     /// Rings ordered by the time left (soonest first) instead of the order the tasks were added.
     @Published public var timerSortByRemaining: Bool { didSet { defaults.set(timerSortByRemaining, forKey: "timerSortByRemaining") } }
+    /// Rings stacked in a column instead of a row; the column grows up from a "+" on the lower half of the screen and down from the upper half.
+    @Published public var timerVertical: Bool { didSet { defaults.set(timerVertical, forKey: "timerVertical") } }
 
     // Notes
     @Published public var notesEnabled: Bool { didSet { defaults.set(notesEnabled, forKey: "notesEnabled") } }
@@ -322,6 +324,7 @@ public final class AppSettings: ObservableObject {
         timerScale = min(1.2, max(0.6, defaults.object(forKey: "timerScale") as? Double ?? 0.8))
         timerMaxVisible = min(TimerLayout.maxLimit, max(TimerLayout.minLimit, defaults.object(forKey: "timerMaxVisible") as? Int ?? TimerLayout.defaultLimit))
         timerSortByRemaining = defaults.object(forKey: "timerSortByRemaining") as? Bool ?? false
+        timerVertical = defaults.object(forKey: "timerVertical") as? Bool ?? false
         newTimerHotKey = Self.load(defaults, "newTimerHotKey", default: .newTimer)
         notesEnabled = defaults.object(forKey: "notesEnabled") as? Bool ?? true
         notesEdge = NotesEdge(rawValue: defaults.string(forKey: "notesEdge") ?? "") ?? .right
