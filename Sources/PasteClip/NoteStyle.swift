@@ -8,8 +8,11 @@ extension NoteColor {
         switch self {
         case .yellow: return NSColor(srgbRed: 0.96, green: 0.76, blue: 0.20, alpha: 1)
         case .orange: return NSColor(srgbRed: 0.96, green: 0.52, blue: 0.22, alpha: 1)
+        case .red: return NSColor(srgbRed: 0.90, green: 0.30, blue: 0.32, alpha: 1)
+        case .pink: return NSColor(srgbRed: 0.93, green: 0.40, blue: 0.66, alpha: 1)
         case .purple: return NSColor(srgbRed: 0.58, green: 0.40, blue: 0.93, alpha: 1)
         case .blue: return NSColor(srgbRed: 0.25, green: 0.55, blue: 0.95, alpha: 1)
+        case .teal: return NSColor(srgbRed: 0.20, green: 0.66, blue: 0.72, alpha: 1)
         case .green: return NSColor(srgbRed: 0.25, green: 0.70, blue: 0.45, alpha: 1)
         case .slate: return NSColor(srgbRed: 0.38, green: 0.46, blue: 0.58, alpha: 1)
         case .graphite: return NSColor(srgbRed: 0.16, green: 0.16, blue: 0.19, alpha: 1)
