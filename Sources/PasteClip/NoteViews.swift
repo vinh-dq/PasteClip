@@ -103,7 +103,7 @@ struct NoteEditorView: View {
 
     private func footer(_ note: Note?) -> some View {
         HStack(spacing: 6) {
-            HStack(spacing: 7) {
+            HStack(spacing: 5) {
                 ForEach(NoteColor.allCases) { c in
                     Button { store.setColor(id, c) } label: {
                         Circle().fill(c.color).frame(width: 14, height: 14)

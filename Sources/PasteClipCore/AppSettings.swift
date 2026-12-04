@@ -271,6 +271,8 @@ public final class AppSettings: ObservableObject {
     @Published public var timerSortByRemaining: Bool { didSet { defaults.set(timerSortByRemaining, forKey: "timerSortByRemaining") } }
     /// Rings stacked in a column instead of a row; the column grows up from a "+" on the lower half of the screen and down from the upper half.
     @Published public var timerVertical: Bool { didSet { defaults.set(timerVertical, forKey: "timerVertical") } }
+    /// The colour of the Timer tab on the notes bar; nil follows the system accent.
+    @Published public var timerTabColor: NoteColor? { didSet { defaults.set(timerTabColor?.rawValue, forKey: "timerTabColor") } }
 
     // Notes
     @Published public var notesEnabled: Bool { didSet { defaults.set(notesEnabled, forKey: "notesEnabled") } }
@@ -325,6 +327,7 @@ public final class AppSettings: ObservableObject {
         timerMaxVisible = min(TimerLayout.maxLimit, max(TimerLayout.minLimit, defaults.object(forKey: "timerMaxVisible") as? Int ?? TimerLayout.defaultLimit))
         timerSortByRemaining = defaults.object(forKey: "timerSortByRemaining") as? Bool ?? false
         timerVertical = defaults.object(forKey: "timerVertical") as? Bool ?? false
+        timerTabColor = (defaults.string(forKey: "timerTabColor")).flatMap(NoteColor.init(rawValue:))
         newTimerHotKey = Self.load(defaults, "newTimerHotKey", default: .newTimer)
         notesEnabled = defaults.object(forKey: "notesEnabled") as? Bool ?? true
         notesEdge = NotesEdge(rawValue: defaults.string(forKey: "notesEdge") ?? "") ?? .right

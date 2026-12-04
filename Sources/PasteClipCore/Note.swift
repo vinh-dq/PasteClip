@@ -2,7 +2,7 @@ import Foundation
 
 /// The colour of a note: tints its glass, its tab on the screen edge and its dot.
 public enum NoteColor: String, Codable, CaseIterable, Identifiable {
-    case yellow, orange, purple, blue, green, slate, graphite, gray
+    case yellow, orange, red, pink, purple, blue, teal, green, slate, graphite, gray
     public var id: String { rawValue }
     public var label: String { rawValue.capitalized }
     /// The colours a new note takes in turn, so the edge bar isn't one colour.

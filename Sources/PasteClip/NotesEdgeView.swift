@@ -149,7 +149,7 @@ struct NotesEdgeView: View {
         .background {
             ZStack {
                 if #available(macOS 26.0, *) { Color.clear.glassEffect(Glass.regular, in: shape).opacity(open ? 1 : 0) }
-                shape.fill(Color.accentColor.opacity(open ? (hot ? 0.5 : 0.34) : 0.95))
+                shape.fill((settings.timerTabColor?.color ?? Color.accentColor).opacity(open ? (hot ? 0.5 : 0.34) : 0.95))
                 shape.stroke(rim, lineWidth: 2).opacity(open ? 1 : 0)
             }
         }

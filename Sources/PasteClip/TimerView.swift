@@ -508,7 +508,7 @@ private struct TimerPill: View {
     @ViewBuilder
     private var endLabel: some View {
         if model.editingEnd {
-            // Starts empty with the current end time as the hint, so typing replaces it without selecting first.
+            // Opens with the current end time filled in, so it can be nudged instead of typed again.
             TextField(task?.endsAt.formatted(.dateTime.hour(.twoDigits(amPM: .omitted)).minute(.twoDigits)) ?? "hh:mm", text: $model.endText)
                 .textFieldStyle(.plain).font(.system(size: 16, weight: .medium)).monospacedDigit()
                 .frame(width: 58)
@@ -523,11 +523,11 @@ private struct TimerPill: View {
                 }
         } else if let task {
             Button {
-                model.endText = ""
+                model.endText = task.endsAt.formatted(.dateTime.hour(.twoDigits(amPM: .omitted)).minute(.twoDigits))
                 model.endInvalid = false
                 model.editingEnd = true
             } label: {
-                Text("· " + task.endsAt.formatted(date: .omitted, time: .shortened))
+                Text(task.endsAt.formatted(date: .omitted, time: .shortened))
                     .font(.system(size: 16, weight: .medium)).monospacedDigit().foregroundStyle(.secondary)
                     .lineLimit(1).fixedSize()
             }
@@ -583,6 +583,8 @@ private struct TimerPill: View {
             .onEnded { _ in
                 drag.dragging = false
                 withAnimation(.spring(response: 0.5, dampingFraction: 0.42)) { drag.pull = 0 }
+                // A name already typed, then the time pulled: that is the whole request, so add it now.
+                if model.adding, !model.draft.trimmingCharacters(in: .whitespaces).isEmpty { actions.add() }
             }
     }
 }
@@ -685,7 +687,9 @@ private struct TimerHistoryRow: View {
                 .foregroundStyle(record.outcome == .done ? Color.green : Color.orange)
                 .frame(width: 16)
             VStack(alignment: .leading, spacing: 1) {
-                Text(record.name).font(.system(size: 13.5, weight: .medium)).lineLimit(1)
+                // Under the pointer the whole name opens over as many lines as it needs; otherwise one line.
+                Text(record.name).font(.system(size: 13.5, weight: .medium)).lineLimit(hover.value ? nil : 1)
+                    .fixedSize(horizontal: false, vertical: hover.value)
                 Text(TimerMath.label(minutes: record.minutes) + (record.outcome == .cancelled ? " · cancelled" : ""))
                     .font(.system(size: 11.5)).foregroundStyle(.secondary)
             }

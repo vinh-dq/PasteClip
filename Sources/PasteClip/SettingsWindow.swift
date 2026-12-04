@@ -903,6 +903,10 @@ private struct TimerPage: View {
                         Text("Horizontal row").tag(false)
                         Text("Vertical column").tag(true)
                     }
+                    Picker("Timer tab colour", selection: $settings.timerTabColor) {
+                        Text("Automatic").tag(NoteColor?.none)
+                        ForEach(NoteColor.allCases) { Text($0.label).tag(NoteColor?.some($0)) }
+                    }
                     LabeledContent("Position") {
                         Button("Reset to the bottom left") { settings.timerPosition = [] }.disabled(settings.timerPosition.isEmpty)
                     }
