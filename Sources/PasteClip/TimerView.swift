@@ -15,7 +15,11 @@ final class PillDrag: ObservableObject {
 final class TimerModel: ObservableObject {
     @Published var now = Date()
     /// The task whose bar is open beside the rings.
-    @Published var open: UUID?
+    @Published var open: UUID? {
+        didSet { if let id = open { seen.insert(id) } }
+    }
+    /// Due tasks the person has opened: their ring stops beating and settles into a calm red edge.
+    @Published var seen = Set<UUID>()
     @Published var adding = false
     @Published var addMinutes = 1
     @Published var draft = ""
@@ -100,6 +104,8 @@ struct TimerWidget: View {
     static let ringSize: CGFloat = 50
     /// Under a minute left, the ring turns red.
     static let urgent = Color(red: 0.93, green: 0.44, blue: 0.42)
+    /// A task that has run out: a stronger red than the "under a minute" one, so it stands out at a glance.
+    static let alert = Color(red: 1.0, green: 0.23, blue: 0.19)
     static let ringPad: CGFloat = 5
     /// One ring or "+" with its padding: the step of the row or column.
     static let slot: CGFloat = ringSize + ringPad * 2
@@ -142,6 +148,7 @@ struct TimerWidget: View {
 
     private func ring(_ task: TimerTask) -> some View {
         TimerRing(task: task, now: model.now, barOpen: model.barVisible, selected: model.open == task.id && !model.adding,
+                  seen: model.seen.contains(task.id),
                   light: scheme == .light,
                   onTap: { toggle(task.id) },
                   onHover: { actions.hover($0 ? task.id : nil) },
@@ -264,6 +271,72 @@ struct TimerWidget: View {
     }
 }
 
+/// The solid red disc of a task that just fell due: it beats and sends out one ring until it is clicked.
+private struct DueBeat: View {
+    let size: CGFloat
+    @StateObject private var ping = ViewState(false)
+    @StateObject private var beat = ViewState(false)
+
+    var body: some View {
+        let ping = ping.value, beat = beat.value
+        ZStack {
+            Circle().strokeBorder(TimerWidget.alert, lineWidth: 2).frame(width: size, height: size)
+                .scaleEffect(ping ? 1.45 : 0.9).opacity(ping ? 0 : 0.8)
+            Circle()
+                .fill(LinearGradient(colors: [Color(red: 1, green: 0.42, blue: 0.36), TimerWidget.alert], startPoint: .top, endPoint: .bottom))
+                .overlay(Circle().strokeBorder(LinearGradient(colors: [.white.opacity(0.55), .clear], startPoint: .top, endPoint: .center), lineWidth: 1))
+                .shadow(color: TimerWidget.alert.opacity(beat ? 0.8 : 0.5), radius: beat ? 9 : 6, y: 2)
+                .scaleEffect(beat ? 1.08 : 1)
+        }
+        .frame(width: size, height: size)
+        .onAppear {
+            withAnimation(.easeOut(duration: 1.1).repeatForever(autoreverses: false)) { self.ping.value = true }
+            withAnimation(.easeInOut(duration: 0.55).repeatForever(autoreverses: true)) { self.beat.value = true }
+        }
+    }
+}
+
+/// The glow of a running ring: green with most of the time left, then yellow, orange and red, like a battery.
+/// A soft band blurred outwards from the ring's edge (a shadow of a thin rim came out too faint), kept off the glass
+/// itself so the ring stays see-through; the rest of the 10 pt gap to the next ring is shared by both glows.
+private struct RunGlow: View {
+    let progress: Double
+
+    var body: some View {
+        let c = TimerMath.glowColor(progress: progress)
+        let color = Color(red: c.red, green: c.green, blue: c.blue)
+        ZStack {
+            Circle().stroke(color, lineWidth: 3).padding(-1.5).blur(radius: 1.5).opacity(0.7)
+                .mask(
+                    Rectangle().padding(-20)
+                        .overlay(Circle().blendMode(.destinationOut))
+                        .compositingGroup()
+                )
+            Circle().strokeBorder(color, lineWidth: 1.5)
+        }
+        .allowsHitTesting(false)
+    }
+}
+
+/// The red ring and tight glow of a due task that was opened. The glow stays inside the 10 pt gap between rings.
+private struct SeenGlow: View {
+    @StateObject private var glow = ViewState(false)
+
+    var body: some View {
+        let on = glow.value
+        ZStack {
+            // A full ring where the running ring's arc is, so the two read as one; the glass edge only glows.
+            Circle().stroke(TimerWidget.alert, lineWidth: 2.4).padding(5.5)
+            // The room around a ring is 5 pt, so the glow is kept that tight and strong enough to read in it.
+            Circle().strokeBorder(TimerWidget.alert.opacity(0.9), lineWidth: 1.5)
+                .shadow(color: TimerWidget.alert.opacity(on ? 1 : 0.7), radius: 3)
+                .shadow(color: TimerWidget.alert.opacity(on ? 0.7 : 0.35), radius: 5)
+        }
+        .allowsHitTesting(false)
+            .onAppear { withAnimation(.easeInOut(duration: 1.6).repeatForever(autoreverses: true)) { glow.value = true } }
+    }
+}
+
 /// One task's ring: minutes left in the middle. The pointer on it shows the name and the time it ends,
 /// and, with the bar open, a small ✕ (cancel) and ✓ (done) on its corners.
 private struct TimerRing: View {
@@ -271,6 +344,8 @@ private struct TimerRing: View {
     let now: Date
     let barOpen: Bool
     let selected: Bool
+    /// A due task that has been opened: the beating disc settles into glass with a red edge.
+    let seen: Bool
     let light: Bool
     let onTap: () -> Void
     let onHover: (Bool) -> Void
@@ -283,26 +358,52 @@ private struct TimerRing: View {
     var body: some View {
         let size = TimerWidget.ringSize
         let due = task.isDue(at: now)
+        if due && !seen { beacon(size: size) } else { ring(size: size, due: due) }
+    }
+
+    /// Just fell due and not yet looked at: a solid red disc that beats and sends out a ring, to catch the eye
+    /// from the corner of the screen. It beats until the person clicks it.
+    private func beacon(size: CGFloat) -> some View {
+        ZStack {
+            DueBeat(size: size)
+            Text(verbatim: "!").font(.system(size: 22, weight: .bold, design: .rounded)).foregroundStyle(.white)
+        }
+        .frame(width: size, height: size)
+        .overlay(Circle().strokeBorder(Color.accentColor.opacity(selected ? 0.8 : 0), lineWidth: 1.25))
+        .contentShape(Circle())
+        .onTapGesture(perform: onTap)
+        .simultaneousGesture(DragGesture(minimumDistance: 8, coordinateSpace: .global)
+            .onChanged { _ in onMove() }.onEnded { _ in onMoveEnd() })
+        .padding(TimerWidget.ringPad)
+        .onHover { hoverState.value = $0; onHover($0) }
+        .accessibilityLabel("\(task.name), time is up")
+    }
+
+    private func ring(size: CGFloat, due: Bool) -> some View {
         let urgent = task.remaining(at: now) < 60
         let tint = urgent ? TimerWidget.urgent : Color.primary
         let progress = due ? 1 : task.progress(at: now)
-        ZStack {
-            Circle().stroke(Color.primary.opacity(0.12), lineWidth: 2.4)
-            // A thin arc that brightens toward its head; a task that has run out shows a full red ring.
-            Circle().trim(from: 0, to: progress)
-                .stroke(AngularGradient(colors: [tint.opacity(0.45), tint], center: .center, startAngle: .degrees(0),
-                                        endAngle: .degrees(max(1, 360 * progress))),
-                        style: StrokeStyle(lineWidth: 2.4, lineCap: .round))
-                .rotationEffect(.degrees(-90))
-            Text(verbatim: due ? "!" : TimerMath.ringLabel(minutes: task.minutesLeft(at: now)))
-                .font(.system(size: 14, weight: .semibold, design: .rounded)).monospacedDigit()
-                .foregroundStyle(urgent ? TimerWidget.urgent : Color.primary.opacity(0.92))
+        return ZStack {
+            if !due { Circle().stroke(Color.primary.opacity(0.12), lineWidth: 2.4) }
+            // A thin arc that brightens toward its head; a task that has run out has none: its edge is red instead.
+            if !due {
+                Circle().trim(from: 0, to: progress)
+                    .stroke(AngularGradient(colors: [tint.opacity(0.45), tint], center: .center, startAngle: .degrees(0),
+                                            endAngle: .degrees(max(1, 360 * progress))),
+                            style: StrokeStyle(lineWidth: 2.4, lineCap: .round))
+                    .rotationEffect(.degrees(-90))
+            }
+            Text(verbatim: due ? "0" : TimerMath.ringLabel(minutes: task.minutesLeft(at: now)))
+                .font(.system(size: due ? 20 : 14, weight: due || urgent ? .bold : .semibold, design: .rounded)).monospacedDigit()
+                .foregroundStyle(due || urgent ? TimerWidget.alert : Color.primary.opacity(0.92))
                 .lineLimit(1).minimumScaleFactor(0.6)
         }
         // The arc sits inside the glass edge, far enough that the two never touch and a three-digit number still has room.
         .padding(5.5)
         .frame(width: size, height: size)
         .timerGlass(Circle(), light: light)
+        // Running: a glow in battery colours (green → red) by the share of time left. Opened but not finished: a red ring.
+        .overlay { if due { SeenGlow() } else { RunGlow(progress: progress) } }
         .overlay(Circle().strokeBorder(Color.accentColor.opacity(selected ? 0.8 : 0), lineWidth: 1.25))
         .contentShape(Circle())
         .onTapGesture(perform: onTap)

@@ -533,9 +533,9 @@ final class TimerController {
         }
     }
 
-    /// A task is due: its bar opens on Snooze and Done, a sound plays, and a notification is sent.
+    /// A task is due: its ring turns into a beating red disc until it is clicked, a sound plays, and a notification is sent.
     private func fallDue(_ task: TimerTask) {
-        if !model.adding { model.open = task.id }
+        model.seen.remove(task.id)
         if settings.timerSound { NSSound(named: "Glass")?.play() }
         guard Bundle.main.bundleIdentifier != nil else { return }
         let content = UNMutableNotificationContent()
