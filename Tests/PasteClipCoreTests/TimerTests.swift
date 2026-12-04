@@ -118,3 +118,13 @@ private func tasks(_ minutes: [Int]) -> [TimerTask] {
     let r = TimerLayout.visible(all, limit: 4, byRemaining: false, pinned: all[10].id)
     #expect(r.shown.contains { $0.id == all[10].id } && r.shown.count == 4 && r.hidden == 8)
 }
+
+@Test func glowColorGoesFromGreenToRed() {
+    let full = TimerMath.glowColor(progress: 1)
+    #expect(full.green > full.red && full.green > full.blue)
+    let mid = TimerMath.glowColor(progress: 0.4)
+    #expect(mid.red == 1 && mid.green > 0.75)
+    let low = TimerMath.glowColor(progress: 0.05)
+    #expect(low.red == 1 && low.green < 0.3)
+    #expect(TimerMath.glowColor(progress: -1) == TimerMath.glowColor(progress: 0))
+}
