@@ -119,12 +119,9 @@ private func tasks(_ minutes: [Int]) -> [TimerTask] {
     #expect(r.shown.contains { $0.id == all[10].id } && r.shown.count == 4 && r.hidden == 8)
 }
 
-@Test func glowColorGoesFromGreenToRed() {
-    let full = TimerMath.glowColor(progress: 1)
-    #expect(full.green > full.red && full.green > full.blue)
-    let mid = TimerMath.glowColor(progress: 0.4)
-    #expect(mid.red == 1 && mid.green > 0.75)
-    let low = TimerMath.glowColor(progress: 0.05)
-    #expect(low.red == 1 && low.green < 0.3)
-    #expect(TimerMath.glowColor(progress: -1) == TimerMath.glowColor(progress: 0))
+@Test func ringToneHasThreeSteps() {
+    #expect(TimerMath.tone(progress: 1) == .green && TimerMath.tone(progress: 0.51) == .green)
+    #expect(TimerMath.tone(progress: 0.5) == .yellow && TimerMath.tone(progress: 0.21) == .yellow)
+    #expect(TimerMath.tone(progress: 0.2) == .red && TimerMath.tone(progress: 0) == .red)
+    #expect(TimerMath.tone(progress: -1) == .red)
 }
