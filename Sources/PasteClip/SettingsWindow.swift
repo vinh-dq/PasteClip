@@ -903,6 +903,9 @@ private struct TimerPage: View {
                         Text("Horizontal row").tag(false)
                         Text("Vertical column").tag(true)
                     }
+                    Picker("Look", selection: $settings.timerAppearance) {
+                        ForEach(AppAppearance.allCases) { Text($0.title).tag($0) }
+                    }
                     Picker("Timer tab colour", selection: $settings.timerTabColor) {
                         Text("Automatic").tag(NoteColor?.none)
                         ForEach(NoteColor.allCases) { Text($0.label).tag(NoteColor?.some($0)) }

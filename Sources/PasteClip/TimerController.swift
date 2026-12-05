@@ -74,8 +74,12 @@ final class TimerController {
             let panel = NotesPanel(size: NSSize(width: 200, height: 120), allowsKey: false, fullScreen: false)
             panel.hasShadow = false
             panel.onEscape = { [weak self] in self?.escape() }
-            panel.contentView = HostingView(rootView: TimerWidget(store: store, model: model, settings: settings, actions: actions))
+            panel.contentView = HostingView(rootView: TimerRoot(store: store, model: model, settings: settings, actions: actions))
+            NotificationCenter.default.addObserver(forName: NSWindow.didBecomeKeyNotification, object: panel, queue: .main) { [weak self] _ in
+                self?.model.windowKey = true
+            }
             NotificationCenter.default.addObserver(forName: NSWindow.didResignKeyNotification, object: panel, queue: .main) { [weak self] _ in
+                self?.model.windowKey = false
                 self?.lostKeyboard()
             }
             self.panel = panel

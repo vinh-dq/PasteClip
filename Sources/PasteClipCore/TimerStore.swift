@@ -48,20 +48,12 @@ public enum TimerMath {
 
     public static func clampMinutes(_ minutes: Int) -> Int { min(maxMinutes, max(minMinutes, minutes)) }
 
-    /// The colour of a running ring's glow, like a battery: green with most of the time left, then yellow, orange
-    /// and red as it runs out. `progress` is 1 when the task starts and 0 when it is due; the colour blends
-    /// smoothly between the stops, so it never jumps. Components are 0...1.
-    public static func glowColor(progress: Double) -> (red: Double, green: Double, blue: Double) {
-        let stops: [(at: Double, rgb: (Double, Double, Double))] = [
-            (1, (52, 199, 89)), (0.6, (160, 210, 60)), (0.4, (255, 204, 0)), (0.2, (255, 149, 0)), (0.08, (255, 59, 48)),
-        ]
-        let p = min(1, max(0, progress))
-        for (a, b) in zip(stops, stops.dropFirst()) where p <= a.at && p >= b.at {
-            let t = (a.at - p) / (a.at - b.at)
-            func mix(_ x: Double, _ y: Double) -> Double { (x + (y - x) * t) / 255 }
-            return (mix(a.rgb.0, b.rgb.0), mix(a.rgb.1, b.rgb.1), mix(a.rgb.2, b.rgb.2))
-        }
-        return (1, 59 / 255, 48 / 255)
+    /// The colour of a running ring in three steps, like a battery: green with most of the time left, yellow
+    /// when it is getting short, red when little is left. `progress` is 1 when the task starts and 0 when it is due.
+    public enum Tone: Sendable { case green, yellow, red }
+
+    public static func tone(progress: Double) -> Tone {
+        progress > 0.5 ? .green : progress > 0.2 ? .yellow : .red
     }
 
     /// "16:30", "1630", "9:05", "9h05", "4:30pm" → the next time the clock reads that, after `now`.
