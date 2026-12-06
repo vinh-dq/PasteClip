@@ -135,6 +135,7 @@ Without it, PasteClip still copies the clip, and you press ⌘V yourself.
 
 ### Privacy and settings
 
+- **Settings that show what they do**: paste mode, shelf edge and appearance, timer layout and size, and the notes edge play a short looping picture, and short choices are picture tiles you click instead of dropdowns
 - **Privacy**: skips clips that password managers mark as private, and anything copied in apps you exclude
 - **Light or dark**: the sun / moon button at the top right of the shelf switches PasteClip between light and dark; Settings → General → Appearance goes back to following the system
 - **Settings**: paste into the front app or only copy, always plain text, history retention, translation (languages and their order, service, API keys), privacy options (screen sharing, link previews, passwords, temporary clips, ignored apps), shortcuts, sounds, launch at login

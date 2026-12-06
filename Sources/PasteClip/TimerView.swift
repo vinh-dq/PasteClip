@@ -131,7 +131,41 @@ private struct TimerGlass<S: Shape>: ViewModifier {
     }
 }
 
+/// The main button's fill (Done): clear glass tinted a deep, bright blue, with a light edge on top; a plain gradient before macOS 26.
+private struct TimerPrimaryFill: ViewModifier {
+    static let top = Color(red: 0.20, green: 0.55, blue: 1.0)
+    static let bottom = Color(red: 0.0, green: 0.38, blue: 0.98)
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        let rim = LinearGradient(colors: [.white.opacity(0.75), .white.opacity(0.08), .clear], startPoint: .top, endPoint: .bottom)
+        if #available(macOS 26.0, *) {
+            content
+                .background(Capsule().fill(LinearGradient(colors: [Self.top.opacity(0.55), Self.bottom.opacity(0.75)], startPoint: .top, endPoint: .bottom)))
+                .glassEffect(Glass.clear.tint(Self.bottom.opacity(0.5)), in: Capsule())
+                .overlay(Capsule().strokeBorder(rim, lineWidth: 1).allowsHitTesting(false))
+        } else {
+            content
+                .background(Capsule().fill(LinearGradient(colors: [Self.top, Self.bottom], startPoint: .top, endPoint: .bottom)))
+                .overlay(Capsule().strokeBorder(rim, lineWidth: 1).allowsHitTesting(false))
+        }
+    }
+}
+
+/// A pill button's background: the blue glass for the main one, a faint grey for the other.
+private struct PillButtonFill: ViewModifier {
+    let prominent: Bool
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        if prominent { content.timerPrimaryFill() } else { content.background(Capsule().fill(Color.primary.opacity(0.1))) }
+    }
+}
+
 private extension View {
+    /// A soft dark shadow under a ring or the "+", as in the mockup, so it stands off the desktop. It stays inside the
+    /// 9 pt the window keeps below and around each one.
+    func timerLift() -> some View { shadow(color: .black.opacity(0.2), radius: 6, y: 3) }
+    func timerPrimaryFill() -> some View { modifier(TimerPrimaryFill()) }
     func timerGlass<S: Shape>(_ shape: S, light: Bool) -> some View { modifier(TimerGlass(shape: shape, light: light)) }
 }
 
@@ -160,6 +194,9 @@ struct TimerWidget: View {
     static let pillWidthAdding: CGFloat = 380
     /// Wide enough for Snooze and Done.
     static let pillWidthDue: CGFloat = 352
+    /// The popup of a task that has run out, above the rings: name and time on the left, Snooze and Done on the right.
+    static let duePopupWidth: CGFloat = 330
+    static let duePopupGap: CGFloat = 8
     /// Room the pill may be pulled into.
     static let stretch: CGFloat = 190
 
@@ -213,13 +250,28 @@ struct TimerWidget: View {
         .allowsHitTesting(model.barVisible)
     }
 
+    /// The open task, when it has run out: its popup sits above the rings (see `DuePopup`) instead of beside them.
+    private var dueOpen: TimerTask? {
+        guard !model.adding, let task = model.open.flatMap(store.task), task.isDue(at: model.now) else { return nil }
+        return task
+    }
+
     private var row: some View {
-        HStack(spacing: 0) {
-            plusButton
-            let layout = layout
-            ForEach(layout.shown) { ring($0) }
-            if layout.hidden > 0 { overflowChip(layout.hidden) }
-            pillZone
+        let due = dueOpen
+        return VStack(alignment: .leading, spacing: Self.duePopupGap) {
+            if let due {
+                DuePopup(task: due, light: light,
+                         onSnooze: { actions.snooze(due.id) }, onDone: { actions.finish(due.id, .done) })
+                    .padding(.leading, Self.ringPad)
+                    .transition(.opacity)
+            }
+            HStack(spacing: 0) {
+                plusButton
+                let layout = layout
+                ForEach(layout.shown) { ring($0) }
+                if layout.hidden > 0 { overflowChip(layout.hidden) }
+                if due == nil { pillZone }
+            }
         }
     }
 
@@ -277,6 +329,7 @@ struct TimerWidget: View {
             .foregroundStyle(Color.primary.opacity(0.7))
             .frame(width: Self.ringSize, height: Self.ringSize)
             .timerGlass(Circle(), light: light)
+            .timerLift()
             .overlay(Circle().strokeBorder(Color.accentColor.opacity(model.morePinned ? 0.8 : 0), lineWidth: 1.25))
             .contentShape(Circle())
             .onTapGesture { actions.toggleMore() }
@@ -304,6 +357,7 @@ struct TimerWidget: View {
                 .rotationEffect(.degrees(model.adding ? 45 : 0))
                 .frame(width: Self.ringSize, height: Self.ringSize)
                 .timerGlass(Circle(), light: light)
+                .timerLift()
                 .contentShape(Circle())
         }
         .buttonStyle(.plain)
@@ -344,30 +398,22 @@ private struct DueHalo: View {
 }
 
 /// A running ring's progress arc: one flat colour in three steps (green, yellow, red by the share of time left),
-/// round at the start and finished by a round knob that carries a soft shadow, so the head reads as raised.
-/// The circles are inset by half the stroke so the track, the arc and the knob share one centre line.
+/// with round ends. It sits well inside the glass, as in the approved mockup (a 60 pt disc, 50 pt arc box, 5.3 pt line),
+/// scaled to the 50 pt ring.
 private struct RingArc: View {
     let progress: Double
     let color: Color
-    static let lineWidth: CGFloat = 5.3
+    static let lineWidth: CGFloat = 4.4
     /// The gap between the ring's outer edge and the glass edge.
-    static let inset: CGFloat = 2.1
+    static let inset: CGFloat = 5.3
 
     var body: some View {
-        GeometryReader { geo in
-            let d = min(geo.size.width, geo.size.height), r = (d - Self.lineWidth) / 2
-            let shown = max(progress, 0.012)
-            let a = shown * 2 * .pi
-            ZStack {
-                Circle().inset(by: Self.lineWidth / 2).stroke(Color.primary.opacity(0.13), lineWidth: Self.lineWidth)
-                Circle().inset(by: Self.lineWidth / 2).trim(from: 0, to: shown)
-                    .stroke(color, style: StrokeStyle(lineWidth: Self.lineWidth, lineCap: .round))
-                    .rotationEffect(.degrees(-90))
-                Circle().fill(color).frame(width: Self.lineWidth + 1.3, height: Self.lineWidth + 1.3)
-                    .shadow(color: .black.opacity(0.35), radius: 1.6, y: 0.8)
-                    .offset(x: r * sin(a), y: -r * cos(a))
-            }
-            .frame(width: d, height: d)
+        let shown = max(progress, 0.012)
+        ZStack {
+            Circle().inset(by: Self.lineWidth / 2).stroke(Color.primary.opacity(0.13), lineWidth: Self.lineWidth)
+            Circle().inset(by: Self.lineWidth / 2).trim(from: 0, to: shown)
+                .stroke(color, style: StrokeStyle(lineWidth: Self.lineWidth, lineCap: .round))
+                .rotationEffect(.degrees(-90))
         }
     }
 }
@@ -421,7 +467,7 @@ private struct TimerRing: View {
             if due { DueRing(pulse: !seen).id(seen) } else { RingArc(progress: progress, color: tone) }
             // Fell due and not yet looked at: "!"; opened but not finished: "0".
             Text(verbatim: due ? (seen ? "0" : "!") : TimerMath.ringLabel(minutes: task.minutesLeft(at: now)))
-                .font(.system(size: due ? 20 : 15, weight: due || urgent ? .bold : .semibold, design: .rounded)).monospacedDigit()
+                .font(.system(size: due ? 18 : 15, weight: .semibold, design: .rounded)).monospacedDigit()
                 .foregroundStyle(due || urgent ? TimerWidget.alert : Color.primary.opacity(0.92))
                 .lineLimit(1).minimumScaleFactor(0.6)
         }
@@ -429,6 +475,7 @@ private struct TimerRing: View {
         .padding(RingArc.inset)
         .frame(width: size, height: size)
         .timerGlass(Circle(), light: light)
+        .timerLift()
         // Only a task that just fell due has a halo; a running ring has none, and an opened one is a still red ring.
         .overlay { if due && !seen { DueHalo() } }
         .overlay(Circle().strokeBorder(Color.accentColor.opacity(selected ? 0.8 : 0), lineWidth: 1.25))
@@ -580,7 +627,7 @@ private struct TimerPill: View {
             Text(title).font(.system(size: 12.5, weight: .semibold)).lineLimit(1).fixedSize()
                 .foregroundStyle(prominent ? Color.white : Color.primary)
                 .padding(.horizontal, 12).frame(height: 30)
-                .background(Capsule().fill(prominent ? Color.accentColor : Color.primary.opacity(0.1)))
+                .modifier(PillButtonFill(prominent: prominent))
         }
         .buttonStyle(.plain).focusable(false)
     }
@@ -613,6 +660,43 @@ private struct TimerPill: View {
                 // A name already typed, then the time pulled: that is the whole request, so add it now.
                 if model.adding, !model.draft.trimmingCharacters(in: .whitespaces).isEmpty { actions.add() }
             }
+    }
+}
+
+/// A task that has run out, opened: its name and "Time's up" with Snooze and Done, in one glass pill above the
+/// rings, so the buttons are one short move from the ring that was clicked.
+private struct DuePopup: View {
+    let task: TimerTask
+    let light: Bool
+    let onSnooze: () -> Void
+    let onDone: () -> Void
+
+    var body: some View {
+        HStack(spacing: 12) {
+            VStack(alignment: .leading, spacing: 1) {
+                Text(task.name).font(.system(size: 14.5, weight: .semibold)).lineLimit(1)
+                Text(verbatim: "Time's up · " + task.endsAt.formatted(.dateTime.hour(.twoDigits(amPM: .omitted)).minute(.twoDigits)))
+                    .font(.system(size: 12.5, weight: .semibold)).monospacedDigit().foregroundStyle(TimerWidget.urgent)
+                    .lineLimit(1).fixedSize()
+            }
+            Spacer(minLength: 0)
+            button("+\(TimerMath.snoozeMinutes)", prominent: false, action: onSnooze)
+            button("Done", prominent: true, action: onDone)
+        }
+        .padding(.leading, 20).padding(.trailing, 8)
+        .frame(width: TimerWidget.duePopupWidth, height: TimerWidget.barHeight)
+        .timerGlass(RoundedRectangle(cornerRadius: TimerWidget.barHeight / 2, style: .continuous), light: light)
+        .shadow(color: .black.opacity(0.18), radius: 14, y: 8)
+    }
+
+    private func button(_ title: String, prominent: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title).font(.system(size: 13, weight: .semibold)).lineLimit(1).fixedSize()
+                .foregroundStyle(prominent ? Color.white : Color.primary)
+                .padding(.horizontal, 15).frame(minWidth: 52, minHeight: 36)
+                .modifier(PillButtonFill(prominent: prominent))
+        }
+        .buttonStyle(.plain).focusable(false)
     }
 }
 
