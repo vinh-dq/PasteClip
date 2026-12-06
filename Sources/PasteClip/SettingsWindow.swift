@@ -153,6 +153,7 @@ private struct GeneralPage: View {
             }
 
             Section("When you choose a clip") {
+                PasteModePreview(mode: settings.pasteMode)
                 PasteModeRow(mode: .frontApp, selection: $settings.pasteMode,
                              title: "Paste into the front app",
                              detail: "PasteClip pastes it straight into the app you were using.",
@@ -162,6 +163,8 @@ private struct GeneralPage: View {
                              detail: "PasteClip only copies it. Press ⌘V yourself where you want it.",
                              symbol: "doc.on.clipboard")
                 Toggle("Always paste as plain text", isOn: $settings.alwaysPlainText)
+                Text("Bold, colour and links are removed from what you paste.")
+                    .font(.caption).foregroundStyle(.secondary)
             }
 
             Section("Keep history for") {
@@ -178,11 +181,12 @@ private struct GeneralPage: View {
             }
 
             Section("Shelf") {
-                Picker("Show at", selection: $settings.shelfEdge) {
-                    ForEach(ShelfEdge.allCases) { Text($0.title).tag($0) }
+                ShelfEdgePreview(edge: settings.shelfEdge)
+                OptionTiles(values: ShelfEdge.allCases, selection: $settings.shelfEdge, title: \.title) {
+                    TileArt.shelf($0)
                 }
-                Picker("Appearance", selection: $settings.appearance) {
-                    ForEach(AppAppearance.allCases) { Text($0.title).tag($0) }
+                OptionTiles(values: AppAppearance.allCases, selection: $settings.appearance, title: \.title) {
+                    TileArt.appearance($0)
                 }
             }
         }
@@ -899,9 +903,11 @@ private struct TimerPage: View {
                         Text("Order added").tag(false)
                         Text("Time left, soonest first").tag(true)
                     }
-                    Picker("Layout", selection: $settings.timerVertical) {
-                        Text("Horizontal row").tag(false)
-                        Text("Vertical column").tag(true)
+                    TimerPreview(vertical: settings.timerVertical, scale: settings.timerScale,
+                                 count: settings.timerMaxVisible)
+                    OptionTiles(values: [false, true], selection: $settings.timerVertical,
+                                title: { $0 ? "Vertical column" : "Horizontal row" }) {
+                        TileArt.layout(vertical: $0)
                     }
                     Picker("Look", selection: $settings.timerAppearance) {
                         ForEach(AppAppearance.allCases) { Text($0.title).tag($0) }
@@ -942,11 +948,12 @@ private struct NotesPage: View {
             }
             if settings.notesEnabled {
                 Section("Screen edge") {
-                    Picker("Edge", selection: $settings.notesEdge) {
-                        ForEach(NotesEdge.allCases) { Text($0.title).tag($0) }
+                    NotesEdgePreview(edge: settings.notesEdge, placement: settings.notesPlacement)
+                    OptionTiles(values: NotesEdge.allCases, selection: $settings.notesEdge, title: \.title) {
+                        TileArt.note(edge: $0, placement: settings.notesPlacement)
                     }
-                    Picker("Place", selection: $settings.notesPlacement) {
-                        ForEach(NotesPlacement.allCases) { Text($0.title).tag($0) }
+                    OptionTiles(values: NotesPlacement.allCases, selection: $settings.notesPlacement, title: \.title) {
+                        TileArt.note(edge: settings.notesEdge, placement: $0)
                     }
                     Picker("Screens", selection: $settings.notesOnAllScreens) {
                         Text("All screens").tag(true)

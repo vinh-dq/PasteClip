@@ -18,6 +18,7 @@ final class TimerController {
     private var clickMonitor: Any?
     private var pointerMonitors: [Any] = []
     private var shownMinutes: [UUID: Int] = [:]
+    private var shownDue = Set<UUID>()
     private var appObserver: NSObjectProtocol?
     /// While the widget is dragged: where the pointer and the window were when it started.
     private var moveStart: (mouse: NSPoint, origin: NSPoint)?
@@ -143,14 +144,24 @@ final class TimerController {
         let layout = layoutNow
         var width: CGFloat = vertical ? ring : ring + CGFloat(layout.shown.count + (layout.hidden > 0 ? 1 : 0)) * ring
         if open {
-            let due = model.open.flatMap(store.task)?.isDue() ?? false
-            width += (model.adding ? TimerWidget.pillWidthAdding : due ? TimerWidget.pillWidthDue : TimerWidget.pillWidth) + TimerWidget.ringPad
+            let due = !model.adding && (model.open.flatMap(store.task)?.isDue() ?? false)
+            if due, !vertical {
+                // The popup sits above the rings, so the widget is as wide as the wider of the two.
+                width = max(width, TimerWidget.duePopupWidth + TimerWidget.ringPad)
+            } else {
+                width += (model.adding ? TimerWidget.pillWidthAdding : due ? TimerWidget.pillWidthDue : TimerWidget.pillWidth) + TimerWidget.ringPad
+            }
         }
         return width * scale
     }
 
     /// Where the widget is on screen, for knowing when the pointer is on it. A column that has its pill open
     /// also has the pill's row (`hitRects`), so the empty rows beside the column never take a click.
+    /// A row whose open task has run out shows its popup above the rings.
+    private var duePopupOpen: Bool {
+        !vertical && !model.adding && (model.open.flatMap(store.task)?.isDue() ?? false)
+    }
+
     private var contentRect = NSRect.zero
     private var hitRects: [NSRect] = []
 
@@ -178,7 +189,9 @@ final class TimerController {
     /// only while the pointer is on the widget (`updatePointer`).
     private func refit() {
         guard let panel, let main = NSScreen.main ?? NSScreen.screens.first else { return }
-        let h = vertical ? columnRoom() : 76 * scale
+        // A row has room above for the popup of a task that has run out; the window takes the mouse only where the widget is.
+        let rowHeight = 76 * scale
+        let h = vertical ? columnRoom() : rowHeight + (TimerWidget.barHeight + TimerWidget.duePopupGap) * scale
         let content = widgetWidth(open: model.barVisible)
         let a = anchor ?? NSPoint(x: main.visibleFrame.minX + 12, y: main.visibleFrame.minY)
         let screen = screen(containing: NSPoint(x: a.x + (anchorRight ? -20 : 20), y: a.y + 20))
@@ -205,8 +218,11 @@ final class TimerController {
         } else {
             y = min(max(a.y, f.minY), max(f.minY, screen.visibleFrame.maxY - h))
             windowY = y
-            contentRect = NSRect(x: left, y: y, width: content, height: h)
+            contentRect = NSRect(x: left, y: y, width: content, height: rowHeight)
             hitRects = [contentRect]
+            if duePopupOpen {
+                hitRects.append(NSRect(x: left, y: contentRect.maxY, width: content, height: (TimerWidget.barHeight + TimerWidget.duePopupGap) * scale))
+            }
         }
         if model.rightSide != anchorRight { model.rightSide = anchorRight }
         if model.growDown != growDown { model.growDown = growDown }
@@ -374,6 +390,8 @@ final class TimerController {
         guard let tip = tipPanel else { return }
         // In a column the pill opens beside its own ring and already says when it ends.
         if vertical, model.barVisible, !model.adding, model.open == id { tip.orderOut(nil); return }
+        // In a row, the popup above the ring of a task that has run out already says its name.
+        if duePopupOpen, model.open == id { tip.orderOut(nil); return }
         tip.sharingType = settings.hideDuringScreenSharing ? .none : .readOnly
         let hosting = NSHostingView(rootView: TimerTip(name: task.name, end: task.endsAt, light: NSApp.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .aqua))
         hosting.layoutSubtreeIfNeeded()
@@ -524,11 +542,15 @@ final class TimerController {
     private func tick() {
         let now = Date()
         // The widget is redrawn only when something on it changes: a minute number, or any second of a task
-        // that is under two minutes (it turns red at one), or while a pill is open to show the end time.
+        // that is under two minutes (it turns red at one), when a task falls due, or while a pill is open to show the end time.
         let minutes = Dictionary(uniqueKeysWithValues: store.tasks.map { ($0.id, $0.minutesLeft(at: now)) })
         let urgent = store.tasks.contains { (-1.5..<120).contains($0.remaining(at: now)) }
-        if minutes != shownMinutes || urgent {
+        // A task that fell due while the Mac slept jumps past the two-minute window without a tick inside it,
+        // and `minutesLeft` is still 1, so the due state is compared too or the ring would stay on "1".
+        let due = Set(store.tasks.filter { $0.isDue(at: now) }.map(\.id))
+        if minutes != shownMinutes || urgent || due != shownDue {
             shownMinutes = minutes
+            shownDue = due
             model.now = now
         }
         for task in store.tasks where task.isDue(at: now) && !announced.contains(task.id) {
