@@ -123,7 +123,10 @@ private struct TimerGlass<S: Shape>: ViewModifier {
         // Liquid Glass much lighter, so while the window is key that shade is deeper to keep the widget as grey as it was.
         let under = shape.fill(light ? Color.white.opacity(0.15) : Color.black.opacity(keyed ? 0.30 : 0.08))
         if #available(macOS 26.0, *) {
+            // `.identity`: the glass keeps no transition of its own (by default it morphs from a neighbouring glass), so the
+            // view's fade is the only thing that shows when the pill or popup opens.
             content.background(under).glassEffect(light ? Glass.regular : Glass.clear, in: shape)
+                .glassEffectTransition(.identity)
                 .overlay(shape.stroke(rim, lineWidth: 1).allowsHitTesting(false))
         } else {
             content.background(under).background(shape.fill(.ultraThinMaterial)).overlay(shape.stroke(rim, lineWidth: 1).allowsHitTesting(false))
@@ -164,7 +167,7 @@ private struct PillButtonFill: ViewModifier {
 private extension View {
     /// A soft dark shadow under a ring or the "+", as in the mockup, so it stands off the desktop. It stays inside the
     /// 9 pt the window keeps below and around each one.
-    func timerLift() -> some View { shadow(color: .black.opacity(0.2), radius: 6, y: 3) }
+    func timerLift() -> some View { shadow(color: .black.opacity(0.30), radius: 7, y: 3) }
     func timerPrimaryFill() -> some View { modifier(TimerPrimaryFill()) }
     func timerGlass<S: Shape>(_ shape: S, light: Bool) -> some View { modifier(TimerGlass(shape: shape, light: light)) }
 }
@@ -190,6 +193,10 @@ struct TimerWidget: View {
     /// The gap between the widget and the screen edge it sits on.
     static let edgePad: CGFloat = 4
     static let barHeight: CGFloat = 52
+    /// What opens or closes (the pill, the popup) only fades, in place; nothing slides in from elsewhere.
+    static let fade = Animation.easeOut(duration: 0.18)
+    /// Room under the widget inside its window: the pill's shadow (radius 14, 8 down) must fade to nothing before the window clips it.
+    static let shadowRoom: CGFloat = 26
     static let pillWidth: CGFloat = 284
     static let pillWidthAdding: CGFloat = 380
     /// Wide enough for Snooze and Done.
@@ -214,17 +221,19 @@ struct TimerWidget: View {
 
     var body: some View {
         let vertical = settings.timerVertical
-        let down = vertical && model.growDown
+        let down = model.growDown
         let corner: Alignment = down ? .topLeading : .bottomLeading
         Group {
             if vertical { column } else { row }
         }
-        .padding(down ? .top : .bottom, Self.edgePad)
+        .padding(down ? .top : .bottom, Self.edgePad + Self.shadowRoom)
+        .padding(.leading, Self.shadowRoom)
         // The corner flips with the layout direction, so it is the widget's outer edge on either side.
         .scaleEffect(CGFloat(settings.timerScale), anchor: corner == .topLeading ? .topLeading : .bottomLeading)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: corner)
         .environment(\.layoutDirection, model.rightSide ? .rightToLeft : .leftToRight)
-        .animation(.easeOut(duration: 0.18), value: model.barVisible)
+        // No animation on the whole widget: a blanket animation also moved views whose place changed with the
+        // window (corner, side), and they flew in from the middle of the screen. Only what fades has its own (see `fade`).
     }
 
     private func ring(_ task: TimerTask) -> some View {
@@ -235,16 +244,26 @@ struct TimerWidget: View {
                   onHover: { actions.hover($0 ? task.id : nil) },
                   onFinish: { actions.finish(task.id, $0) },
                   onMove: actions.moved, onMoveEnd: actions.moveEnded)
+            .animation(Self.fade, value: model.barVisible)
     }
 
     /// The room for the pill is always there, so opening it moves nothing, on either side: it only fades in.
     private var pillZone: some View {
         ZStack(alignment: .leading) {
-            if model.barVisible {
+            if model.barVisible, let due = dueOpen {
+                // A row shows the popup above its rings (see `row`); a column has no room above, so it opens it here.
+                if settings.timerVertical {
+                    DuePopup(task: due, light: light,
+                             onSnooze: { actions.snooze(due.id) }, onDone: { actions.finish(due.id, .done) })
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .transition(.opacity)
+                }
+            } else if model.barVisible {
                 TimerPill(store: store, model: model, actions: actions, light: scheme == .light)
                     .transition(.opacity)
             }
         }
+        .animation(Self.fade, value: model.barVisible)
         .frame(width: Self.pillWidthDue + Self.stretch, height: Self.barHeight, alignment: .leading)
         .padding(.leading, Self.ringPad)
         .allowsHitTesting(model.barVisible)
@@ -256,23 +275,30 @@ struct TimerWidget: View {
         return task
     }
 
+    /// The row never changes size or place: the popup of a task that has run out floats over its edge (above the
+    /// rings, below them on the top half of the screen) and only fades, so nothing is pushed or flies in.
     private var row: some View {
         let due = dueOpen
-        return VStack(alignment: .leading, spacing: Self.duePopupGap) {
-            if let due {
-                DuePopup(task: due, light: light,
-                         onSnooze: { actions.snooze(due.id) }, onDone: { actions.finish(due.id, .done) })
-                    .padding(.leading, Self.ringPad)
-                    .transition(.opacity)
-            }
-            HStack(spacing: 0) {
-                plusButton
-                let layout = layout
-                ForEach(layout.shown) { ring($0) }
-                if layout.hidden > 0 { overflowChip(layout.hidden) }
-                if due == nil { pillZone }
-            }
+        let below = model.growDown
+        let step = Self.barHeight + Self.duePopupGap
+        return HStack(spacing: 0) {
+            plusButton
+            let layout = layout
+            ForEach(layout.shown) { ring($0) }
+            if layout.hidden > 0 { overflowChip(layout.hidden) }
+            pillZone
         }
+        .overlay(alignment: below ? .bottomLeading : .topLeading) {
+            Group { if let due { duePopup(due).offset(y: below ? step : -step) } }
+                .animation(Self.fade, value: due?.id)
+        }
+    }
+
+    private func duePopup(_ due: TimerTask) -> some View {
+        DuePopup(task: due, light: scheme == .light,
+                 onSnooze: { actions.snooze(due.id) }, onDone: { actions.finish(due.id, .done) })
+            .padding(.leading, Self.ringPad)
+            .transition(.opacity)
     }
 
     private enum Slot: Identifiable {
@@ -532,11 +558,23 @@ private struct TimerPill: View {
                 capsule("Snooze +\(TimerMath.snoozeMinutes)") { if let id = task?.id { actions.snooze(id) } }
                 capsule("Done", prominent: true) { if let id = task?.id { actions.finish(id, .done) } }
             } else if model.adding {
-                TextField("Task name", text: $model.draft)
-                    .environment(\.layoutDirection, .leftToRight)
-                    .textFieldStyle(.plain).font(.system(size: 17, weight: .medium))
-                    .focused($focus, equals: .name)
-                    .onSubmit(actions.add)
+                // Own colours and own placeholder: the native field took its colours from the window's
+                // appearance, so "Task name" flipped between black and white when the pill was dragged.
+                let ink: Color = light ? .black : .white
+                // The pill is laid out right to left on the right side; the field keeps its own direction.
+                ZStack(alignment: .leading) {
+                    if model.draft.isEmpty {
+                        Text("Task name").font(.system(size: 17, weight: .medium)).foregroundStyle(ink.opacity(0.4))
+                            .allowsHitTesting(false)
+                    }
+                    TextField("", text: $model.draft)
+                        .environment(\.layoutDirection, .leftToRight)
+                        .textFieldStyle(.plain).font(.system(size: 17, weight: .medium))
+                        .foregroundStyle(ink).tint(ink)
+                        .focused($focus, equals: .name)
+                        .onSubmit(actions.add)
+                }
+                .environment(\.layoutDirection, .leftToRight)
                 Button(action: actions.add) {
                     Image(systemName: "arrow.up").font(.system(size: 14, weight: .bold))
                         .foregroundStyle(model.draft.trimmingCharacters(in: .whitespaces).isEmpty ? .secondary : .primary)
@@ -552,7 +590,7 @@ private struct TimerPill: View {
         .padding(.leading, 8).padding(.trailing, 18)
         .frame(width: base + pull, height: TimerWidget.barHeight)
         .timerGlass(shape, light: light)
-        .shadow(color: .black.opacity(0.18), radius: 14, y: 8)
+        .shadow(color: .black.opacity(0.207), radius: 14, y: 8)
         .frame(width: TimerWidget.pillWidthDue + TimerWidget.stretch, height: TimerWidget.barHeight, alignment: .leading)
         .animation(.easeOut(duration: 0.18), value: model.adding)
         .onChange(of: model.adding) { _, adding in if adding { focusLater(.name) } }
@@ -671,30 +709,29 @@ private struct DuePopup: View {
     let onSnooze: () -> Void
     let onDone: () -> Void
 
+    /// Orange only on the Snooze circle; the name and the time are plain text colour, which reads on any glass. Tuned per look.
+    private var tone: Color { light ? Color(red: 0.80, green: 0.40, blue: 0.0) : Color(red: 1.0, green: 0.64, blue: 0.24) }
+
     var body: some View {
-        HStack(spacing: 12) {
-            VStack(alignment: .leading, spacing: 1) {
-                Text(task.name).font(.system(size: 14.5, weight: .semibold)).lineLimit(1)
-                Text(verbatim: "Time's up · " + task.endsAt.formatted(.dateTime.hour(.twoDigits(amPM: .omitted)).minute(.twoDigits)))
-                    .font(.system(size: 12.5, weight: .semibold)).monospacedDigit().foregroundStyle(TimerWidget.urgent)
-                    .lineLimit(1).fixedSize()
-            }
-            Spacer(minLength: 0)
-            button("+\(TimerMath.snoozeMinutes)", prominent: false, action: onSnooze)
-            button("Done", prominent: true, action: onDone)
+        HStack(spacing: 10) {
+            circle("zzz", fill: tone.opacity(light ? 0.18 : 0.30), icon: tone, action: onSnooze)
+            circle("xmark", fill: Color.primary.opacity(light ? 0.12 : 0.30), icon: light ? Color.primary : Color.white, action: onDone)
+            Spacer(minLength: 6)
+            Text(task.name).font(.system(size: 13.5, weight: .semibold)).foregroundStyle(Color.primary.opacity(0.85)).lineLimit(1)
+            Text(verbatim: task.endsAt.formatted(.dateTime.hour(.twoDigits(amPM: .omitted)).minute(.twoDigits)))
+                .font(.system(size: 19, weight: .semibold)).monospacedDigit().foregroundStyle(Color.primary).lineLimit(1).fixedSize()
         }
-        .padding(.leading, 20).padding(.trailing, 8)
+        .environment(\.layoutDirection, .leftToRight)
+        .padding(.leading, 8).padding(.trailing, 20)
         .frame(width: TimerWidget.duePopupWidth, height: TimerWidget.barHeight)
         .timerGlass(RoundedRectangle(cornerRadius: TimerWidget.barHeight / 2, style: .continuous), light: light)
-        .shadow(color: .black.opacity(0.18), radius: 14, y: 8)
+        .shadow(color: .black.opacity(0.207), radius: 14, y: 8)
     }
 
-    private func button(_ title: String, prominent: Bool, action: @escaping () -> Void) -> some View {
+    private func circle(_ symbol: String, fill: Color, icon: Color, action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            Text(title).font(.system(size: 13, weight: .semibold)).lineLimit(1).fixedSize()
-                .foregroundStyle(prominent ? Color.white : Color.primary)
-                .padding(.horizontal, 15).frame(minWidth: 52, minHeight: 36)
-                .modifier(PillButtonFill(prominent: prominent))
+            Image(systemName: symbol).font(.system(size: 15, weight: .semibold)).foregroundStyle(icon)
+                .frame(width: 36, height: 36).background(Circle().fill(fill))
         }
         .buttonStyle(.plain).focusable(false)
     }

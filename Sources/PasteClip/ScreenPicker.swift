@@ -63,6 +63,9 @@ final class ScreenPicker: @unchecked Sendable {
     private var shareable: [CGWindowID: SCWindow] = [:]
     private var scrollCapture: ScrollCapture?
     private var frontApp: NSRunningApplication?
+    /// Each screen as it was when the shortcut was pressed; Area and Window cut their picture from
+    /// these, so what moved on screen since doesn't matter. Scroll needs the live screen and ignores them.
+    private var frozen: [(frame: NSRect, scale: CGFloat, image: CGImage)] = []
     var sharingType = NSWindow.SharingType.readOnly
 
     private struct WindowInfo {
@@ -77,17 +80,46 @@ final class ScreenPicker: @unchecked Sendable {
         self.completion = completion
         model.mode = .area
         frontApp = NSWorkspace.shared.frontmostApplication
+        frozen = []
+        let screens = NSScreen.screens
         Task {
+            // Freeze every screen first, before anything of ours is on it.
+            var shots: [(frame: NSRect, scale: CGFloat, image: CGImage)] = []
+            for screen in screens {
+                if let image = await ScreenGrabber.screen(screen) { shots.append((screen.frame, screen.backingScaleFactor, image)) }
+            }
             let content = try? await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: true)
             let windows = Dictionary(content?.windows.map { ($0.windowID, $0) } ?? [], uniquingKeysWith: { a, _ in a })
-            DispatchQueue.main.async { self.shareable = windows }
+            DispatchQueue.main.async {
+                self.shareable = windows
+                self.frozen = shots
+                self.present()
+            }
         }
+    }
+
+    private func present() {
         windows = NSScreen.screens.map { PickWindow(screen: $0, picker: self, model: model, sharingType: sharingType) }
         NSApp.activate()
         windows.forEach { $0.orderFrontRegardless() }
         let current = windows.first { NSMouseInRect(NSEvent.mouseLocation, $0.frame, false) } ?? windows.first
         current?.makeKey()
         current?.makeFirstResponder(current?.contentView)
+    }
+
+    /// The frozen picture of the screen at `frame`, shown behind the dimming in Area and Window.
+    func backdrop(for frame: NSRect) -> CGImage? {
+        mode == .scroll ? nil : frozen.first { $0.frame == frame }?.image
+    }
+
+    /// `rect` (screen coordinates) cut out of the frozen screen it lies on.
+    private func crop(_ rect: NSRect) -> (image: CGImage, scale: CGFloat)? {
+        guard let shot = frozen.first(where: { NSMouseInRect(NSPoint(x: rect.midX, y: rect.midY), $0.frame, false) }) else { return nil }
+        let box = NSRect(x: rect.minX - shot.frame.minX, y: shot.frame.maxY - rect.maxY, width: rect.width, height: rect.height)
+            .applying(CGAffineTransform(scaleX: shot.scale, y: shot.scale))
+            .intersection(CGRect(x: 0, y: 0, width: shot.image.width, height: shot.image.height))
+        guard !box.isEmpty, let image = shot.image.cropping(to: box.integral) else { return nil }
+        return (image, shot.scale)
     }
 
     // MARK: - What the views draw
@@ -185,6 +217,9 @@ final class ScreenPicker: @unchecked Sendable {
 
     private func capture(area rect: NSRect) {
         closeWindows()
+        if let cut = crop(rect) {
+            return finish(PickedScreenshot(image: cut.image, scale: cut.scale, frame: rect))
+        }
         Task {
             // A moment for the dimming to leave the screen.
             try? await Task.sleep(nanoseconds: 80_000_000)
@@ -199,6 +234,9 @@ final class ScreenPicker: @unchecked Sendable {
     private func capture(window info: WindowInfo) {
         closeWindows()
         let scale = NSScreen.screens.first { NSMouseInRect(NSPoint(x: info.frame.midX, y: info.frame.midY), $0.frame, false) }?.backingScaleFactor ?? 2
+        if let cut = crop(info.frame) {
+            return finish(PickedScreenshot(image: cut.image, scale: cut.scale, frame: nil))
+        }
         Task {
             try? await Task.sleep(nanoseconds: 80_000_000)
             var image: CGImage?
@@ -300,6 +338,9 @@ private final class PickView: NSView {
         guard let window else { return }
         let origin = window.frame.origin
         let hole = picker.hole.map { NSRect(x: $0.minX - origin.x, y: $0.minY - origin.y, width: $0.width, height: $0.height) }
+        if let backdrop = picker.backdrop(for: window.frame), let context = NSGraphicsContext.current?.cgContext {
+            context.draw(backdrop, in: bounds)
+        }
         let dim = NSBezierPath(rect: bounds)
         if let hole { dim.append(NSBezierPath(roundedRect: hole, xRadius: 6, yRadius: 6)) }
         dim.windingRule = .evenOdd
