@@ -187,11 +187,24 @@ final class TimerController {
     /// The window is wide enough for the open bar and never changes size, so opening, folding, adding or
     /// removing a task can't make it flash; the widget sits at one side of it, and the window takes the mouse
     /// only while the pointer is on the widget (`updatePointer`).
+    /// Room kept under the widget inside the window so the pill's shadow fades out fully before the window edge clips it.
+    private var bottomRoom: CGFloat { vertical && growDown ? 0 : room }
+    /// The same room on the side the widget is anchored to (and on top when the column hangs down).
+    /// A row on the top half of the screen: its popup and tooltip open below it.
+    private var top: Bool { !vertical && growDown }
+    /// Where the rings' row starts: its bottom edge.
+    private func rowBase(_ panel: NSPanel) -> CGFloat { top ? contentRect.minY : panel.frame.minY + bottomRoom }
+    /// Lowest the row's bottom may be above the top edge: the rings and the gap above them.
+    private var topLimit: CGFloat { (TimerWidget.slot + 2 * TimerWidget.edgePad) * scale }
+    private var room: CGFloat { TimerWidget.shadowRoom * scale }
+
     private func refit() {
         guard let panel, let main = NSScreen.main ?? NSScreen.screens.first else { return }
         // A row has room above for the popup of a task that has run out; the window takes the mouse only where the widget is.
         let rowHeight = 76 * scale
-        let h = vertical ? columnRoom() : rowHeight + (TimerWidget.barHeight + TimerWidget.duePopupGap) * scale
+        let popupRoom = (TimerWidget.barHeight + TimerWidget.duePopupGap) * scale
+        let h = top ? (TimerWidget.edgePad + TimerWidget.slot + TimerWidget.duePopupGap + TimerWidget.barHeight + 2 * TimerWidget.shadowRoom) * scale
+                    : (vertical ? columnRoom() : rowHeight + popupRoom) + room
         let content = widgetWidth(open: model.barVisible)
         let a = anchor ?? NSPoint(x: main.visibleFrame.minX + 12, y: main.visibleFrame.minY)
         let screen = screen(containing: NSPoint(x: a.x + (anchorRight ? -20 : 20), y: a.y + 20))
@@ -204,7 +217,7 @@ final class TimerController {
             let hc = columnHeight()
             y = clampColumnY(a.y, height: hc, down: growDown, screen: screen)
             // The window is the tallest column; it is held at the "+" end, which is also where the widget is aligned.
-            windowY = growDown ? y + flip - h : y
+            windowY = growDown ? y + flip - h + room : y - room
             let colW = slot * scale
             let colLeft = anchorRight ? left + content - colW : left
             contentRect = NSRect(x: colLeft, y: growDown ? y + flip - hc : y, width: colW, height: hc)
@@ -216,18 +229,21 @@ final class TimerController {
                 hitRects.append(r)
             }
         } else {
-            y = min(max(a.y, f.minY), max(f.minY, screen.visibleFrame.maxY - h))
-            windowY = y
+            // Only the rings have to fit under the top edge (4 pt apart, as at the bottom).
+            y = min(max(a.y, f.minY), max(f.minY, screen.visibleFrame.maxY - topLimit))
+            // On the top half the window hangs from the rings: its spare room is below them, for the popup.
+            windowY = top ? y + (TimerWidget.slot + 2 * TimerWidget.edgePad + TimerWidget.shadowRoom) * scale - h : y - room
             contentRect = NSRect(x: left, y: y, width: content, height: rowHeight)
             hitRects = [contentRect]
             if duePopupOpen {
-                hitRects.append(NSRect(x: left, y: contentRect.maxY, width: content, height: (TimerWidget.barHeight + TimerWidget.duePopupGap) * scale))
+                hitRects.append(top ? NSRect(x: left, y: y - popupRoom, width: content, height: popupRoom)
+                                    : NSRect(x: left, y: contentRect.maxY, width: content, height: popupRoom))
             }
         }
         if model.rightSide != anchorRight { model.rightSide = anchorRight }
         if model.growDown != growDown { model.growDown = growDown }
         let width = min(f.width, 1500)
-        let frame = NSRect(x: anchorRight ? left + content - width : left, y: windowY, width: width, height: h)
+        let frame = NSRect(x: anchorRight ? left + content + room - width - room : left - room, y: windowY, width: width + room, height: h)
         if panel.frame != frame { panel.setFrame(frame, display: true) }
         updatePointer()
         updateMore()
@@ -291,7 +307,7 @@ final class TimerController {
         let center = anchorRight ? contentRect.maxX - offset : contentRect.minX + offset
         let screen = screen(containing: NSPoint(x: center, y: panel.frame.minY))
         let x = min(max(center - size.width / 2, screen.frame.minX + 4), screen.frame.maxX - size.width - 4)
-        more.setFrame(NSRect(x: x, y: panel.frame.minY + 60 * scale, width: size.width, height: size.height), display: true)
+        more.setFrame(NSRect(x: x, y: rowBase(panel) + 60 * scale, width: size.width, height: size.height), display: true)
         more.orderFrontRegardless()
     }
 
@@ -312,7 +328,7 @@ final class TimerController {
         if moveStart == nil {
             // The bar folds while the widget is carried, so it is the rings that are placed.
             collapse()
-            let a = anchor ?? NSPoint(x: panel.frame.minX, y: panel.frame.minY)
+            let a = anchor ?? NSPoint(x: panel.frame.minX + room, y: panel.frame.minY + bottomRoom)
             moveStart = (mouse, a)
             if anchor == nil { anchor = a }
         }
@@ -331,7 +347,7 @@ final class TimerController {
             growDown = down
             a.y = clampColumnY(a.y, height: hc, down: down, screen: screen)
         } else {
-            a.y = min(max(a.y, screen.frame.minY), screen.visibleFrame.maxY - 76 * scale)
+            a.y = min(max(a.y, screen.frame.minY), screen.visibleFrame.maxY - topLimit)
             growDown = plusMidY(a.y) > screen.frame.midY
         }
         // Which half of the screen the rings are on decides which way it opens.
@@ -367,7 +383,7 @@ final class TimerController {
 
     /// The pill opening or closing on the ring under the pointer shows or hides its tip.
     private func refreshTip() {
-        if let id = hoveredRing, vertical { hoverRing(id) }
+        if let id = hoveredRing { hoverRing(id) }
     }
 
     /// The name and end time of the ring under the pointer, above it (beside it in a column), in a window that takes no mouse.
@@ -410,8 +426,9 @@ final class TimerController {
             return
         }
         let x = min(max(mouse.x - size.width / 2, screen.frame.minX + 4), screen.frame.maxX - size.width - 4)
-        let y = panel.frame.minY + 58 * scale
-        tip.setFrame(NSRect(x: x, y: min(y, screen.frame.maxY - size.height), width: size.width, height: size.height), display: true)
+        let y = top ? max(contentRect.minY - 2 * scale - size.height, screen.frame.minY + 4)
+                    : min(rowBase(panel) + 58 * scale, screen.frame.maxY - size.height)
+        tip.setFrame(NSRect(x: x, y: y, width: size.width, height: size.height), display: true)
         tip.orderFrontRegardless()
     }
 

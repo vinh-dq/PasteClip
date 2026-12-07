@@ -30,6 +30,13 @@ struct ScreenGrabber {
                              configuration: configuration, scale: screen.backingScaleFactor)
     }
 
+    /// A whole screen as it is right now, without PasteClip's own windows: the frozen backdrop
+    /// the picker shows, so the picture is of the moment the shortcut was pressed.
+    static func screen(_ screen: NSScreen) async -> CGImage? {
+        guard let grabber = await region(screen.frame) else { return nil }
+        return await grabber.grab()
+    }
+
     /// One window, by itself: what is over it or behind it doesn't show, nor does its shadow.
     static func window(_ window: SCWindow, scale: CGFloat) -> ScreenGrabber {
         let configuration = SCStreamConfiguration()
