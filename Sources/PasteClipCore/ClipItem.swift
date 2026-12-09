@@ -45,6 +45,11 @@ public struct ClipItem: Identifiable, Codable, Equatable {
     /// User-given name, shown instead of the kind on the card.
     public var title: String?
     public var imageFile: String?
+    /// For an image saved with Spotlight marks: the picture without the dimming (file in the images
+    /// folder) and the bright areas on it, so editing the clip again can move them and add more
+    /// rather than dimming what was already bright.
+    public var spotlightBase: String?
+    public var spotlights: [CGRect]?
     public var filePaths: [String]?
     /// File in the store's `rich` folder holding the formatted version of `text`.
     public var richFile: String?

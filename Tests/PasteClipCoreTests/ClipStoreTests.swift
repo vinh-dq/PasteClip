@@ -741,3 +741,17 @@ private func waitUntil(_ timeout: Double = 3, _ done: () -> Bool) async {
     #expect(store.items.isEmpty)
     #expect(log.contains("public.png"))
 }
+
+@Test func imageWithSpotlightsKeepsItsUndimmedPicture() throws {
+    let (store, _, _) = makeStore()
+    let area = CGRect(x: 5, y: 5, width: 20, height: 10)
+    let item = try #require(store.addImage(Data([1]), base: Data([2]), spotlights: [area]))
+    #expect(item.spotlights == [area])
+    let base = try #require(store.editableURL(for: item))
+    #expect(try Data(contentsOf: base) == Data([2]))
+    store.delete(item)
+    #expect(!FileManager.default.fileExists(atPath: base.path))
+    // Without spotlights the edit starts from the saved picture itself.
+    let plain = try #require(store.addImage(Data([3])))
+    #expect(plain.spotlightBase == nil)
+}

@@ -32,8 +32,16 @@ final class SettingsWindowController {
             window.center()
             self.window = window
         }
-        NSApp.activate()
+        // PasteClip has no Dock icon, so macOS often ignores a plain activate() sent while the
+        // menu bar menu is still closing: the window stayed behind until the next click. Asking
+        // after the menu is gone, and ordering the window front by force, makes the first click work.
+        NSApp.activate(ignoringOtherApps: true)
         window?.makeKeyAndOrderFront(nil)
+        window?.orderFrontRegardless()
+        DispatchQueue.main.async { [weak self] in
+            NSApp.activate(ignoringOtherApps: true)
+            self?.window?.makeKeyAndOrderFront(nil)
+        }
     }
 }
 
@@ -72,6 +80,14 @@ struct SettingsView: View {
         .frame(width: 720, height: 600)
     }
 
+    /// "Version 1.2 (34)", from the app's Info.plist.
+    private static var versionText: String {
+        let info = Bundle.main.infoDictionary ?? [:]
+        let version = info["CFBundleShortVersionString"] as? String ?? "–"
+        let build = info["CFBundleVersion"] as? String
+        return "Version \(version)" + (build.map { " (\($0))" } ?? "")
+    }
+
     private var sidebar: some View {
         VStack(alignment: .leading, spacing: 0) {
             Spacer().frame(height: 52) // room for the traffic lights
@@ -94,7 +110,14 @@ struct SettingsView: View {
             .buttonStyle(.plain)
             .foregroundStyle(.secondary)
             .font(.system(size: 12))
-            .padding(16)
+            .padding(.horizontal, 16)
+            .padding(.top, 16)
+            .padding(.bottom, 6)
+            Text(Self.versionText)
+                .font(.system(size: 10))
+                .foregroundStyle(.tertiary)
+                .padding(.horizontal, 16)
+                .padding(.bottom, 12)
         }
         .frame(width: 210)
         .background(VisualEffect(material: .sidebar).ignoresSafeArea())

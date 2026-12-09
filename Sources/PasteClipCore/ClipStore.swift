@@ -541,12 +541,21 @@ public final class ClipStore: ObservableObject {
 
     /// Adds an image clip made in PasteClip, such as an edited copy of another image.
     @discardableResult
-    public func addImage(_ png: Data, title: String? = nil, source: String = "PasteClip", screenFrame: CGRect? = nil) -> ClipItem? {
+    /// `base` and `spotlights` are for an image saved with Spotlight marks (see `ClipItem.spotlightBase`).
+    public func addImage(_ png: Data, title: String? = nil, source: String = "PasteClip", screenFrame: CGRect? = nil,
+                         base: Data? = nil, spotlights: [CGRect]? = nil) -> ClipItem? {
         var item = ClipItem(kind: .image, sourceBundleID: Bundle.main.bundleIdentifier, sourceName: source)
         item.screenFrame = screenFrame
         let name = "\(item.id.uuidString).png"
         guard (try? png.write(to: imageDir.appendingPathComponent(name))) != nil else { return nil }
         item.imageFile = name
+        if let base, let spotlights, !spotlights.isEmpty {
+            let baseName = "\(item.id.uuidString)-base.png"
+            if (try? base.write(to: imageDir.appendingPathComponent(baseName))) != nil {
+                item.spotlightBase = baseName
+                item.spotlights = spotlights
+            }
+        }
         item.title = title
         return insert(item)
     }
@@ -717,6 +726,11 @@ public final class ClipStore: ObservableObject {
         return image
     }
 
+    /// The picture to edit: without the dimming of Spotlight marks when it has them.
+    public func editableURL(for item: ClipItem) -> URL? {
+        item.spotlightBase.map { imageDir.appendingPathComponent($0) } ?? pictureURL(for: item)
+    }
+
     public func imageURL(for item: ClipItem) -> URL? {
         item.imageFile.map { imageDir.appendingPathComponent($0) }
     }
@@ -755,6 +769,7 @@ public final class ClipStore: ObservableObject {
             try? FileManager.default.removeItem(at: imageDir.appendingPathComponent(name))
             imageCache.removeObject(forKey: name as NSString)
         }
+        if let name = item.spotlightBase { try? FileManager.default.removeItem(at: imageDir.appendingPathComponent(name)) }
         deleteFormatting(of: item)
     }
 

@@ -3,7 +3,7 @@ import CoreImage
 
 /// What a drag or click does in the image editor.
 public enum MarkupTool: String, CaseIterable, Identifiable {
-    case select, rectangle, ellipse, line, arrow, text, pen, highlighter, pixelate, step, crop
+    case select, rectangle, ellipse, line, arrow, text, pen, highlighter, pixelate, spotlight, step, crop
 
     public var id: String { rawValue }
 
@@ -19,6 +19,7 @@ public enum MarkupTool: String, CaseIterable, Identifiable {
         case .pen: return "P"
         case .highlighter: return "H"
         case .pixelate: return "B"
+        case .spotlight: return "S"
         case .step: return "N"
         case .crop: return "C"
         }
@@ -35,6 +36,7 @@ public enum MarkupTool: String, CaseIterable, Identifiable {
         case .pen: return "Pen"
         case .highlighter: return "Highlighter"
         case .pixelate: return "Pixelate"
+        case .spotlight: return "Spotlight"
         case .step: return "Number"
         case .crop: return "Crop"
         }
@@ -51,6 +53,7 @@ public enum MarkupTool: String, CaseIterable, Identifiable {
         case .pen: return "scribble.variable"
         case .highlighter: return "highlighter"
         case .pixelate: return "checkerboard.rectangle"
+        case .spotlight: return "rectangle.center.inset.filled"
         case .step: return "1.circle"
         case .crop: return "crop"
         }
@@ -66,11 +69,11 @@ public enum MarkupTool: String, CaseIterable, Identifiable {
 /// One thing drawn on an image, in the image's pixels with the origin at the top left.
 public struct Markup: Identifiable, Equatable {
     public enum Kind: String {
-        case rectangle, ellipse, line, arrow, text, pen, highlighter, pixelate, step
+        case rectangle, ellipse, line, arrow, text, pen, highlighter, pixelate, spotlight, step
 
         /// Kinds drawn between two points, which a drag on a corner resizes.
-        public var isTwoPoint: Bool { [.rectangle, .ellipse, .line, .arrow, .pixelate].contains(self) }
-        public var isBox: Bool { [.rectangle, .ellipse, .pixelate].contains(self) }
+        public var isTwoPoint: Bool { [.rectangle, .ellipse, .line, .arrow, .pixelate, .spotlight].contains(self) }
+        public var isBox: Bool { [.rectangle, .ellipse, .pixelate, .spotlight].contains(self) }
         /// Kinds a drag on a corner makes larger or smaller as a whole.
         public var isScalable: Bool { self == .text || self == .step }
     }
@@ -182,8 +185,30 @@ public final class MarkupRenderer {
 
     // MARK: Drawing
 
+    /// How dark everything outside the spotlights gets.
+    public static let spotlightDim: CGFloat = 0.55
+
+    /// A spotlight's outline: rounded, in proportion to its size, so it isn't a hard box.
+    public static func spotlightPath(_ rect: CGRect) -> CGPath {
+        let radius = min(rect.width, rect.height) * 0.2
+        return CGPath(roundedRect: rect, cornerWidth: radius, cornerHeight: radius, transform: nil)
+    }
+
     public func draw(_ marks: [Markup], in ctx: CGContext) {
-        for mark in marks { draw(mark, in: ctx) }
+        // All spotlights make one dimming layer with a hole for each, under the other marks so
+        // arrows and text stay bright wherever they are.
+        let holes = marks.filter { $0.kind == .spotlight }.map { Self.rect($0.points) }.filter { $0.width >= 1 && $0.height >= 1 }
+        if !holes.isEmpty {
+            ctx.saveGState()
+            ctx.beginTransparencyLayer(auxiliaryInfo: nil)
+            ctx.setFillColor(CGColor(gray: 0, alpha: Self.spotlightDim))
+            ctx.fill(bounds)
+            ctx.setBlendMode(.clear)
+            for hole in holes { ctx.addPath(Self.spotlightPath(hole)); ctx.fillPath() }
+            ctx.endTransparencyLayer()
+            ctx.restoreGState()
+        }
+        for mark in marks where mark.kind != .spotlight { draw(mark, in: ctx) }
     }
 
     public func draw(_ mark: Markup, in ctx: CGContext) {
@@ -224,6 +249,8 @@ public final class MarkupRenderer {
             guard rect.width >= 1, rect.height >= 1, let pixelated = pixelated() else { return }
             ctx.clip(to: rect)
             Self.drawImage(pixelated, in: bounds, ctx: ctx)
+        case .spotlight:
+            break                                                      // Drawn together with the others, in `draw(_:in:)`
         case .text:
             drawText(mark, in: ctx)
         case .step:
@@ -353,6 +380,8 @@ public final class MarkupRenderer {
             path.addEllipse(in: Self.rect(mark.points))
         case .pixelate:
             path.addRect(Self.rect(mark.points))
+        case .spotlight:
+            path.addPath(Self.spotlightPath(Self.rect(mark.points)))
         case .line, .arrow:
             if let a = mark.points.first, let b = mark.points.last {
                 path.move(to: a)
@@ -390,7 +419,7 @@ public final class MarkupRenderer {
     public func bounds(of mark: Markup) -> CGRect {
         let box = path(for: mark).boundingBoxOfPath
         switch mark.kind {
-        case .text, .step, .pixelate: return box
+        case .text, .step, .pixelate, .spotlight: return box
         case .arrow: return box.insetBy(dx: -lineWidth(mark) * 2, dy: -lineWidth(mark) * 2)
         default: return box.insetBy(dx: -lineWidth(mark) / 2, dy: -lineWidth(mark) / 2)
         }
@@ -399,7 +428,7 @@ public final class MarkupRenderer {
     /// Whether `point` is on the mark, within `tolerance` image pixels.
     public func hitTest(_ mark: Markup, at point: CGPoint, tolerance: CGFloat) -> Bool {
         switch mark.kind {
-        case .text, .step, .pixelate:
+        case .text, .step, .pixelate, .spotlight:
             return bounds(of: mark).insetBy(dx: -tolerance, dy: -tolerance).contains(point)
         case .rectangle, .ellipse:
             return (mark.filled && path(for: mark).contains(point)) || stroke(of: mark, tolerance: tolerance).contains(point)
@@ -414,7 +443,9 @@ public final class MarkupRenderer {
 
     /// The topmost mark at `point`.
     public func mark(at point: CGPoint, in marks: [Markup], tolerance: CGFloat) -> Markup? {
-        marks.last { hitTest($0, at: point, tolerance: tolerance) }
+        // A spotlight sits under the other marks, so they are picked first.
+        marks.last { $0.kind != .spotlight && hitTest($0, at: point, tolerance: tolerance) }
+            ?? marks.last { $0.kind == .spotlight && hitTest($0, at: point, tolerance: tolerance) }
     }
 
     // MARK: Saving

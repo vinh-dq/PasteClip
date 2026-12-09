@@ -28,10 +28,14 @@ final class ImageEditors {
 
     func edit(_ item: ClipItem) {
         if let controller = open[item.id] { return controller.show() }
-        guard let url = store.pictureURL(for: item),
+        guard let url = store.editableURL(for: item),
               let source = CGImageSourceCreateWithURL(url as CFURL, nil),
               let image = CGImageSourceCreateImageAtIndex(source, 0, nil) else { return NSSound.beep() }
         let controller = ImageEditorController(item: item, image: image, store: store, settings: settings)
+        // Spotlights from an earlier edit come back as marks, on the picture without their dimming.
+        controller.model.seed((item.spotlights ?? []).map {
+            Markup(kind: .spotlight, points: [CGPoint(x: $0.minX, y: $0.minY), CGPoint(x: $0.maxX, y: $0.maxY)], color: 0, size: 1)
+        })
         controller.onFloat = { [weak self] in self?.onFloat($0) }
         controller.onClose = { [weak self] in self?.open[item.id] = nil }
         open[item.id] = controller
@@ -47,7 +51,7 @@ final class ImageEditorController: NSObject, NSWindowDelegate {
     private let item: ClipItem
     private let store: ClipStore
     private let settings: AppSettings
-    private let model: ImageEditorModel
+    let model: ImageEditorModel
     private let canvas: MarkupCanvasView
     private let window: NSWindow
     private let tone = GlowTone()
@@ -127,18 +131,26 @@ final class ImageEditorController: NSObject, NSWindowDelegate {
         // and making the PNG take a moment on a large picture, so it's done off the main thread.
         finishing = true
         let renderer = model.renderer, marks = model.marks, crop = model.crop
+        // With spotlights, the picture without their dimming is kept too (see `ClipItem.spotlightBase`).
+        let spotlights = marks.filter { $0.kind == .spotlight }.map { MarkupRenderer.rect($0.points) }
         // Pixelation is worked out once and kept by the renderer: done here first, so the
         // canvas and the drawing below never work it out at the same time.
         if marks.contains(where: { $0.kind == .pixelate }) { _ = renderer.pixelated() }
         Task { @MainActor [weak self] in
-            let png = await Task.detached(priority: .userInitiated) {
-                renderer.render(marks, crop: crop).flatMap(MarkupRenderer.pngData)
+            let (png, base) = await Task.detached(priority: .userInitiated) {
+                (renderer.render(marks, crop: crop).flatMap(MarkupRenderer.pngData),
+                 spotlights.isEmpty ? nil : renderer.render(marks.filter { $0.kind != .spotlight }, crop: crop).flatMap(MarkupRenderer.pngData))
             }.value
+            // Bright areas in the saved picture's own pixels: moved by the crop, kept within it.
+            let origin = (crop ?? .zero).origin
+            let size = crop.map { CGRect(origin: .zero, size: $0.size) } ?? renderer.bounds
+            let areas = spotlights.map { $0.offsetBy(dx: -origin.x, dy: -origin.y).intersection(size) }.filter { !$0.isNull && $0.width >= 1 && $0.height >= 1 }
             guard let self else { return }
             self.finishing = false
             // Uncropped, it still floats over the spot it was taken from.
             guard let png, let saved = self.store.addImage(png, title: self.item.title,
-                                                           screenFrame: crop == nil ? self.item.screenFrame : nil)
+                                                           screenFrame: crop == nil ? self.item.screenFrame : nil,
+                                                           base: base, spotlights: areas)
             else { return NSSound.beep() }
             self.complete(action, with: saved)
         }
@@ -330,7 +342,15 @@ final class ImageEditorModel: ObservableObject {
         self.renderer = renderer
     }
 
-    var hasChanges: Bool { !marks.isEmpty || crop != nil }
+    /// Marks that came with the clip (its spotlights), which aren't a change until edited.
+    private var baseline: [Markup] = []
+
+    func seed(_ marks: [Markup]) {
+        baseline = marks
+        self.marks = marks
+    }
+
+    var hasChanges: Bool { marks != baseline || crop != nil }
 
     var selected: Markup? { selectedID.flatMap { id in marks.first { $0.id == id } } }
 
