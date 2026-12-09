@@ -84,11 +84,15 @@ final class FloatingImages {
         window.onEdit = { [weak self, weak window] in
             guard let self, let window else { return }
             // What's on screen: the translation, kept as a clip, or the image floated.
-            if let clip = window.shownClip.flatMap({ self.store.item(withID: $0.id) }) { return self.onEdit(clip) }
+            // The float closes as the editor opens: the editor is where the image lives now.
+            if let clip = window.shownClip.flatMap({ self.store.item(withID: $0.id) }) {
+                window.close()
+                return self.onEdit(clip)
+            }
             // A translation not saved (Settings) is saved now: the editor works on clips.
             if window.state.showsTranslation, let image = window.translated, let target = window.state.language,
                let clip = self.save(image, of: window, in: target) {
-                window.translatedClip = clip
+                window.close()
                 return self.onEdit(clip)
             }
             NSSound.beep()

@@ -243,3 +243,14 @@ private func pixel(_ image: CGImage, _ x: Int, _ y: Int) -> (r: Int, g: Int, b: 
     moved.floatImageKey = previous
     #expect(AppSettings(defaults: later).floatImageKey == previous)
 }
+
+@Test func spotlightsDimEverythingOutsideAllOfThem() throws {
+    let renderer = MarkupRenderer(image: blankImage(width: 200, height: 100))
+    let a = Markup(kind: .spotlight, points: [CGPoint(x: 10, y: 10), CGPoint(x: 50, y: 40)], color: 0, size: 1)
+    let b = Markup(kind: .spotlight, points: [CGPoint(x: 120, y: 50), CGPoint(x: 180, y: 90)], color: 0, size: 1)
+    let image = try #require(renderer.render([a, b]))
+    #expect(isWhite(pixel(image, 30, 25)))      // inside the first
+    #expect(isWhite(pixel(image, 150, 70)))     // inside the second
+    #expect(!isWhite(pixel(image, 90, 20)))     // outside both: darker
+    #expect(pixel(image, 90, 20).r < 150)
+}
