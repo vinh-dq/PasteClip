@@ -755,3 +755,32 @@ private func waitUntil(_ timeout: Double = 3, _ done: () -> Bool) async {
     let plain = try #require(store.addImage(Data([3])))
     #expect(plain.spotlightBase == nil)
 }
+
+/// Copying the same file again and again leaves clips that share files (A, A+B, A+B+C); pasting
+/// or dragging them together must not send A three times.
+@Test func pastingSeveralFileClipsSendsEachFileOnce() throws {
+    let (store, pb, _) = makeStore()
+    let a = ClipItem(kind: .file, filePaths: ["/tmp/pc-a.txt"])
+    let ab = ClipItem(kind: .file, filePaths: ["/tmp/pc-a.txt", "/tmp/pc-b.txt"])
+    let abc = ClipItem(kind: .file, filePaths: ["/tmp/pc-a.txt", "/tmp/pc-b.txt", "/tmp/pc-c.txt"])
+    store.copyToPasteboard([a, ab, abc])
+
+    let urls = try #require(pb.readObjects(forClasses: [NSURL.self], options: nil) as? [URL])
+    #expect(urls.map(\.lastPathComponent) == ["pc-a.txt", "pc-b.txt", "pc-c.txt"])
+}
+
+private func copyFiles(_ names: [String], to pb: NSPasteboard, store: ClipStore) {
+    pb.clearContents()
+    pb.writeObjects(names.map { URL(fileURLWithPath: "/tmp/pc-\($0).txt") as NSURL })
+    store.poll()
+}
+
+@Test func copyingFilesAgainShowsThemFirst() {
+    let (store, pb, _) = makeStore()
+    copyFiles(["a"], to: pb, store: store)
+    copyFiles(["b"], to: pb, store: store)
+    copyFiles(["a", "b", "c"], to: pb, store: store)
+
+    #expect(store.items.first?.filePaths?.map { ($0 as NSString).lastPathComponent } == ["pc-a.txt", "pc-b.txt", "pc-c.txt"])
+    #expect(store.items.count == 3)
+}

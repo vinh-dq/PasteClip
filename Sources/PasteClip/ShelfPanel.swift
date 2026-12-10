@@ -279,8 +279,33 @@ final class ShelfController {
         panel.makeFirstResponder(nil)
     }
 
+    /// The clips a drag that starts on the card under the pointer takes: the picked ones if that
+    /// card is one of several, else just that card. Nothing while a card's name is being typed.
+    private func dragClips() -> [ClipItem]? {
+        guard state.renamingID == nil, let id = state.hoveredCardID,
+              let clip = state.visible.first(where: { $0.id == id }) else { return nil }
+        let picked = state.selectionModel.picked
+        return picked.count > 1 && picked.contains(id) ? state.selectedItems : [clip]
+    }
+
+    private func installDragSource() {
+        let drag = CardDragMonitor.shared
+        drag.store = store
+        drag.shelfWindow = { [weak self] in self?.panel }
+        drag.provider = { [weak self] in self?.dragClips() }
+        drag.didBegin = { [weak self] clips in
+            guard let self, clips.count == 1, let i = self.state.visible.firstIndex(where: { $0.id == clips[0].id }) else { return }
+            self.state.reorder.start(clips[0].id, at: i)
+        }
+        drag.didEnd = { [weak self] in self?.state.reorder.end() }
+        // Well away from the shelf, it fades out so nothing of it is left under the drag.
+        drag.didLeaveShelf = { [weak self] in self?.hide() }
+        drag.install()
+    }
+
     private func installMonitors() {
         removeMonitors()
+        installDragSource()
         keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
             guard let self, self.panel.isKeyWindow || self.popup.isKey else { return event }
             return self.handle(event) ? nil : event
@@ -362,6 +387,7 @@ final class ShelfController {
         scrollMonitor = nil
         if let flagsMonitor { NSEvent.removeMonitor(flagsMonitor) }
         flagsMonitor = nil
+        CardDragMonitor.shared.provider = nil
         state.heldKeys.update(false)
     }
 
@@ -435,6 +461,11 @@ final class ShelfController {
         // Let typing reach the title field or the text editor.
         if state.textInputActive { return false }
 
+        // ⌥← / ⌥→: the previous or next file of a clip with several files.
+        if flags(event) == .option, event.keyCode == 123 || event.keyCode == 124, let step = state.stepFile {
+            step(event.keyCode == 123 ? -1 : 1)
+            return true
+        }
         let chars = event.charactersIgnoringModifiers?.lowercased()
         switch event.keyCode {
         case 49: state.closePreview(); return true                    // Space

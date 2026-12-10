@@ -63,9 +63,10 @@ struct CardsRow: View {
                                     cardFrame: state.previewing ? state.cardFrame : nil))
             .id(item.id)
             .modifier(ReorderBar(reorder: state.reorder, id: item.id, index: index))
-            .onDrag {
-                state.reorder.start(item.id, at: index)
-                return ClipDrag.provider(for: item, store: store)
+            // Dragging a card out is native, see CardDragMonitor; it needs to know which card the
+            // pointer is on.
+            .onHover { inside in
+                if inside { state.hoveredCardID = item.id } else if state.hoveredCardID == item.id { state.hoveredCardID = nil }
             }
             .onDrop(of: [ClipDrag.type], delegate: ReorderDropDelegate(target: item, index: index, state: state, store: store))
             // A single click selects at once; the double-click is recognised alongside it

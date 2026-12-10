@@ -483,23 +483,34 @@ public final class ClipStore: ObservableObject {
             case .file: return plainText ? item.contentKey : nil
             }
         }
+        // The same file copied again and again sits in several clips; it is pasted once.
+        var seenFiles = Set<String>()
         if !plainText, items.allSatisfy({ $0.kind == .file }) {
-            pasteboard.writeObjects(items.flatMap { $0.filePaths ?? [] }.map { URL(fileURLWithPath: $0) as NSURL })
+            pasteboard.writeObjects(items.flatMap { $0.filePaths ?? [] }.filter { seenFiles.insert($0).inserted }.map { URL(fileURLWithPath: $0) as NSURL })
         } else if texts.allSatisfy({ $0 != nil }) {
             pasteboard.setString(texts.compactMap { $0 }.joined(separator: "\n"), forType: .string)
         } else {
-            pasteboard.writeObjects(items.compactMap { item -> NSPasteboardItem? in
-                let entry = NSPasteboardItem()
+            // One pasteboard item per picture and per file (a clip can hold several files). Pictures
+            // carry their file as well as the PNG: Finder, Slack and Mail take several files at
+            // once but read only the first bare image.
+            pasteboard.writeObjects(items.flatMap { item -> [NSPasteboardItem] in
                 switch item.kind {
-                case .text, .link, .color: entry.setString(item.text ?? "", forType: .string)
+                case .text, .link, .color:
+                    let entry = NSPasteboardItem()
+                    entry.setString(item.text ?? "", forType: .string)
+                    return [entry]
                 case .image:
-                    guard let png = image(for: item)?.pngData else { return nil }
-                    entry.setData(png, forType: .png)
+                    let entry = NSPasteboardItem()
+                    if let url = pictureURL(for: item) { entry.setString(url.absoluteString, forType: .fileURL) }
+                    if let png = image(for: item)?.pngData { entry.setData(png, forType: .png) }
+                    return entry.types.isEmpty ? [] : [entry]
                 case .file:
-                    guard let path = item.filePaths?.first else { return nil }
-                    entry.setString(URL(fileURLWithPath: path).absoluteString, forType: .fileURL)
+                    return (item.filePaths ?? []).filter { seenFiles.insert($0).inserted }.map { path in
+                        let entry = NSPasteboardItem()
+                        entry.setString(URL(fileURLWithPath: path).absoluteString, forType: .fileURL)
+                        return entry
+                    }
                 }
-                return entry
             })
         }
         lastChangeCount = pasteboard.changeCount
