@@ -51,6 +51,14 @@ struct ClipCard: View, Equatable {
                 .frame(maxWidth: .infinity, alignment: .topTrailing)
                 .padding(.top, 13)
                 .padding(.trailing, 12)
+            if fileCount > 1 {
+                // Always shown, so a glance tells that this clip holds several files.
+                fileCountChip
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
+                    .padding(.trailing, 12)
+                    .padding(.bottom, 30)
+                    .allowsHitTesting(false)
+            }
             details
                 .frame(maxHeight: .infinity, alignment: .bottom)
                 .opacity(hovering.value && !renaming ? 1 : 0)
@@ -69,7 +77,8 @@ struct ClipCard: View, Equatable {
         .onHover { inside in withAnimation(.easeOut(duration: 0.18)) { hovering.value = inside } }
         .onAppear {
             if showLinkPreview, item.kind == .link, let link = item.text { links.load(link) }
-            if item.kind == .file, let path = item.filePaths?.first { thumbnails.load(path) }
+            // A fan of several files shows up to three; a single file, its own thumbnail.
+            if item.kind == .file { (item.filePaths ?? []).prefix(3).forEach { thumbnails.load($0) } }
             if item.kind == .image, let url = store.imageURL(for: item) { thumbnails.load(url.path) }
         }
     }
@@ -78,6 +87,7 @@ struct ClipCard: View, Equatable {
 
     /// "Image" for a single copied image file, otherwise the clip kind.
     private var kindLabel: String {
+        if fileCount > 1 { return "\(fileCount) Files" }
         if item.kind == .file, let paths = item.filePaths, paths.count == 1,
            UTType(filenameExtension: (paths[0] as NSString).pathExtension)?.conforms(to: .image) == true {
             return "Image"
@@ -85,7 +95,23 @@ struct ClipCard: View, Equatable {
         return item.kind.label
     }
 
-    private var symbol: String { item.isImage ? ClipKind.image.symbol : item.kind.symbol }
+    private var symbol: String { fileCount > 1 ? "doc.on.doc" : item.isImage ? ClipKind.image.symbol : item.kind.symbol }
+
+    /// How many files a file clip holds; 0 for any other clip.
+    private var fileCount: Int { item.kind == .file ? item.filePaths?.count ?? 0 : 0 }
+
+    private var fileCountChip: some View {
+        HStack(spacing: 5) {
+            Image(systemName: "doc.on.doc").font(.system(size: 9.5, weight: .semibold))
+            Text("\(fileCount)").font(.system(size: 11.5, weight: .semibold)).monospacedDigit()
+        }
+        .foregroundStyle(Color.primary.opacity(0.8))
+        .padding(.horizontal, 9)
+        .frame(height: 24)
+        .background(Capsule().fill(Color(nsColor: .windowBackgroundColor).opacity(0.92)))
+        .overlay(Capsule().strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.5))
+        .shadow(color: .black.opacity(0.12), radius: 3, y: 1.5)
+    }
 
     /// The app it came from and its name, or, without one, when it was copied. Clips in the
     /// paste stack say so too. On a pinboard, the label takes the pinboard's colour.
@@ -182,7 +208,9 @@ struct ClipCard: View, Equatable {
                 Color.primary.opacity(0.04)
             }
         case .file:
-            if let path = item.filePaths?.first {
+            if fileCount > 1, let paths = item.filePaths {
+                FileFan(paths: paths, opened: hovering.value)
+            } else if let path = item.filePaths?.first {
                 Watching(thumbnails.slot(for: path)) { slot in
                     if let image = slot.image { picture(image) } else { fileList }
                 }
@@ -316,7 +344,7 @@ struct ClipCard: View, Equatable {
     // MARK: - Details
 
     private var hasThumbnail: Bool {
-        item.filePaths?.first.flatMap(thumbnails.thumbnail(for:)) != nil
+        fileCount <= 1 && item.filePaths?.first.flatMap(thumbnails.thumbnail(for:)) != nil
     }
 
     /// Size, length or file name, and when it was copied if the label shows a name instead.
@@ -567,50 +595,72 @@ extension Color {
     }
 }
 
-/// Dragging a card: other apps get the clip's content, PasteClip's pinboard tabs get its id.
-enum ClipDrag {
-    static let type = UTType(exportedAs: "io.github.cmdn-vinhdang.pasteclip.clip")
+/// Several copied files as a fan of their thumbnails: the first in front, the others leaning out
+/// behind it. Under the pointer it opens a little wider. Only the first three are drawn; the
+/// count chip on the card says how many there are.
+private struct FileFan: View {
+    let paths: [String]
+    let opened: Bool
+    private static let tile = CGSize(width: 112, height: 136)
 
-    /// The clip's id comes first, for dropping on a pinboard tab, then its content for other apps.
-    /// Built by hand: `NSItemProvider(contentsOf:)` turns the drag into a plain file drag, which
-    /// leaves out the id, so images and files couldn't be dropped on a pinboard.
-    static func provider(for item: ClipItem, store: ClipStore) -> NSItemProvider {
-        let provider = NSItemProvider()
-        provider.registerDataRepresentation(forTypeIdentifier: type.identifier, visibility: .ownProcess) { done in
-            done(Data(item.id.uuidString.utf8), nil)
-            return nil
+    var body: some View {
+        let shown = Array(paths.prefix(3))
+        ZStack {
+            ForEach(Array(shown.enumerated()).reversed(), id: \.offset) { n, path in
+                let pose = Self.pose(n, of: shown.count, opened: opened)
+                FanTile(path: path, size: Self.tile)
+                    .scaleEffect(n == 0 ? 1 : 0.93)
+                    .rotationEffect(.degrees(pose.angle))
+                    .offset(x: pose.x, y: pose.y)
+            }
         }
-        switch item.kind {
-        case .text, .link, .color:
-            provider.registerObject((item.text ?? "") as NSString, visibility: .all)
-            // Formatting too, for apps that take it; the rest use the plain text. Read only when
-            // asked for, so starting a drag stays quick.
-            let types: [NSPasteboard.PasteboardType] = item.richType == "rtf" ? [.rtf, .html] : item.richType == "html" ? [.html] : []
-            for type in types {
-                provider.registerDataRepresentation(forTypeIdentifier: type.rawValue, visibility: .all) { done in
-                    done(store.richRepresentations(for: item)[type], nil)
-                    return nil
+        .frame(width: ClipCard.size.width, height: ClipCard.size.height)
+        // The fan sits between the label and the details.
+        .offset(y: 5)
+        .animation(.easeOut(duration: 0.18), value: opened)
+    }
+
+    /// Where the n-th file lies: two files lean on each other, three or more fan out.
+    private static func pose(_ n: Int, of count: Int, opened: Bool) -> (x: CGFloat, y: CGFloat, angle: Double) {
+        let o: CGFloat = opened ? 1 : 0
+        if count == 2 {
+            return n == 0 ? (-18 - 5 * o, -2, -4 - o) : (24 + 7 * o, 2, 6 + 2 * o)
+        }
+        switch n {
+        case 0: return (0, -2, 0)
+        case 1: return (-40 - 6 * o, 4, -9 - o)
+        default: return (40 + 6 * o, 4, 9 + o)
+        }
+    }
+}
+
+private struct FanTile: View {
+    let path: String
+    let size: CGSize
+
+    var body: some View {
+        Watching(FileThumbnails.shared.slot(for: path)) { slot in
+            let shape = RoundedRectangle(cornerRadius: 12, style: .continuous)
+            ZStack {
+                Color(nsColor: .windowBackgroundColor)
+                if let image = slot.image {
+                    Image(nsImage: image).resizable().scaledToFill()
+                } else {
+                    Image(nsImage: FileThumbnails.icon(for: path)).resizable().scaledToFit().padding(28)
                 }
             }
-        case .image:
-            if let url = store.imageURL(for: item) { registerFile(url, as: .png, on: provider) }
-        case .file:
-            if let path = item.filePaths?.first {
-                let url = URL(fileURLWithPath: path)
-                registerFile(url, as: UTType(filenameExtension: url.pathExtension) ?? .data, on: provider)
-            }
+            .frame(width: size.width, height: size.height)
+            .clipShape(shape)
+            .overlay(shape.strokeBorder(Color.primary.opacity(0.1), lineWidth: 0.5))
+            .shadow(color: .black.opacity(0.18), radius: 6, y: 3)
         }
-        return provider
     }
+}
 
-    private static func registerFile(_ url: URL, as contentType: UTType, on provider: NSItemProvider) {
-        provider.suggestedName = url.deletingPathExtension().lastPathComponent
-        provider.registerObject(url as NSURL, visibility: .all)
-        provider.registerFileRepresentation(forTypeIdentifier: contentType.identifier, visibility: .all) { done in
-            done(url, false, nil)
-            return nil
-        }
-    }
+/// Dragging a card (see CardDragMonitor): other apps get the clip's content, PasteClip's pinboard
+/// tabs and cards get its id, as this type.
+enum ClipDrag {
+    static let type = UTType(exportedAs: "io.github.cmdn-vinhdang.pasteclip.clip")
 
     /// Reads the dragged clip's id and hands it over on the main thread.
     static func receive(_ providers: [NSItemProvider], _ handle: @escaping (UUID) -> Void) -> Bool {
@@ -667,7 +717,7 @@ private struct CardGlow: ViewModifier {
 }
 
 /// Redraws its content when `object` changes, and nothing around it.
-private struct Watching<Object: ObservableObject, Content: View>: View {
+struct Watching<Object: ObservableObject, Content: View>: View {
     @ObservedObject var object: Object
     @ViewBuilder let content: (Object) -> Content
 

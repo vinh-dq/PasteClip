@@ -119,6 +119,8 @@ final class ReorderModel: ObservableObject {
 
 /// UI state for the shelf, shared with the panel controller for keyboard handling.
 final class ShelfState: ObservableObject {
+    /// The card under the pointer. Not published: only read when a drag starts.
+    var hoveredCardID: UUID?
     @Published var query = ClipQuery()
     @Published var focusToken = UUID()
     @Published var previewing = false
@@ -134,6 +136,9 @@ final class ShelfState: ObservableObject {
     var pinboardFormOpen = false
     /// Saves the text being edited in the popup; set while editing.
     var commitEdit: (() -> Void)?
+    /// Moves to the previous (-1) or next (1) file of a clip with several files; set while its
+    /// preview shows one.
+    var stepFile: ((Int) -> Void)?
     /// Clips matching the query. Recomputed only when the clips or the query change.
     @Published private(set) var visible: [ClipItem] = []
     /// Apps that clips came from, sorted by name.

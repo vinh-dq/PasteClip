@@ -232,6 +232,8 @@ These work with the pointer over the image, without clicking it first.
 |---|---|
 | ← → | Select a card |
 | ⇧← ⇧→ / ⇧-click | Select several cards in a row |
+| Drag a card (several picked) | Drags all picked clips into another app or Finder: files by reference (never copied), pictures as files named by date |
+| ⌥← ⌥→ (in a preview of several files) | Previous / next file of the clip |
 | ⌘-click | Add a card to the selection, or take it out |
 | ⌘A | Select every card (when the search is empty; otherwise the search text) |
 | Return / double-click | Paste into the app you were using (hold ⇧ for plain text). With several cards selected, Return pastes them together, a line apart |
@@ -277,6 +279,7 @@ Sources/
     ShelfPanel.swift      Non-activating NSPanel and keyboard handling
     ShelfView.swift       Toolbar, pinboard tabs, filters, cards
     CardsRow.swift        Row of cards: selection, clicks, drag, right-click menu
+    CardDrag.swift        Dragging cards out of the shelf, one or several picked (native drag: files by reference, pictures as file promises)
     ClipCard.swift        Card (content edge to edge, name label, details on hover), drag provider, colour swatch, pinboard editor
     LinkPreviews.swift    Page titles and images for links (LinkPresentation)
     PreviewPopup.swift    Preview popup above the selected card: title, editing, Quick Look

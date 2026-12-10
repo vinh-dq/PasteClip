@@ -100,6 +100,8 @@ final class PreviewPopupController {
             let picture = LinkPreviews.shared.preview(for: item.text ?? "")?.image.map(PreviewCard.isSharp) ?? false
             return NSSize(width: min(picture ? 680 : 560, full.width), height: picture ? 270 : 200)
         }
+        // Several files: the strip of them needs room, and each file has its own size.
+        if item.kind == .file, (item.filePaths?.count ?? 0) > 1 { return full }
         guard let pixels = imagePixelSize(of: item), pixels.width > 0, pixels.height > 0 else { return full }
         let points = CGSize(width: pixels.width / screen.backingScaleFactor,
                             height: pixels.height / screen.backingScaleFactor)
@@ -201,6 +203,8 @@ private struct PreviewCard: View {
     let store: ClipStore
     let settings: AppSettings
     @StateObject private var hovering = ViewState(false)
+    /// Which file of a clip with several is shown.
+    @StateObject private var fileIndex = ViewState(0)
 
     private enum Field { case title, body }
     @FocusState private var focus: Field?
@@ -230,11 +234,16 @@ private struct PreviewCard: View {
                                   lineWidth: state.editing ? 2 : 0.5))
                 .shadow(color: .black.opacity(0.08), radius: 6, y: 2)
                 .padding(.horizontal, 10)
-                .padding(.bottom, 10)
+                .padding(.bottom, files.count > 1 ? 8 : 10)
                 .animation(.easeOut(duration: 0.15), value: state.editing)
+            if files.count > 1 {
+                FileStrip(paths: files, selected: fileIndex.value) { showFile($0) }
+                    .padding(.bottom, 12)
+            }
         }
         .onHover { hovering.value = $0 }
         .onAppear {
+            state.stepFile = files.count > 1 ? { showFile(fileIndex.value + $0) } : nil
             titleDraft.value = item.title ?? ""
             textDraft.value = item.text ?? ""
             if state.editing {
@@ -271,7 +280,22 @@ private struct PreviewCard: View {
         .onDisappear {
             commitTitle()
             state.textInputActive = false
+            state.stepFile = nil
         }
+    }
+
+    // MARK: Files
+
+    /// The files of a clip that holds several; none for any other clip.
+    private var files: [String] { item.kind == .file ? item.filePaths ?? [] : [] }
+
+    /// The file being looked at.
+    private var filePath: String? { files.isEmpty ? nil : files[min(fileIndex.value, files.count - 1)] }
+
+    private func showFile(_ index: Int) {
+        let n = min(max(index, 0), files.count - 1)
+        guard n != fileIndex.value else { return }
+        withAnimation(.easeOut(duration: 0.15)) { fileIndex.value = n }
     }
 
     /// Saves the edited text, if it changed. Kept in `state.commitEdit` while editing.
@@ -294,6 +318,16 @@ private struct PreviewCard: View {
         HStack(spacing: 8) {
             nameLabel
             Spacer(minLength: 8)
+            if files.count > 1 {
+                Text("\(min(fileIndex.value, files.count - 1) + 1) of \(files.count)")
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .monospacedDigit()
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 10)
+                    .frame(height: 28)
+                    .background(Capsule().fill(Color(nsColor: .windowBackgroundColor).opacity(0.7)))
+                    .overlay(Capsule().strokeBorder(Color.primary.opacity(0.06), lineWidth: 0.5))
+            }
             if state.editing {
                 CapsuleButton(title: "Discard", key: "⌥esc", help: "Discard the changes (⌥Esc)") { state.editing = false }
                 CapsuleButton(title: "Save", key: "esc", prominent: true, help: "Save and finish editing (Esc or ⌘S)") {
@@ -313,9 +347,9 @@ private struct PreviewCard: View {
                 if item.kind == .link, let url = URL(string: item.text ?? "") {
                     CapsuleButton(symbol: "safari", help: "Open in Browser") { NSWorkspace.shared.open(url) }
                 }
-                if item.kind == .file, let path = item.filePaths?.first {
-                    CapsuleButton(symbol: "folder", help: "Show in Finder") {
-                        NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: path)])
+                if item.kind == .file, !files.isEmpty {
+                    CapsuleButton(symbol: "folder", help: files.count > 1 ? "Show all \(files.count) in Finder" : "Show in Finder") {
+                        NSWorkspace.shared.activateFileViewerSelecting(files.map { URL(fileURLWithPath: $0) })
                     }
                 }
                 if item.isImage {
@@ -431,14 +465,18 @@ private struct PreviewCard: View {
                 picture(image, backdrop: FileThumbnails.image(at: path, maxPixels: Self.backdropPixels))
             }
         case .file:
-            if let path = item.filePaths?.first {
-                // Image files are drawn like copied images, sized to the popup with no extra margins.
-                if FileThumbnails.pixelSize(of: path) != nil,
-                   let image = FileThumbnails.image(at: path, maxPixels: Self.maxPicturePixels) ?? Self.fileImage(at: path) {
-                    picture(image, backdrop: FileThumbnails.image(at: path, maxPixels: Self.backdropPixels))
-                } else {
-                    QuickLookView(url: URL(fileURLWithPath: path))
+            if let path = filePath {
+                Group {
+                    // Image files are drawn like copied images, sized to the popup with no extra margins.
+                    if FileThumbnails.pixelSize(of: path) != nil,
+                       let image = FileThumbnails.image(at: path, maxPixels: Self.maxPicturePixels) ?? Self.fileImage(at: path) {
+                        picture(image, backdrop: FileThumbnails.image(at: path, maxPixels: Self.backdropPixels))
+                    } else {
+                        QuickLookView(url: URL(fileURLWithPath: path))
+                    }
                 }
+                .id(path)
+                .transition(.opacity)
             }
         case .color:
             colorContent
@@ -634,7 +672,7 @@ private struct PreviewCard: View {
             return ["\(Int(size.width)) × \(Int(size.height))"]
         case .file:
             let paths = item.filePaths ?? []
-            return paths.count == 1 ? [paths[0]] : ["\(paths.count) files", paths.first ?? ""]
+            return paths.count == 1 ? [paths[0]] : ["\(paths.count) files", filePath ?? ""]
         }
     }
 }
@@ -738,3 +776,68 @@ struct QuickLookView: NSViewRepresentable {
 }
 
 /// A button in the popup's header: glass, with its key; the main action filled with the accent.
+
+/// The files of a clip that holds several, as a row of thumbnails under the preview; the one being
+/// looked at is ringed. Click one to look at it (⌥← / ⌥→ move along). Names show on hover.
+private struct FileStrip: View {
+    let paths: [String]
+    let selected: Int
+    let pick: (Int) -> Void
+
+    var body: some View {
+        if paths.count <= 9 {
+            row
+        } else {
+            // Many files: the row scrolls, following the chosen one.
+            ScrollViewReader { proxy in
+                ScrollView(.horizontal, showsIndicators: false) { row.padding(.horizontal, 12) }
+                    .onChange(of: selected) { _, n in withAnimation(.easeOut(duration: 0.15)) { proxy.scrollTo(n, anchor: .center) } }
+            }
+            .frame(height: 70)
+        }
+    }
+
+    private var row: some View {
+        HStack(spacing: 10) {
+            ForEach(Array(paths.enumerated()), id: \.offset) { n, path in
+                StripTile(path: path, on: n == selected) { pick(n) }.id(n)
+            }
+        }
+        .padding(.vertical, 4)
+        .frame(maxWidth: .infinity)
+    }
+}
+
+private struct StripTile: View {
+    let path: String
+    let on: Bool
+    let action: () -> Void
+    @StateObject private var hovering = ViewState(false)
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: 13, style: .continuous)
+        Button(action: action) {
+            Watching(FileThumbnails.shared.slot(for: path)) { slot in
+                ZStack {
+                    Color(nsColor: .windowBackgroundColor)
+                    if let image = slot.image {
+                        Image(nsImage: image).resizable().scaledToFill()
+                    } else {
+                        Image(nsImage: FileThumbnails.icon(for: path)).resizable().scaledToFit().padding(12)
+                    }
+                }
+            }
+            .frame(width: 62, height: 62)
+            .clipShape(shape)
+            .overlay(shape.strokeBorder(Color.primary.opacity(0.1), lineWidth: 0.5))
+            .overlay(shape.inset(by: -1.5).strokeBorder(Color.accentColor, lineWidth: on ? 2 : 0))
+            .opacity(on || hovering.value ? 1 : 0.72)
+            .offset(y: hovering.value && !on ? -2 : 0)
+            .contentShape(shape)
+        }
+        .buttonStyle(.plain)
+        .onHover { inside in withAnimation(.easeOut(duration: 0.12)) { hovering.value = inside } }
+        .onAppear { FileThumbnails.shared.load(path) }
+        .help((path as NSString).lastPathComponent)
+    }
+}
