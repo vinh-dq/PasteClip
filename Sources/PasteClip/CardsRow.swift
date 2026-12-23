@@ -35,14 +35,19 @@ struct CardsRow: View {
                     }
                     // Room for the selected card's lift and ring.
                     .padding(.vertical, 12)
-                    // Room for the reorder bar beside the first and last cards.
-                    .padding(.horizontal, 12)
+                    // Room for the reorder bar beside the first and last cards, in line with the bar above.
+                    .padding(.horizontal, 12 + ShelfView.inset)
                     // The row's very ends, scrolled to for the first and last cards so that room
                     // shows too; scrolling to the card itself leaves its edge flush and cut.
                     .background(alignment: .leading) { Color.clear.frame(width: 1).id(RowEnd.start) }
                     .background(alignment: .trailing) { Color.clear.frame(width: 1).id(RowEnd.end) }
                 }
+                // Every kind of scrolling says so here, a wheel without phases included.
+                .onScrollGeometryChange(for: CGFloat.self) { $0.contentOffset.x } action: { _, _ in RowMotion.shared.moved() }
                 .background { ScrollFollower(selection: selection, items: items, proxy: proxy) }
+                // Cards run on to the shelf's own edge, whose corners cut them: stopping short of
+                // it, the last one was sliced off in the middle of the glass.
+                .padding(.horizontal, -ShelfView.inset)
             }
             .overlay(alignment: .bottom) { SelectionHint(selection: selection) }
         }
@@ -57,10 +62,12 @@ struct CardsRow: View {
                         onEndRenaming: { if state.renamingID == item.id { state.renamingID = nil } })
             .equatable()
             .modifier(QuickPasteNumber(keys: state.heldKeys, index: index, symbol: settings.quickPasteModifier.symbol))
+            .modifier(CardCorner(keys: state.heldKeys, selection: selection, item: item, index: index, renaming: state.renamingID == item.id, hint: state.showsAIHint,
+                                 translate: { state.onTranslateClip(item) },
+                                 ask: { state.click(index); state.onAskAI() }, settings: settings))
             .modifier(HoverLift())
-            .modifier(TranslateCorner(keys: state.heldKeys, item: item, action: { state.onTranslateClip(item) }, settings: settings))
             .modifier(SelectionRing(selection: selection, index: index, id: item.id,
-                                    cardFrame: state.previewing ? state.cardFrame : nil))
+                                    cardFrame: state.previewing || state.panelPending ? state.cardFrame : nil))
             .id(item.id)
             .modifier(ReorderBar(reorder: state.reorder, id: item.id, index: index))
             // Dragging a card out is native, see CardDragMonitor; it needs to know which card the
@@ -80,7 +87,11 @@ struct CardsRow: View {
                     state.onPaste(item, Self.isHeld(settings.plainTextModifier))
                 }
             })
-            .contextMenu { CardMenu(selection: selection, state: state, store: store, settings: settings, item: item, index: index) }
+            // The right click itself is ShelfController's: it opens the card panel, not a menu.
+            .accessibilityAction(named: "Actions") {
+                state.click(index)
+                state.onAskAI()
+            }
     }
 
     private static func isHeld(_ key: ModifierKey) -> Bool {
@@ -114,106 +125,6 @@ struct CardsRow: View {
         return "Nothing copied yet"
     }
 
-}
-
-/// A card's right-click menu. On a card among several selected ones, it acts on all of them.
-/// It watches the selection itself, as the row doesn't.
-private struct CardMenu: View {
-    @ObservedObject var selection: SelectionModel
-    @ObservedObject var state: ShelfState
-    @ObservedObject var store: ClipStore
-    @ObservedObject var settings: AppSettings
-    let item: ClipItem
-    let index: Int
-
-    var body: some View {
-        let picked = selection.picked.contains(item.id) ? state.selectedItems : []
-        if picked.count > 1 {
-            Button("Paste \(picked.count) Clips") { state.onPasteMany(picked, false) }
-            Button("Paste as Plain Text") { state.onPasteMany(picked, true) }
-            Button("Copy \(picked.count) Clips") { store.copyToPasteboard(picked) }
-            let images = picked.filter(\.isImage)
-            if !images.isEmpty {
-                Button(images.count == 1 ? "Float Image on Screen" : "Float \(images.count) Images on Screen") {
-                    state.onFloatImages(images)
-                }
-                .keyboardShortcut(settings.floatImageKey)
-            }
-            if settings.notesEnabled, picked.contains(where: \.isTextual) {
-                Button("Save as Note") { state.onSaveAsNote(picked) }
-            }
-            Divider()
-            Button("Add to Paste Stack") { picked.forEach(store.addToStack) }
-            Divider()
-            Button("Delete \(picked.count) Clips", role: .destructive) {
-                store.delete(picked)
-                selection.clearPicks()
-            }
-        } else {
-            menu(for: item, index: index)
-        }
-    }
-
-    @ViewBuilder
-    private func menu(for item: ClipItem, index: Int) -> some View {
-        Button("Paste") { state.onPaste(item, false) }
-        Button("Paste as Plain Text") { state.onPaste(item, true) }
-        Button("Copy") { store.copyToPasteboard(item) }
-        Divider()
-        Button("Preview") {
-            state.click(index)
-            state.previewing = true
-        }
-        if item.isTextual {
-            Button("Edit…") {
-                state.click(index)
-                state.previewing = true
-                state.editing = true
-            }
-        }
-        if item.isImage {
-            Button("Edit Image…") { state.onEditImage(item) }
-                .keyboardShortcut("e", modifiers: .command)
-            Button("Float on Screen") { state.onFloatImages([item]) }
-                .keyboardShortcut(settings.floatImageKey)
-        }
-        Button("Rename…") { state.startRenaming(index) }
-        if settings.notesEnabled, item.isTextual {
-            Button("Save as Note") { state.onSaveAsNote([item]) }
-        }
-        if item.translatableText?.isEmpty == false || item.isImage {
-            Menu("Translate") {
-                Button("Translate") { state.onTranslate(item, nil) }
-                if item.isImage {
-                    Button("Translate on the Image") { state.onTranslateImages([item]) }
-                        .keyboardShortcut(settings.translateHotKey)
-                }
-                Divider()
-                ForEach(settings.translationTargets, id: \.self) { language in
-                    Button("Into \(Translator.name(of: language))") { state.onTranslate(item, language) }
-                }
-            }
-        }
-        Divider()
-        Menu("Pinboard") {
-            ForEach(store.pinboards) { board in
-                Toggle(board.name, isOn: Binding(get: { item.pinboardID == board.id },
-                                                 set: { store.setPinboard(item, $0 ? board : nil) }))
-            }
-            if item.pinboardID != nil {
-                Divider()
-                Button("Remove from Pinboard") { store.setPinboard(item, nil) }
-            }
-        }
-        .disabled(store.pinboards.isEmpty)
-        if store.stack.contains(item.id) {
-            Button("Remove from Paste Stack") { store.removeFromStack(item) }
-        } else {
-            Button("Add to Paste Stack") { store.addToStack(item) }
-        }
-        Divider()
-        Button("Delete", role: .destructive) { store.delete(item) }
-    }
 }
 
 /// The ring and slight lift on the selected card. Each card watches the selection on its own,
@@ -303,29 +214,99 @@ private struct HoverLift: ViewModifier {
                 .scaleEffect(hovering.value ? 1.015 : 1)
                 .offset(y: hovering.value ? -2 : 0)
                 .animation(.spring(response: 0.28, dampingFraction: 0.75), value: hovering.value)
-                .onHover { hovering.value = $0 }
+                .onRestingHover { hovering.value = $0 }
         }
     }
 }
 
-/// The translate button itself: the translate glyph on glass that lifts, takes the accent colour and
-/// grows a little under the pointer, so it reads as a button.
-private struct TranslateGlyph: View {
+/// Whether the row of cards is moving. Cards passing under a still pointer aren't pointed at:
+/// lifting each one, with its spring and its buttons, cost frames just when they were needed. The
+/// one under the pointer when the row stops lifts then.
+final class RowMotion {
+    static let shared = RowMotion()
+    private(set) var isMoving = false
+    private var lastMove = 0.0
+    fileprivate var waiting: [ObjectIdentifier: () -> Void] = [:]
+
+    func moved() {
+        lastMove = CACurrentMediaTime()
+        guard !isMoving else { return }
+        isMoving = true
+        check(after: 0.12)
+    }
+
+    /// One timer for a whole swipe, rather than one made anew for each frame of it.
+    private func check(after delay: Double) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+            guard let self else { return }
+            let rest = CACurrentMediaTime() - self.lastMove
+            if rest < 0.1 { return self.check(after: 0.12 - rest) }
+            self.isMoving = false
+            let entered = self.waiting.values
+            self.waiting = [:]
+            entered.forEach { $0() }
+        }
+    }
+}
+
+private struct RestingHover: ViewModifier {
+    let changed: (Bool) -> Void
+    @StateObject private var key = ViewState(false)
+
+    func body(content: Content) -> some View {
+        content.onHover { inside in
+            let motion = RowMotion.shared, id = ObjectIdentifier(key)
+            if inside, motion.isMoving {
+                motion.waiting[id] = { changed(true) }
+            } else {
+                motion.waiting[id] = nil
+                changed(inside)
+            }
+        }
+    }
+}
+
+extension View {
+    /// `onHover` for the cards: said only once the row is still.
+    func onRestingHover(_ changed: @escaping (Bool) -> Void) -> some View { modifier(RestingHover(changed: changed)) }
+}
+
+/// A small round button on a card: a glyph on glass that takes the accent colour and grows a
+/// little under the pointer, so it reads as a button.
+private struct CardGlyph: View {
+    let symbol: String
+    var tint = Color.secondary
+    /// Said beside the glyph, for a button nobody has met yet.
+    var words: String?
     let action: () -> Void
     @StateObject private var hovering = ViewState(false)
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.colorScheme) private var colorScheme
+    private var isAI: Bool { symbol == AIColors.symbol }
 
     var body: some View {
         Button(action: action) {
-            Image(systemName: "translate")
-                .font(.system(size: 12, weight: .semibold))
-                .foregroundStyle(hovering.value ? Color.white : Color.secondary)
-                .frame(width: 26, height: 26)
-                .background(Circle().fill(Color.accentColor).opacity(hovering.value ? 1 : 0))
-                .contentShape(Circle())
-                .glassCircle()
-                .scaleEffect(hovering.value && !reduceMotion ? 1.12 : 1)
-                .shadow(color: Color.accentColor.opacity(hovering.value ? 0.35 : 0), radius: 6, y: 2)
+            HStack(spacing: 5) {
+                if isAI, !hovering.value { AISymbol() } else { Image(systemName: symbol).font(.system(size: 12, weight: .semibold)) }
+                if let words { Text(words).font(.system(size: 11.5, weight: .semibold)).fixedSize() }
+            }
+            .foregroundStyle(hovering.value ? Color.white : tint)
+            .padding(.horizontal, words == nil ? 0 : 9)
+            .frame(minWidth: 26, minHeight: 26, maxHeight: 26)
+            // Drawn rather than real glass, which is worked out again for every frame the row moves.
+            .background(Capsule().fill(hovering.value ? isAI ? AnyShapeStyle(AIColors.mark(colorScheme)) : AnyShapeStyle(Color.accentColor)
+                                      : AnyShapeStyle(Color(nsColor: .controlBackgroundColor)))
+                .shadow(color: .black.opacity(0.1), radius: 2, y: 1))
+            .overlay {
+                if isAI {
+                    Capsule().strokeBorder(AIColors.line(colorScheme), lineWidth: 1.25)
+                } else {
+                    Capsule().strokeBorder(Color.primary.opacity(hovering.value ? 0 : 0.1), lineWidth: 0.5)
+                }
+            }
+            .contentShape(Capsule())
+            .scaleEffect(hovering.value && !reduceMotion ? 1.1 : 1)
+            .shadow(color: Color.accentColor.opacity(hovering.value ? 0.35 : 0), radius: 6, y: 2)
         }
         .buttonStyle(.plain)
         .onHover { hovering.value = $0 }
@@ -333,31 +314,61 @@ private struct TranslateGlyph: View {
     }
 }
 
-/// A small translate button in the card's bottom-right corner, on hover, for whoever doesn't know the
-/// shortcut. The card knows what it holds, so there is nothing to look up: an image goes to the floating
-/// translation, text to the translation panel. The quick-paste number takes the corner while its modifier is held.
-private struct TranslateCorner: ViewModifier {
+/// The card's bottom-right corner: when it was copied, and in its place on the selected card and
+/// the one under the pointer, Translate and Ask AI, for whoever doesn't know the keys. One card is
+/// always selected, so the buttons are there to be seen as soon as the shelf opens. The
+/// quick-paste number takes the corner while its modifier is held.
+private struct CardCorner: ViewModifier {
     @ObservedObject var keys: HeldKeys
+    @ObservedObject var selection: SelectionModel
     let item: ClipItem
-    let action: () -> Void
+    let index: Int
+    let renaming: Bool
+    let hint: Bool
+    let translate: () -> Void
+    let ask: () -> Void
     @ObservedObject var settings: AppSettings
     @StateObject private var hovering = ViewState(false)
 
     private var translatable: Bool { item.isImage || item.translatableText?.isEmpty == false }
+    private var asks: Bool { settings.aiEnabled && AIAccess.canAsk(about: [item]) }
 
     func body(content: Content) -> some View {
+        let selected = selection.isSelected(index, id: item.id) && selection.picked.count < 2
+        let shows = (hovering.value || selected) && !keys.quickPaste && !renaming && (translatable || asks)
         content
             .overlay(alignment: .bottomTrailing) {
-                if translatable {
-                    TranslateGlyph(action: action)
-                        .help("Translate" + (settings.translateHotKey.map { " (\($0.display))" } ?? ""))
-                    .padding(8)
-                    .opacity(hovering.value && !keys.quickPaste ? 1 : 0)
-                    .allowsHitTesting(hovering.value && !keys.quickPaste)
-                    .animation(.easeOut(duration: 0.15), value: hovering.value)
+                if item.kind == .text || item.kind == .link {
+                    Text(item.date, format: .relative(presentation: .named, unitsStyle: .abbreviated)).lineLimit(1).fixedSize()
+                        .font(.system(size: 10.5, weight: .medium).monospacedDigit())
+                        .foregroundStyle(Color.secondary.opacity(0.8))
+                        .padding(.trailing, 14).padding(.bottom, 10)
+                        .opacity(shows || keys.quickPaste ? 0 : 1)
+                        .allowsHitTesting(false)
                 }
             }
-            .onHover { hovering.value = $0 }
+            .overlay(alignment: .bottomTrailing) {
+                // Only on the card that shows them: hidden ones on every card slowed the row down.
+                if shows {
+                HStack(spacing: 5) {
+                    if translatable {
+                        CardGlyph(symbol: "translate", action: translate)
+                            .help("Translate" + (settings.translateHotKey.map { " (\($0.display))" } ?? ""))
+                            .accessibilityLabel("Translate")
+                    }
+                    if asks {
+                        // Until AI has been opened once, the button on the selected card says what it is.
+                        CardGlyph(symbol: AIColors.symbol, tint: .primary, words: selected && hint ? "Ask AI" : nil, action: ask)
+                            .help("Ask AI (A)")
+                            .accessibilityLabel("Ask AI")
+                    }
+                }
+                .padding(7)
+                .transition(.opacity)
+                }
+            }
+            .animation(.easeOut(duration: 0.15), value: shows)
+            .onRestingHover { hovering.value = $0 }
     }
 }
 

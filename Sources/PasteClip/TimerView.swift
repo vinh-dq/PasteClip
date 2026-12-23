@@ -167,7 +167,7 @@ private struct PillButtonFill: ViewModifier {
 private extension View {
     /// A soft dark shadow under a ring or the "+", as in the mockup, so it stands off the desktop. It stays inside the
     /// 9 pt the window keeps below and around each one.
-    func timerLift() -> some View { shadow(color: .black.opacity(0.30), radius: 7, y: 3) }
+    func timerLift() -> some View { shadow(color: .black.opacity(0.22), radius: 7, y: 3) }
     func timerPrimaryFill() -> some View { modifier(TimerPrimaryFill()) }
     func timerGlass<S: Shape>(_ shape: S, light: Bool) -> some View { modifier(TimerGlass(shape: shape, light: light)) }
 }
@@ -183,10 +183,12 @@ enum TimerHaptics {
 struct TimerWidget: View {
     /// One size for rings and the "+", so opening the bar changes nothing but the pill and nothing is resized.
     static let ringSize: CGFloat = 50
-    /// Under a minute left, the ring turns red.
-    static let urgent = Color(red: 0.93, green: 0.44, blue: 0.42)
-    /// A task that has run out: a stronger red than the "under a minute" one, so it stands out at a glance.
-    static let alert = Color(red: 1.0, green: 0.23, blue: 0.19)
+    /// The one red of the widget: the last fifth of a ring and a task that has run out. A shade under the
+    /// system's red (1.0, 0.23, 0.19), which glared, and well over 0.80, which looked dull beside the bright green and yellow; on dark glass a little lighter, to be read.
+    static let alert = Color(nsColor: NSColor(name: nil) { appearance in
+        appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? NSColor(srgbRed: 0.97, green: 0.30, blue: 0.27, alpha: 1)
+            : NSColor(srgbRed: 0.92, green: 0.20, blue: 0.18, alpha: 1)
+    })
     static let ringPad: CGFloat = 5
     /// One ring or "+" with its padding: the step of the row or column.
     static let slot: CGFloat = ringSize + ringPad * 2
@@ -395,30 +397,77 @@ struct TimerWidget: View {
     }
 }
 
-/// The halo of a task that just fell due: a soft red glow just outside the glass and one ring that spreads and fades,
-/// beating until the task is clicked. The glass and its red ring are drawn by the ring itself.
+/// The halo of a task that just fell due: a soft red glow just outside the glass that breathes slowly until the
+/// task is clicked. The glass and its red ring are drawn by the ring itself, and stay still.
+///
+/// A Core Animation layer: a task can wait to be clicked for hours, and SwiftUI draws every frame of a repeating
+/// animation in the app (13% of a core all that time), while layers are animated by macOS's window server.
 private struct DueHalo: View {
-    @StateObject private var ping = ViewState(false)
-    @StateObject private var beat = ViewState(false)
-
     var body: some View {
-        let ping = ping.value, beat = beat.value
-        ZStack {
-            Circle().strokeBorder(TimerWidget.alert, lineWidth: 2)
-                .scaleEffect(ping ? 1.45 : 1).opacity(ping ? 0 : 0.8)
-            // Only the part outside the glass is kept, so the glass itself stays see-through.
-            Circle().strokeBorder(TimerWidget.alert, lineWidth: 3).padding(-1)
-                .blur(radius: beat ? 5.5 : 3.5).opacity(beat ? 0.95 : 0.55)
-                .mask(
-                    Rectangle().padding(-30)
-                        .overlay(Circle().blendMode(.destinationOut))
-                        .compositingGroup()
-                )
+        Breath().padding(-Breath.room).allowsHitTesting(false)
+    }
+
+    private struct Breath: NSViewRepresentable {
+        /// Room for the glow to fade out.
+        static let room: CGFloat = 24
+        func makeNSView(context: Context) -> BreathView { BreathView() }
+        func updateNSView(_ view: BreathView, context: Context) {}
+    }
+
+    private final class BreathView: NSView {
+        private let glow = CALayer(), outside = CAShapeLayer()
+
+        init() {
+            super.init(frame: .zero)
+            wantsLayer = true
+            layer?.masksToBounds = false
+            // A shadow of the glass's outline, kept to the part outside it, so the glass stays see-through.
+            glow.shadowColor = NSColor(TimerWidget.alert).cgColor
+            glow.shadowOpacity = 1
+            glow.shadowOffset = .zero
+            glow.shadowRadius = 6
+            glow.opacity = 0.7
+            outside.fillRule = .evenOdd
+            glow.mask = outside
+            layer?.addSublayer(glow)
         }
-        .allowsHitTesting(false)
-        .onAppear {
-            withAnimation(.easeOut(duration: 1.1).repeatForever(autoreverses: false)) { self.ping.value = true }
-            withAnimation(.easeInOut(duration: 0.55).repeatForever(autoreverses: true)) { self.beat.value = true }
+        required init?(coder: NSCoder) { nil }
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+        override func layout() {
+            super.layout()
+            let disc = bounds.insetBy(dx: Breath.room, dy: Breath.room)
+            guard disc.width > 4 else { return }
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            for layer in [glow, outside] { layer.frame = bounds; layer.contentsScale = window?.backingScaleFactor ?? 2 }
+            glow.shadowPath = CGPath(ellipseIn: disc, transform: nil).copy(strokingWithWidth: 5, lineCap: .butt, lineJoin: .round, miterLimit: 10)
+            let path = CGMutablePath()
+            path.addRect(bounds)
+            path.addEllipse(in: disc)
+            outside.path = path
+            CATransaction.commit()
+            breathe()
+        }
+
+        // Taking a view out of its window drops its layers' animations.
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            if window != nil { breathe() }
+        }
+
+        private func breathe() {
+            // With Reduce Motion the glow alone marks it, still.
+            guard !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion, glow.animation(forKey: "breath") == nil else { return }
+            let breath = CABasicAnimation(keyPath: "opacity")
+            breath.fromValue = 0.25
+            breath.toValue = 0.95
+            breath.duration = 1
+            breath.autoreverses = true
+            breath.repeatCount = .infinity
+            breath.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+            breath.isRemovedOnCompletion = false
+            glow.add(breath, forKey: "breath")
         }
     }
 }
@@ -444,16 +493,10 @@ private struct RingArc: View {
     }
 }
 
-/// The full red ring of a task that has run out. It dims and brightens while the task is still unseen, and is
-/// still once it has been opened.
+/// The full red ring of a task that has run out.
 private struct DueRing: View {
-    let pulse: Bool
-    @StateObject private var dim = ViewState(false)
-
     var body: some View {
         Circle().inset(by: RingArc.lineWidth / 2).stroke(TimerWidget.alert, lineWidth: RingArc.lineWidth)
-            .opacity(dim.value ? 0.6 : 1)
-            .onAppear { if pulse { withAnimation(.easeInOut(duration: 0.6).repeatForever(autoreverses: true)) { dim.value = true } } }
     }
 }
 
@@ -482,19 +525,19 @@ private struct TimerRing: View {
     }
 
     private func ring(size: CGFloat, due: Bool) -> some View {
-        let urgent = task.remaining(at: now) < 60
         let progress = due ? 1 : task.progress(at: now)
         let tone: Color = switch TimerMath.tone(progress: progress) {
         case .green: Color(nsColor: .systemGreen)
         case .yellow: Color(nsColor: .systemYellow)
-        case .red: Color(nsColor: .systemRed)
+        case .red: TimerWidget.alert
         }
         return ZStack {
-            if due { DueRing(pulse: !seen).id(seen) } else { RingArc(progress: progress, color: tone) }
+            if due { DueRing() } else { RingArc(progress: progress, color: tone) }
             // Fell due and not yet looked at: "!"; opened but not finished: "0".
             Text(verbatim: due ? (seen ? "0" : "!") : TimerMath.ringLabel(minutes: task.minutesLeft(at: now)))
                 .font(.system(size: due ? 18 : 15, weight: .semibold, design: .rounded)).monospacedDigit()
-                .foregroundStyle(due || urgent ? TimerWidget.alert : Color.primary.opacity(0.92))
+                // The last minute reads like any other: only a task that has run out turns red.
+                .foregroundStyle(due ? TimerWidget.alert : Color.primary.opacity(0.92))
                 .lineLimit(1).minimumScaleFactor(0.6)
         }
         // The ring sits just inside the glass edge; a three-digit number still has room in it.
@@ -564,7 +607,7 @@ private struct TimerPill: View {
                 // The pill is laid out right to left on the right side; the field keeps its own direction.
                 ZStack(alignment: .leading) {
                     if model.draft.isEmpty {
-                        Text("Task name").font(.system(size: 17, weight: .medium)).foregroundStyle(ink.opacity(0.4))
+                        Text("Task name").font(.system(size: 17, weight: .medium)).foregroundStyle(ink.opacity(0.62))
                             .allowsHitTesting(false)
                     }
                     TextField("", text: $model.draft)
@@ -604,7 +647,7 @@ private struct TimerPill: View {
 
     private var durationCapsule: some View {
         HStack(spacing: 8) {
-            Image(systemName: due ? "bell.fill" : "timer").font(.system(size: 14)).foregroundStyle(due ? TimerWidget.urgent : Color.secondary)
+            Image(systemName: due ? "bell.fill" : "timer").font(.system(size: 14)).foregroundStyle(due ? TimerWidget.alert : Color.secondary)
             Text(due ? "Time's up" : TimerMath.label(minutes: minutes))
                 .font(.system(size: 17, weight: .semibold)).monospacedDigit().lineLimit(1)
         }
@@ -709,31 +752,37 @@ private struct DuePopup: View {
     let onSnooze: () -> Void
     let onDone: () -> Void
 
-    /// Orange only on the Snooze circle; the name and the time are plain text colour, which reads on any glass. Tuned per look.
-    private var tone: Color { light ? Color(red: 0.80, green: 0.40, blue: 0.0) : Color(red: 1.0, green: 0.64, blue: 0.24) }
-
     var body: some View {
-        HStack(spacing: 10) {
-            circle("zzz", fill: tone.opacity(light ? 0.18 : 0.30), icon: tone, action: onSnooze)
-            circle("xmark", fill: Color.primary.opacity(light ? 0.12 : 0.30), icon: light ? Color.primary : Color.white, action: onDone)
+        HStack(spacing: 8) {
+            VStack(alignment: .leading, spacing: 1) {
+                Text(task.name).font(.system(size: 14, weight: .semibold)).foregroundStyle(Color.primary.opacity(0.92)).lineLimit(1)
+                Text(verbatim: "Time's up · " + task.endsAt.formatted(.dateTime.hour(.twoDigits(amPM: .omitted)).minute(.twoDigits)))
+                    .font(.system(size: 11.5, weight: .medium)).monospacedDigit().foregroundStyle(Color.primary.opacity(0.62)).lineLimit(1)
+            }
             Spacer(minLength: 6)
-            Text(task.name).font(.system(size: 13.5, weight: .semibold)).foregroundStyle(Color.primary.opacity(0.85)).lineLimit(1)
-            Text(verbatim: task.endsAt.formatted(.dateTime.hour(.twoDigits(amPM: .omitted)).minute(.twoDigits)))
-                .font(.system(size: 19, weight: .semibold)).monospacedDigit().foregroundStyle(Color.primary).lineLimit(1).fixedSize()
+            Button(action: onSnooze) {
+                Text(verbatim: "+\(TimerMath.snoozeMinutes) min").font(.system(size: 12.5, weight: .semibold)).monospacedDigit()
+                    .foregroundStyle(Color.primary.opacity(0.92))
+                    .padding(.horizontal, 12).frame(height: 36)
+                    .background(Capsule().fill(Color.primary.opacity(light ? 0.10 : 0.20)))
+                    .contentShape(Capsule())
+            }
+            .buttonStyle(.plain).focusable(false)
+            .help("Snooze \(TimerMath.snoozeMinutes) minutes").accessibilityLabel("Snooze \(TimerMath.snoozeMinutes) minutes")
+            Button(action: onDone) {
+                Image(systemName: "checkmark").font(.system(size: 14, weight: .bold)).foregroundStyle(.white)
+                    .frame(width: 36, height: 36).background(Circle().fill(Color.accentColor))
+                    .contentShape(Circle())
+            }
+            .buttonStyle(.plain).focusable(false)
+            .help("Done").accessibilityLabel("Done")
         }
+        .padding(.leading, 20).padding(.trailing, 8)
+        // Read left to right on the mirrored side too, its margins included.
         .environment(\.layoutDirection, .leftToRight)
-        .padding(.leading, 8).padding(.trailing, 20)
         .frame(width: TimerWidget.duePopupWidth, height: TimerWidget.barHeight)
         .timerGlass(RoundedRectangle(cornerRadius: TimerWidget.barHeight / 2, style: .continuous), light: light)
         .shadow(color: .black.opacity(0.207), radius: 14, y: 8)
-    }
-
-    private func circle(_ symbol: String, fill: Color, icon: Color, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Image(systemName: symbol).font(.system(size: 15, weight: .semibold)).foregroundStyle(icon)
-                .frame(width: 36, height: 36).background(Circle().fill(fill))
-        }
-        .buttonStyle(.plain).focusable(false)
     }
 }
 
@@ -954,8 +1003,7 @@ private struct TimerMoreRow: View {
 
     var body: some View {
         let due = task.isDue(at: now)
-        let urgent = task.remaining(at: now) < 60
-        let tint = urgent ? TimerWidget.urgent : Color.primary
+        let tint = due ? TimerWidget.alert : Color.primary
         HStack(spacing: 10) {
             ZStack {
                 Circle().stroke(Color.primary.opacity(0.13), lineWidth: 2.2)

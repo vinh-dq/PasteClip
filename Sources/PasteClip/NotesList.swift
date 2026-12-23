@@ -33,7 +33,8 @@ struct NotesListView: View {
                     Button { withAnimation(.easeOut(duration: 0.12)) { model.scope = scope } } label: {
                         Text(scope.rawValue).font(.system(size: 12, weight: .medium))
                             .padding(.horizontal, 12).frame(height: 28)
-                            .glassCapsule(selected: model.scope == scope)
+                            .contentShape(Capsule())
+                            .pickedCapsule(model.scope == scope)
                     }
                     .buttonStyle(.plain).focusable(false)
                 }
@@ -110,7 +111,7 @@ private struct NoteRow: View {
                                action: onToggleArchive)
                 NoteIconButton(symbol: "trash", help: "Delete", action: onDelete)
             } else {
-                Text(note.modified.formatted(.relative(presentation: .numeric, unitsStyle: .abbreviated))).font(.system(size: 10.5)).foregroundStyle(.tertiary)
+                Text(note.modified.formatted(.relative(presentation: .numeric, unitsStyle: .abbreviated))).font(.system(size: 10.5)).foregroundStyle(.secondary)
             }
         }
         .padding(.horizontal, 10).padding(.vertical, 7)

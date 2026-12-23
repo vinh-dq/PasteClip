@@ -48,6 +48,14 @@ public enum TextRecognizer {
             prepareLock.withLock {
                 guard let image = sampleImage() else { return }
                 _ = lines(in: image, languages: languages)
+                // The page layout has a model of its own, which translating an image waits for:
+                // preparing it took 44 s the first time after an install.
+                let done = DispatchSemaphore(value: 0)
+                Task.detached(priority: .utility) {
+                    _ = await layout(in: image)
+                    done.signal()
+                }
+                done.wait()
             }
         }
     }
@@ -165,6 +173,34 @@ public enum TextRecognizer {
             }
             thread.stackSize = 64 << 20
             thread.start()
+        }
+    }
+
+    /// `layout`, or nothing when it takes longer than `limit` (macOS preparing its model): the
+    /// paragraphs are then told from the lines alone, rather than the image waiting for it.
+    public static func layout(in image: CGImage, within limit: Duration) async -> [CGRect] {
+        await withCheckedContinuation { done in
+            let once = Once(done)
+            Task.detached(priority: .userInitiated) { once.resume(await layout(in: image)) }
+            Task.detached {
+                try? await Task.sleep(for: limit)
+                once.resume([])
+            }
+        }
+    }
+
+    /// Answers a continuation with whichever result comes first.
+    private final class Once: @unchecked Sendable {
+        private let lock = NSLock()
+        private var continuation: CheckedContinuation<[CGRect], Never>?
+        init(_ continuation: CheckedContinuation<[CGRect], Never>) { self.continuation = continuation }
+
+        func resume(_ value: [CGRect]) {
+            let waiting = lock.withLock { () -> CheckedContinuation<[CGRect], Never>? in
+                defer { continuation = nil }
+                return continuation
+            }
+            waiting?.resume(returning: value)
         }
     }
 
@@ -394,7 +430,12 @@ public enum TextRecognizer {
                 }
                 var merged = line
                 let latinLines = overlapping.filter { result[$0].script == .latin }.map { result[$0] }
-                if let mixed = combining(latinLines, with: line) {
+                if !needsLatinPass(line, latinLines) {
+                    // Everything Latin in it is plain letters and digits, which this pass reads as
+                    // well, and in their place: the Latin pass garbles the characters around them
+                    // and loses digits there ("500g前後 2杯" came out "50 前後 杯").
+                    merged.text = line.text
+                } else if let mixed = combining(latinLines, with: line) {
                     merged.text = mixed.text
                     merged.words = mixed.words
                 } else {
@@ -409,6 +450,19 @@ public enum TextRecognizer {
             }
         }
         return result
+    }
+
+    /// Whether the Latin pass has something `line` (read by a Chinese or Japanese pass) lacks: a
+    /// word with accents outside that writing's own runs, or a word of letters `line` doesn't have.
+    static func needsLatinPass(_ line: Line, _ latin: [Line]) -> Bool {
+        guard line.script == .hanAndKana, !line.words.isEmpty else { return true }
+        let own = folded(line.text)
+        return latin.flatMap(\.words).contains { word in
+            guard !line.words.contains(where: { word.midX > $0.minX - 0.001 && word.midX < $0.maxX + 0.001 }) else { return false }
+            let letters = word.text.filter(\.isLetter)
+            guard letters.count >= 2 else { return false }
+            return letters.contains { !$0.isASCII } || !own.contains(folded(letters))
+        }
     }
 
     /// A line mixing writing systems, put together: the Latin pass reads the Latin words (with their

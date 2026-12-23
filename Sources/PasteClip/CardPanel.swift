@@ -1,0 +1,590 @@
+import AppKit
+import Combine
+import PasteClipCore
+import PasteClipSystem
+import SwiftUI
+
+/// Shows the card panel: at the pointer for a right click, over the card for ✦ and the A key, and
+/// by the pointer for text selected in another app. It takes the keys while it's up.
+final class CardPanelController {
+    let panel = PreviewPanel()
+    let model: CardPanelModel
+    private let settings: AppSettings
+    private let tone = GlowTone()
+    private lazy var halo = GlowHalo(around: panel, kind: .panel, cornerRadius: CardPanelView.cornerRadius, tone: tone)
+    private var keyMonitor: Any?
+    private var clickMonitors: [Any] = []
+    /// Called when it closes, to give the keys back to the window it opened from.
+    private var onClose: () -> Void = {}
+
+    init(access: AIAccess) {
+        settings = access.settings
+        model = CardPanelModel(access: access)
+        let hosting = HostingView(rootView: CardPanelView(model: model, settings: settings, tone: tone))
+        // The panel's size is set when it opens; what it shows never resizes it.
+        hosting.sizingOptions = []
+        panel.contentView = hosting
+        model.actions.close = { [weak self] in self?.hide() }
+    }
+
+    var isVisible: Bool { panel.isVisible }
+
+    /// Over the shelf, for clips. `card` is the card on screen it opens above (or below, with the
+    /// shelf at the top); without one it opens at the pointer.
+    func show(_ items: [ClipItem], over card: NSRect?, above: Bool, typing: Bool, in shelf: NSPanel, onClose: @escaping () -> Void) {
+        guard !items.isEmpty else { return }
+        hide()
+        model.open(items, text: nil, typing: typing)
+        let size = CardPanelView.size(for: model)
+        let origin: NSPoint
+        if let card {
+            origin = NSPoint(x: card.minX - 3, y: above ? card.maxY + 10 : card.minY - 10 - size.height)
+        } else {
+            origin = Self.origin(at: NSEvent.mouseLocation, size: size, in: shelf.screen)
+        }
+        present(NSRect(origin: origin, size: size), on: shelf.screen, parent: shelf, typing: typing, onClose: onClose)
+    }
+
+    /// For text selected in the app in front.
+    func show(text: String) {
+        hide()
+        model.open([], text: text, typing: true)
+        let mouse = NSEvent.mouseLocation
+        let screen = NSScreen.screens.first { NSMouseInRect(mouse, $0.frame, false) } ?? NSScreen.main
+        let size = CardPanelView.size(for: model)
+        let origin = Self.origin(at: NSPoint(x: mouse.x, y: mouse.y - 12), size: size, in: screen)
+        present(NSRect(origin: origin, size: size), on: screen, parent: nil, typing: true, onClose: {})
+    }
+
+    /// Down and to the right of the pointer, as a menu; up or left where there's no room, so it
+    /// never lands under the pointer.
+    private static func origin(at point: NSPoint, size: NSSize, in screen: NSScreen?) -> NSPoint {
+        let frame = screen?.frame ?? .zero
+        return NSPoint(x: point.x + 2 + size.width <= frame.maxX - 8 ? point.x + 2 : point.x - 2 - size.width,
+                       y: point.y - 2 - size.height >= frame.minY + 8 ? point.y - 2 - size.height : point.y + 2)
+    }
+
+    private func present(_ frame: NSRect, on screen: NSScreen?, parent: NSPanel?, typing: Bool, onClose: @escaping () -> Void) {
+        self.onClose = onClose
+        let room = screen.map { NSRect(x: $0.frame.minX, y: $0.frame.minY, width: $0.frame.width,
+                                       height: $0.visibleFrame.maxY - $0.frame.minY).insetBy(dx: 8, dy: 8) } ?? frame
+        var frame = frame
+        frame.origin.x = min(max(frame.minX, room.minX), room.maxX - frame.width)
+        frame.origin.y = min(max(frame.minY, room.minY), room.maxY - frame.height)
+        panel.setFrame(frame, display: true)
+        panel.sharingType = settings.hideDuringScreenSharing ? .none : .readOnly
+        panel.alphaValue = 0
+        if let parent { parent.addChildWindow(panel, ordered: .above) }
+        panel.makeKeyAndOrderFront(nil)
+        // A window coming to the front gives its first field the cursor, and the letters would be
+        // typed there instead of starting what they stand for.
+        if !typing {
+            panel.makeFirstResponder(nil)
+            DispatchQueue.main.async { [panel] in panel.makeFirstResponder(nil) }
+        }
+        halo.syncVisibility()
+        NSAnimationContext.runAnimationGroup { context in
+            context.duration = 0.14
+            context.timingFunction = CAMediaTimingFunction(name: .easeOut)
+            panel.animator().alphaValue = 1
+        }
+        installMonitors()
+    }
+
+    func hide() {
+        guard panel.isVisible else { return }
+        removeMonitors()
+        panel.makeFirstResponder(nil)
+        panel.parent?.removeChildWindow(panel)
+        panel.orderOut(nil)
+        halo.syncVisibility()
+        let onClose = onClose
+        self.onClose = {}
+        onClose()
+    }
+
+    // MARK: - Keys and clicks
+
+    private func installMonitors() {
+        removeMonitors()
+        keyMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .flagsChanged]) { [weak self] event in
+            guard let self, self.panel.isKeyWindow else { return event }
+            if event.type == .flagsChanged {
+                self.model.focus.showsKeys = event.modifierFlags.contains(.command)
+                return event
+            }
+            return self.handle(event) ? nil : event
+        }
+        // A click anywhere else closes it. One on the shelf goes on to what it was meant for.
+        if let global = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown], handler: { [weak self] _ in self?.hide() }) {
+            clickMonitors.append(global)
+        }
+        if let local = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown], handler: { [weak self] event in
+            // A menu of the panel's own has no window here.
+            if let self, let window = event.window, window !== self.panel { self.hide() }
+            return event
+        }) { clickMonitors.append(local) }
+    }
+
+    private func removeMonitors() {
+        if let keyMonitor { NSEvent.removeMonitor(keyMonitor) }
+        keyMonitor = nil
+        clickMonitors.forEach(NSEvent.removeMonitor)
+        clickMonitors = []
+    }
+
+    /// Returns true when the key was handled and shouldn't go on to the focused field.
+    private func handle(_ event: NSEvent) -> Bool {
+        let flags = event.modifierFlags.intersection([.command, .option, .control, .shift])
+        let chars = event.charactersIgnoringModifiers?.lowercased() ?? ""
+        let editor = panel.firstResponder as? NSTextView
+        // A held Return would go on to press what the first one brought up: Send, or Paste.
+        if event.isARepeat, event.keyCode == 36 || event.keyCode == 76 { return true }
+        if let editor, editor.isEditable {
+            // Letters being put together (Vietnamese, Japanese…) keep every key.
+            if editor.hasMarkedText() { return false }
+            switch event.keyCode {
+            case 53:
+                // Out of the field first when there's something in it, so a slip loses nothing.
+                if model.field.isEmpty || model.screen == .newPrompt || model.screen == .newBoard { if !model.back() { hide() } } else { model.leaveField() }
+                return true
+            case 36, 76:
+                model.submit()
+                return true
+            case 125 where model.screen == .home || model.screen == .more:
+                model.leaveField()
+                model.focus.highlighted = nil
+                model.moveHighlight(x: 0, y: 1)
+                return true
+            default: break
+            }
+            return flags.contains(.command) && EditCommands.perform(event)
+        }
+
+        switch event.keyCode {
+        case 53: if !model.back() { hide() }; return true
+        case 123: model.moveHighlight(x: -1, y: 0); return true
+        case 124: model.moveHighlight(x: 1, y: 0); return true
+        case 125: model.moveHighlight(x: 0, y: 1); return true
+        case 126: model.moveHighlight(x: 0, y: -1); return true
+        case 48: model.moveHighlight(x: flags.contains(.shift) ? -1 : 1, y: 0); return true
+        case 36, 76:
+            if model.pressHighlighted() { return true }
+            if model.screen == .home { press(isHeld(settings.plainTextModifier, flags) ? "plain" : "paste", in: model.tiles) }
+            return true
+        default: break
+        }
+
+        if model.screen == .home {
+            if event.keyCode == 49 { return press("preview", in: model.tiles) }
+            if flags == .command {
+                switch chars {
+                case "c": return press("copy", in: model.tiles)
+                case "e": return press("edit", in: model.tools)
+                case "r": return press("rename", in: model.tools)
+                default: if event.keyCode == 51, !event.isARepeat { return press("delete", in: model.tools) }
+                }
+            }
+            if let combo = settings.floatImageKey, Int(event.keyCode) == combo.keyCode, combo.matches(flags) { return press("float", in: model.tools) }
+        }
+        if flags.isEmpty, model.screen == .home || model.screen == .more, model.showsAI, model.canAsk {
+            if chars == "a" { model.focusField(); return true }
+            if let button = model.asks.first(where: { $0.key?.lowercased() == chars }) { button.perform() }
+        }
+        // Nothing else is let through: it would beep, or reach the shelf behind.
+        return !flags.contains(.command)
+    }
+
+    @discardableResult
+    private func press(_ id: String, in buttons: [PanelButton]) -> Bool {
+        buttons.first { $0.id == id }?.perform()
+        return true
+    }
+
+    private func isHeld(_ key: ModifierKey, _ flags: NSEvent.ModifierFlags) -> Bool {
+        switch key {
+        case .command: return flags.contains(.command)
+        case .option: return flags.contains(.option)
+        case .control: return flags.contains(.control)
+        case .shift: return flags.contains(.shift)
+        }
+    }
+}
+
+extension KeyCombo {
+    func matches(_ flags: NSEvent.ModifierFlags) -> Bool {
+        var held = 0
+        if flags.contains(.command) { held |= KeyCombo.command }
+        if flags.contains(.shift) { held |= KeyCombo.shift }
+        if flags.contains(.option) { held |= KeyCombo.option }
+        if flags.contains(.control) { held |= KeyCombo.control }
+        return held == modifiers
+    }
+}
+
+// MARK: - View
+
+struct CardPanelView: View {
+    @ObservedObject var model: CardPanelModel
+    @ObservedObject var settings: AppSettings
+    let tone: GlowTone
+    @FocusState private var focus: Field?
+    @Environment(\.colorScheme) private var colorScheme
+
+    private enum Field { case first, second }
+    static let cornerRadius: CGFloat = 22
+    static let width: CGFloat = 364
+
+    /// As tall as what the clip has to offer, and the same from then on: nothing moves when the
+    /// answer takes the place of the buttons.
+    static func size(for model: CardPanelModel) -> NSSize {
+        guard model.selectedText == nil else { return NSSize(width: width, height: 312) }
+        var height: CGFloat = 20 + 58 + 38 + 58
+        if model.showsAI { height += 92 }
+        if !model.languages.isEmpty { height += 36 }
+        // An answer or a translation needs room to be read.
+        return NSSize(width: width, height: model.languages.isEmpty ? height : max(height, 302))
+    }
+
+    var body: some View {
+        Group {
+            switch model.screen {
+            case .home: home
+            case .more: more
+            case .newPrompt: newPrompt
+            case .newBoard: newBoard
+            }
+        }
+        .transition(.opacity)
+        .padding(10)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        // Read over whatever is behind it, cards most of the time: less see-through than the shelf.
+        .background(Color(nsColor: .windowBackgroundColor).opacity(TranslationView.backing(colorScheme)))
+        .lightRim(cornerRadius: Self.cornerRadius, tone: tone)
+        .background(GlassBackground(cornerRadius: Self.cornerRadius))
+        .clipShape(RoundedRectangle(cornerRadius: Self.cornerRadius, style: .continuous))
+        .glassEdge(cornerRadius: Self.cornerRadius)
+        .animation(.easeOut(duration: 0.14), value: model.screen)
+        // Asked for before the field is there when the panel opens: also once it appears.
+        .onChange(of: model.focusRequest) { if model.takeFocus() { DispatchQueue.main.async { focus = .first } } }
+        .onChange(of: model.blurRequest) { focus = nil }
+    }
+
+    // MARK: Screens
+
+    private var home: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 6) { ForEach(model.tiles) { PanelTile(button: $0, prominent: $0.id == "paste", focus: model.focus) } }
+            if model.showsAI { aiBox.padding(.top, 8) }
+            if !model.languages.isEmpty { line("Translate", model.languages).padding(.top, 5) }
+            line("Pin to", model.boards).padding(.top, model.languages.isEmpty ? 6 : 1)
+            Spacer(minLength: 0)
+            Rectangle().fill(Color.primary.opacity(0.08)).frame(height: 1)
+            HStack(spacing: 0) { ForEach(model.tools) { PanelTool(button: $0, focus: model.focus) } }.padding(.top, 5)
+        }
+    }
+
+    private var aiBox: some View {
+        VStack(spacing: 7) {
+            if model.canAsk {
+                askField("Ask AI about \(model.noun)…", raised: true)
+                HStack(spacing: 4) { ForEach(model.chips) { PanelChip(button: $0, focus: model.focus) } }
+            } else {
+                setup.frame(height: 67)
+            }
+        }
+        .padding(8)
+        .aiRim(RoundedRectangle(cornerRadius: 16, style: .continuous), glow: focus == .first ? 0.55 : 0.22, tint: 0.13)
+        .animation(.easeOut(duration: 0.18), value: focus)
+    }
+
+    private var setup: some View {
+        HStack(spacing: 8) {
+            AISymbol(size: 15)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(model.setup == .downloading ? "AI isn't ready yet" : "Set up AI").font(.system(size: 12.5, weight: .semibold))
+                Text(setupDetail).font(.system(size: 11)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer(minLength: 0)
+            ForEach(model.setupButtons) { PanelPill(button: $0, focus: model.focus) }
+        }
+    }
+
+    private var setupDetail: String {
+        switch model.setup {
+        case .turnedOff: return "Free with Apple Intelligence"
+        case .downloading: return "macOS hasn't got Apple's model yet"
+        default: return "With your key from Gemini, OpenAI and others"
+        }
+    }
+
+    private var more: some View {
+        VStack(spacing: 8) {
+            header("AI", detail: "", back: model.selectedText == nil, choosing: model.canAsk)
+            if model.canAsk {
+                askField("Ask AI about \(model.noun)…")
+                ScrollView {
+                    LazyVGrid(columns: [GridItem(.flexible(), spacing: 6), GridItem(.flexible())], spacing: 3) {
+                        ForEach(model.asks + [model.newPrompt]) { PanelRow(button: $0, focus: model.focus) }
+                    }
+                }
+                .scrollIndicators(.never)
+            } else {
+                Spacer()
+                setup
+                Spacer()
+            }
+        }
+    }
+
+    private var newPrompt: some View {
+        VStack(spacing: 8) {
+            header("New prompt", detail: "")
+            plainField("Name, such as “Reply to customer”", text: $model.field, field: .first)
+            TextField("What to ask, such as “Write a friendly reply in Japanese, under 5 sentences.”", text: $model.secondField, axis: .vertical)
+                .textFieldStyle(.plain).font(.system(size: 13)).lineLimit(5...8).focused($focus, equals: .second)
+                .onSubmit { model.submit() }
+                .padding(12).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Color.primary.opacity(0.06)))
+            finish("Save Prompt", ready: !isBlank(model.field) && !isBlank(model.secondField))
+        }
+    }
+
+    private var newBoard: some View {
+        VStack(spacing: 8) {
+            header("New pinboard", detail: "")
+            plainField("Name", text: $model.field, field: .first)
+            Spacer(minLength: 0)
+            finish("Create and Pin", ready: !isBlank(model.field))
+        }
+    }
+
+    // MARK: Parts
+
+    /// Ends a small form. Dimmed until it's filled in; pressing it before then does nothing.
+    private func finish(_ title: String, ready: Bool) -> some View {
+        PanelEnding(button: PanelButton(id: "finish", title: title) { model.submit() }, prominent: true, focus: model.focus).opacity(ready ? 1 : 0.5)
+    }
+
+    private func isBlank(_ text: String) -> Bool { text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+
+    private func header(_ title: String, detail: String, back: Bool = true, choosing: Bool = false) -> some View {
+        HStack(spacing: 8) {
+            if back {
+                Button { model.back() } label: {
+                    Image(systemName: "chevron.left").font(.system(size: 10.5, weight: .bold))
+                        .frame(width: 24, height: 24).background(Circle().fill(Color.primary.opacity(0.07))).contentShape(Circle())
+                }
+                .buttonStyle(.plain).focusable(false).help("Back (Esc)").accessibilityLabel("Back")
+            } else {
+                AISymbol(size: 13).frame(width: 24, height: 24)
+            }
+            Text(title).font(.system(size: 13, weight: .semibold)).lineLimit(1)
+            Spacer(minLength: 8)
+            if choosing { AIChooser(access: model.access, settings: settings, title: model.access.provider(), openSettings: model.actions.openSettings) } else { Text(detail).font(.system(size: 11.5)).foregroundStyle(.secondary).lineLimit(1) }
+        }
+        .padding(.horizontal, 2)
+        .frame(height: 24)
+    }
+
+    private func askField(_ prompt: String, raised: Bool = false) -> some View {
+        HStack(spacing: 8) {
+            AISymbol()
+            TextField(prompt, text: $model.field).textFieldStyle(.plain).font(.system(size: 13))
+                .focused($focus, equals: .first)
+                .onAppear { if model.takeFocus() { DispatchQueue.main.async { focus = .first } } }
+            if isBlank(model.field) {
+                KeyHint(keys: "A").opacity(focus == .first ? 0 : 1)
+            } else {
+                Button { model.submit() } label: {
+                    Image(systemName: "arrow.up").font(.system(size: 10.5, weight: .bold)).foregroundStyle(.white)
+                        .frame(width: 22, height: 22).background(Circle().fill(Color.accentColor))
+                }
+                .buttonStyle(.plain).focusable(false).accessibilityLabel("Ask")
+            }
+        }
+        .padding(.leading, 12).padding(.trailing, 6)
+        .frame(height: 32)
+        .background(Capsule().fill(raised ? Color(nsColor: .textBackgroundColor).opacity(0.85) : Color.primary.opacity(0.06)))
+        // On the first screen the box around it wears the colours.
+        .aiRim(Capsule(), width: raised ? 0 : 1.5, glow: !raised && focus == .first ? 0.6 : 0)
+        .contentShape(Capsule())
+        .onTapGesture { focus = .first }
+    }
+
+    private func plainField(_ prompt: String, text: Binding<String>, field: Field) -> some View {
+        TextField(prompt, text: text).textFieldStyle(.plain).font(.system(size: 13)).focused($focus, equals: field)
+            .padding(.horizontal, 14).frame(height: 34)
+            .background(Capsule().fill(Color.primary.opacity(0.06)))
+            .overlay(Capsule().strokeBorder(Color.accentColor.opacity(focus == field ? 0.7 : 0), lineWidth: 1.5))
+            .onAppear { DispatchQueue.main.async { focus = field } }
+    }
+
+    private func line(_ title: String, _ buttons: [PanelButton]) -> some View {
+        HStack(spacing: 6) {
+            Text(title).font(.system(size: 12)).foregroundStyle(.secondary).frame(width: 58, alignment: .leading)
+            PillRow(buttons: buttons, focus: model.focus)
+        }
+        .padding(.leading, 8)
+        .frame(height: 32)
+    }
+}
+
+/// Pills in a row that scrolls when there are more than fit, so the panel never grows.
+struct PillRow: View {
+    let buttons: [PanelButton]
+    let focus: PanelFocus
+    /// Whether there's more before the first and after the last pill shown.
+    @StateObject private var fades = ViewState([false, false])
+
+    var body: some View {
+        ScrollView(.horizontal) {
+            HStack(spacing: 5) { ForEach(buttons) { PanelPill(button: $0, focus: focus) } }.padding(2)
+        }
+        .scrollIndicators(.never)
+        .frame(height: 30)
+        // More to scroll to fades out at the edge rather than being cut through a word.
+        .onScrollGeometryChange(for: [Bool].self) { [$0.contentOffset.x > 1, $0.contentSize.width - $0.contentOffset.x - $0.containerSize.width > 1] } action: { _, new in
+            fades.value = new
+        }
+        .mask {
+            HStack(spacing: 0) {
+                LinearGradient(colors: [.black.opacity(fades.value[0] ? 0 : 1), .black], startPoint: .leading, endPoint: .trailing).frame(width: 26)
+                Color.black
+                LinearGradient(colors: [.black, .black.opacity(fades.value[1] ? 0 : 1)], startPoint: .leading, endPoint: .trailing).frame(width: 34)
+            }
+        }
+    }
+}
+
+/// What every button of the panel has: its hover, the ring of the arrow keys, and its key while ⌘ is held.
+struct PanelButtonBody<Label: View, S: InsettableShape>: View {
+    let button: PanelButton
+    @ObservedObject var focus: PanelFocus
+    let shape: S
+    var fill = Color.primary.opacity(0.07)
+    var hoverFill = Color.primary.opacity(0.13)
+    @ViewBuilder let label: (Bool) -> Label
+    @StateObject private var hovering = ViewState(false)
+
+    var body: some View {
+        Button(action: button.perform) {
+            label(hovering.value)
+                .background(shape.fill(hovering.value ? hoverFill : fill))
+                .overlay(shape.strokeBorder(Color.accentColor, lineWidth: focus.highlighted == button.id ? 2 : 0))
+                .overlay(alignment: .topTrailing) {
+                    if focus.showsKeys, let key = button.key {
+                        KeyCap(key, size: 16).offset(x: 3, y: -3).allowsHitTesting(false).transition(.opacity)
+                    }
+                }
+                .contentShape(shape)
+        }
+        .buttonStyle(.plain)
+        .focusable(false)
+        .onHover { inside in withAnimation(.easeOut(duration: 0.12)) { hovering.value = inside } }
+        .help([button.title, button.key.map { "(\($0))" }].compactMap { $0 }.joined(separator: " "))
+        .accessibilityLabel(button.title.isEmpty ? "New pinboard" : button.title)
+        .accessibilityAddTraits(button.on ? .isSelected : [])
+    }
+}
+
+struct PanelTile: View {
+    let button: PanelButton
+    let prominent: Bool
+    let focus: PanelFocus
+
+    var body: some View {
+        PanelButtonBody(button: button, focus: focus, shape: RoundedRectangle(cornerRadius: 14, style: .continuous),
+                        fill: prominent ? .accentColor : .primary.opacity(0.07),
+                        hoverFill: prominent ? .accentColor.opacity(0.88) : .accentColor.opacity(0.16)) { _ in
+            VStack(spacing: 5) {
+                Image(systemName: button.symbol ?? "").font(.system(size: 15, weight: .medium)).frame(height: 18)
+                Text(button.title).font(.system(size: 11.5, weight: .semibold)).lineLimit(1).minimumScaleFactor(0.8)
+            }
+            .foregroundStyle(prominent ? Color.white : Color.primary)
+            .frame(maxWidth: .infinity).frame(height: 58)
+        }
+    }
+}
+
+struct PanelChip: View {
+    let button: PanelButton
+    let focus: PanelFocus
+
+    var body: some View {
+        PanelButtonBody(button: button, focus: focus, shape: Capsule(), fill: .clear) { _ in
+            Text(button.title).font(.system(size: 12.5, weight: .medium)).foregroundStyle(button.color ?? .primary).lineLimit(1)
+                .frame(maxWidth: .infinity).frame(height: 28)
+        }
+    }
+}
+
+struct PanelPill: View {
+    let button: PanelButton
+    let focus: PanelFocus
+
+    var body: some View {
+        PanelButtonBody(button: button, focus: focus, shape: Capsule(), fill: button.on ? button.color ?? .accentColor : .primary.opacity(0.07),
+                        hoverFill: button.on ? (button.color ?? .accentColor).opacity(0.85) : .accentColor.opacity(0.18)) { _ in
+            HStack(spacing: 5) {
+                if let symbol = button.symbol { Image(systemName: symbol).font(.system(size: 10, weight: .semibold)) }
+                if let color = button.color { Circle().fill(button.on ? Color.white : color).frame(width: 7, height: 7) }
+                if !button.title.isEmpty { Text(button.title).lineLimit(1).fixedSize() }
+            }
+            .font(.system(size: 12, weight: .medium))
+            .foregroundStyle(button.on ? Color.white : Color.primary)
+            .padding(.horizontal, 10).frame(height: 26)
+        }
+    }
+}
+
+struct PanelTool: View {
+    let button: PanelButton
+    let focus: PanelFocus
+
+    var body: some View {
+        // Delete turns red only under the pointer: a red mark all the time would draw the eye first.
+        PanelButtonBody(button: button, focus: focus, shape: RoundedRectangle(cornerRadius: 12, style: .continuous), fill: .clear,
+                        hoverFill: button.color ?? .primary.opacity(0.08)) { hovering in
+            VStack(spacing: 3) {
+                Image(systemName: button.symbol ?? "").font(.system(size: 13, weight: .medium)).frame(height: 16)
+                Text(button.title).font(.system(size: 10.5, weight: .medium)).lineLimit(1)
+            }
+            .foregroundStyle(hovering && button.color != nil ? Color.white : button.on ? Color.accentColor : hovering ? .primary : .secondary)
+            .frame(maxWidth: .infinity).frame(height: 44)
+        }
+    }
+}
+
+struct PanelRow: View {
+    let button: PanelButton
+    let focus: PanelFocus
+
+    var body: some View {
+        PanelButtonBody(button: button, focus: focus, shape: RoundedRectangle(cornerRadius: 10, style: .continuous), fill: .clear,
+                        hoverFill: .primary.opacity(0.09)) { _ in
+            HStack(spacing: 8) {
+                Image(systemName: button.symbol ?? "").font(.system(size: 12, weight: .medium)).frame(width: 18)
+                    .foregroundStyle(button.color ?? .secondary)
+                Text(button.title).font(.system(size: 12.5, weight: .medium)).foregroundStyle(button.color ?? .primary).lineLimit(1)
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 9).frame(height: 31)
+        }
+    }
+}
+
+struct PanelEnding: View {
+    let button: PanelButton
+    let prominent: Bool
+    var height: CGFloat = 32
+    let focus: PanelFocus
+
+    var body: some View {
+        PanelButtonBody(button: button, focus: focus, shape: Capsule(), fill: prominent ? .accentColor : .primary.opacity(0.07),
+                        hoverFill: prominent ? .accentColor.opacity(0.88) : .primary.opacity(0.13)) { _ in
+            Text(button.title).font(.system(size: 12.5, weight: .semibold)).foregroundStyle(prominent ? Color.white : Color.primary)
+                .padding(.horizontal, 15).frame(maxWidth: .infinity).frame(height: height)
+        }
+    }
+}

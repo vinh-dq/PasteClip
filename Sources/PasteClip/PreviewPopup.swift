@@ -344,6 +344,9 @@ private struct PreviewCard: View {
                         state.onTranslate(item, nil)
                     }
                 }
+                if settings.aiEnabled, AIAccess.canAsk(about: [item]) {
+                    CapsuleButton(symbol: "sparkles", key: "A", help: "Ask AI (A)") { state.onAskAI() }
+                }
                 if item.kind == .link, let url = URL(string: item.text ?? "") {
                     CapsuleButton(symbol: "safari", help: "Open in Browser") { NSWorkspace.shared.open(url) }
                 }
@@ -436,7 +439,7 @@ private struct PreviewCard: View {
         case .text where state.editing, .link where state.editing:
             if let rich = Self.richText(of: item, store: store) {
                 RichTextEditor(text: rich) { edited in
-                    richDraft.text = edited
+                    richDraft.text = Self.withOriginalColours(edited)
                     textDraft.value = edited.string
                 }
             } else {
@@ -462,7 +465,7 @@ private struct PreviewCard: View {
         case .image:
             if let path = store.imageURL(for: item)?.path,
                let image = FileThumbnails.image(at: path, maxPixels: Self.maxPicturePixels) ?? store.image(for: item) {
-                picture(image, backdrop: FileThumbnails.image(at: path, maxPixels: Self.backdropPixels))
+                picture(image, backdrop: FileThumbnails.reduced(image, of: path, maxPixels: Self.backdropPixels))
             }
         case .file:
             if let path = filePath {
@@ -470,7 +473,7 @@ private struct PreviewCard: View {
                     // Image files are drawn like copied images, sized to the popup with no extra margins.
                     if FileThumbnails.pixelSize(of: path) != nil,
                        let image = FileThumbnails.image(at: path, maxPixels: Self.maxPicturePixels) ?? Self.fileImage(at: path) {
-                        picture(image, backdrop: FileThumbnails.image(at: path, maxPixels: Self.backdropPixels))
+                        picture(image, backdrop: FileThumbnails.reduced(image, of: path, maxPixels: Self.backdropPixels))
                     } else {
                         QuickLookView(url: URL(fileURLWithPath: path))
                     }
@@ -608,14 +611,36 @@ private struct PreviewCard: View {
     private static func readable(_ text: NSAttributedString) -> NSAttributedString {
         let result = NSMutableAttributedString(attributedString: text)
         let all = NSRange(location: 0, length: result.length)
+        text.enumerateAttribute(.backgroundColor, in: all) { value, range, _ in
+            if let value { result.addAttribute(.originalBackground, value: value, range: range) }
+        }
         result.removeAttribute(.backgroundColor, range: all)
         result.enumerateAttribute(.foregroundColor, in: all) { value, range, _ in
             guard let color = (value as? NSColor)?.usingColorSpace(.sRGB) else { return }
             let r = color.redComponent, g = color.greenComponent, b = color.blueComponent
             if max(r, g, b) - min(r, g, b) < 0.08 {
                 result.addAttribute(.foregroundColor, value: NSColor.textColor, range: range)
+                result.addAttribute(.originalForeground, value: color, range: range)
             }
         }
+        return result
+    }
+
+    /// Edited text with the colours `readable` set aside put back, so saving an edit doesn't lose
+    /// a highlight or grey text. A colour given while editing wins.
+    private static func withOriginalColours(_ text: NSAttributedString) -> NSAttributedString {
+        let result = NSMutableAttributedString(attributedString: text)
+        let all = NSRange(location: 0, length: result.length)
+        text.enumerateAttributes(in: all) { attributes, range, _ in
+            if let background = attributes[.originalBackground], attributes[.backgroundColor] == nil {
+                result.addAttribute(.backgroundColor, value: background, range: range)
+            }
+            if let foreground = attributes[.originalForeground], attributes[.foregroundColor] as? NSColor == .textColor {
+                result.addAttribute(.foregroundColor, value: foreground, range: range)
+            }
+        }
+        result.removeAttribute(.originalBackground, range: all)
+        result.removeAttribute(.originalForeground, range: all)
         return result
     }
 
@@ -840,4 +865,10 @@ private struct StripTile: View {
         .onAppear { FileThumbnails.shared.load(path) }
         .help((path as NSString).lastPathComponent)
     }
+}
+
+private extension NSAttributedString.Key {
+    /// Colours taken off for reading on the popup's sheet, kept to put back when an edit is saved.
+    static let originalBackground = NSAttributedString.Key("PasteClip.originalBackground")
+    static let originalForeground = NSAttributedString.Key("PasteClip.originalForeground")
 }

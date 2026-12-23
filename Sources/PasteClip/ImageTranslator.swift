@@ -33,7 +33,7 @@ final class ImageTranslator {
         let languages = settings.textLanguages
         let reading = await Task.detached(priority: .userInitiated) { () -> Reading in
             let small = max(image.width, image.height) < 1200
-            async let regions = TextRecognizer.layout(in: image)
+            async let regions = TextRecognizer.layout(in: image, within: .seconds(3))
             let lines = TextRecognizer.lines(in: small ? TextRecognizer.upscaled(image, by: 2) : image, languages: languages)
             let blocks = await ImageTranslation.blocks(from: lines, size: CGSize(width: image.width, height: image.height),
                                                        regions: regions)
@@ -86,9 +86,19 @@ final class ImageTranslator {
             throw Failure(message: "Add an API key for \(service.title) in Settings → Translation")
         }
         let translator = WebTranslator(service: service, key: key, region: settings.microsoftRegion,
-                                       model: settings.translationModels[service.rawValue] ?? "")
+                                       model: settings.translationModels[service.rawValue] ?? "", linesOfAnImage: true)
         var results = [String](repeating: "", count: reading.blocks.count)
         var problem: String?
+        // A button or menu says too little for a service to go by; models see it among the others.
+        if !service.isAI {
+            for (language, indices) in groups {
+                for i in indices {
+                    if let term = InterfaceTerms.translation(of: reading.blocks[i].text, to: target) { results[i] = term }
+                }
+                groups[language] = indices.filter { results[$0].isEmpty }
+            }
+            groups = groups.filter { !$0.value.isEmpty }
+        }
         // A language that fails (not downloaded for Apple's service, say) leaves the others translated.
         await withTaskGroup(of: Result<[(Int, String)], Error>.self) { group in
             for (language, indices) in groups {

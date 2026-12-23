@@ -151,19 +151,26 @@ private struct StackRow: View {
             Image(systemName: item.kind.symbol).font(.system(size: 11)).foregroundStyle(.secondary).frame(width: 16)
             Text(text).lineLimit(1)
             Spacer(minLength: 0)
-            Button(action: remove) {
-                Image(systemName: "xmark").font(.system(size: 9, weight: .bold)).frame(width: 18, height: 18).contentShape(Circle())
-            }
-            .buttonStyle(.plain)
-            .foregroundStyle(.secondary)
-            .opacity(hovering.value ? 1 : 0)
-            .help("Remove from the stack")
         }
         .font(.system(size: 12))
-        .padding(.vertical, 5)
+        .padding(.vertical, 7)
         .padding(.horizontal, 8)
         .background(RoundedRectangle(cornerRadius: 9, style: .continuous)
             .fill(index == 0 ? Color.accentColor.opacity(0.18) : Color.primary.opacity(hovering.value ? 0.06 : 0)))
-        .onHover { hovering.value = $0 }
+        // Over the end of the text rather than beside it, which kept room for it all the time.
+        .overlay(alignment: .trailing) {
+            Button(action: remove) {
+                Image(systemName: "xmark").font(.system(size: 9, weight: .bold)).frame(width: 20, height: 20)
+                    .background(Circle().fill(Color(nsColor: .windowBackgroundColor).opacity(0.92)))
+                    .contentShape(Circle())
+            }
+            .buttonStyle(.plain)
+            .foregroundStyle(.secondary)
+            .padding(.trailing, 5)
+            .opacity(hovering.value ? 1 : 0)
+            .help("Remove from the stack")
+        }
+        .contentShape(Rectangle())
+        .onHover { inside in withAnimation(.easeOut(duration: 0.12)) { hovering.value = inside } }
     }
 }

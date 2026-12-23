@@ -19,6 +19,8 @@ final class ScrollCapture: @unchecked Sendable {
     private var busy = false
     private var finished = false
     private let frontApp: NSRunningApplication?
+    /// PasteClip's windows that were already up, which are in the picture like any other.
+    private let ownShown: Set<CGWindowID>
     var sharingType = NSWindow.SharingType.readOnly
     /// The finished picture and the pixels per point it was taken at, or nil when cancelled.
     var onFinish: ((CGImage?, CGFloat) -> Void)?
@@ -26,15 +28,16 @@ final class ScrollCapture: @unchecked Sendable {
     /// Taller than this and the picture is closed as it is (an image can only be so large).
     private static let maxHeight = 30_000
 
-    init(rect: NSRect, frontApp: NSRunningApplication?) {
+    init(rect: NSRect, frontApp: NSRunningApplication?, ownShown: Set<CGWindowID> = []) {
         self.rect = rect
         self.frontApp = frontApp
+        self.ownShown = ownShown
     }
 
     func start() {
         showChrome()
         Task {
-            guard let grabber = await ScreenGrabber.region(rect), let first = await grabber.grab() else {
+            guard let grabber = await ScreenGrabber.region(rect, hiding: .ownExcept(ownShown)), let first = await grabber.grab() else {
                 return DispatchQueue.main.async { NSSound.beep(); self.end(nil) }
             }
             self.grabber = grabber

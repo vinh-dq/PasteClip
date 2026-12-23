@@ -60,6 +60,10 @@ final class TimerController {
 
     // MARK: Window
 
+    /// Over other apps and the Dock, but under the shelf and PasteClip's other panels: at their level
+    /// the rings lay over the cards.
+    private static let level = NSWindow.Level(rawValue: NSWindow.Level.statusBar.rawValue - 1)
+
     private func sync() {
         guard settings.timerEnabled else {
             panel?.orderOut(nil)
@@ -73,6 +77,7 @@ final class TimerController {
         loadAnchor()
         if panel == nil {
             let panel = NotesPanel(size: NSSize(width: 200, height: 120), allowsKey: false, fullScreen: false)
+            panel.level = Self.level
             panel.hasShadow = false
             panel.onEscape = { [weak self] in self?.escape() }
             panel.contentView = HostingView(rootView: TimerRoot(store: store, model: model, settings: settings, actions: actions))
@@ -134,7 +139,8 @@ final class TimerController {
     }
     /// Not scaled, and a row to spare: the column is laid out at full size and only drawn smaller, so a window as
     /// tall as the scaled column would be shorter than the layout, and the rows at the "+" end would fall outside it.
-    private func columnRoom() -> CGFloat { edgePad + CGFloat(settings.timerMaxVisible + 3) * slot }
+    /// Drawn larger than full size, it needs that much more.
+    private func columnRoom() -> CGFloat { (edgePad + CGFloat(settings.timerMaxVisible + 3) * slot) * max(1, scale) }
     /// Distance from the anchor's y to the "+" end when the column hangs down: the "+" slot plus both edge gaps.
     private var flip: CGFloat { (slot + edgePad * 2) * scale }
 
@@ -199,7 +205,9 @@ final class TimerController {
     private var room: CGFloat { TimerWidget.shadowRoom * scale }
 
     private func refit() {
-        guard let panel, let main = NSScreen.main ?? NSScreen.screens.first else { return }
+        // The main display, not `NSScreen.main`, which is the one with the window taking keys: a widget
+        // never moved would jump to whichever screen was being worked on.
+        guard let panel, let main = NSScreen.screens.first else { return }
         // A row has room above for the popup of a task that has run out; the window takes the mouse only where the widget is.
         let rowHeight = 76 * scale
         let popupRoom = (TimerWidget.barHeight + TimerWidget.duePopupGap) * scale
@@ -281,6 +289,7 @@ final class TimerController {
         }
         if morePanel == nil {
             let p = NotesPanel(size: NSSize(width: 312, height: 100), allowsKey: false, fullScreen: false)
+            p.level = Self.level
             p.hasShadow = false
             p.contentView = HostingView(rootView: TimerMoreList(store: store, model: model, settings: settings, actions: actions))
             morePanel = p
@@ -307,7 +316,10 @@ final class TimerController {
         let center = anchorRight ? contentRect.maxX - offset : contentRect.minX + offset
         let screen = screen(containing: NSPoint(x: center, y: panel.frame.minY))
         let x = min(max(center - size.width / 2, screen.frame.minX + 4), screen.frame.maxX - size.width - 4)
-        more.setFrame(NSRect(x: x, y: rowBase(panel) + 60 * scale, width: size.width, height: size.height), display: true)
+        // Below a row near the top of the screen, as its popup and tip are.
+        let y = top ? max(contentRect.minY - 4 * scale - size.height, screen.frame.minY + 4)
+                    : min(rowBase(panel) + 60 * scale, screen.visibleFrame.maxY - size.height)
+        more.setFrame(NSRect(x: x, y: y, width: size.width, height: size.height), display: true)
         more.orderFrontRegardless()
     }
 
@@ -319,7 +331,7 @@ final class TimerController {
         let busy = moveStart != nil || model.adding || model.editingEnd || (NSEvent.pressedMouseButtons != 0 && !panel.ignoresMouseEvents)
         let ignore = !(inside || busy)
         if panel.ignoresMouseEvents != ignore { panel.ignoresMouseEvents = ignore }
-        if ignore { hoverRing(nil) }
+        if ignore, hoveredRing != nil { hoverRing(nil) }
     }
 
     private func moved() {
@@ -399,6 +411,7 @@ final class TimerController {
         }
         if tipPanel == nil {
             let tip = NotesPanel(size: NSSize(width: 200, height: 50), allowsKey: false, fullScreen: false)
+            tip.level = Self.level
             tip.hasShadow = false
             tip.ignoresMouseEvents = true
             self.tipPanel = tip
@@ -490,6 +503,13 @@ final class TimerController {
 
     private func escape() {
         if model.editingEnd { model.editingEnd = false } else if model.adding { model.adding = false } else { model.open = nil }
+    }
+
+    /// Opens the first task that has run out, as clicking its ring does.
+    func openDue() {
+        guard let task = store.tasks.first(where: { $0.isDue() }) else { return }
+        model.adding = false
+        model.open = task.id
     }
 
     /// The shortcut: opens the bar ready for a new task.

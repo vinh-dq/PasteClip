@@ -14,9 +14,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         .flatMap { CommandLine.arguments.indices.contains($0 + 1) ? URL(fileURLWithPath: CommandLine.arguments[$0 + 1]) : nil })
     private lazy var apiKeys = APIKeys(directory: store.directory)
     private lazy var settingsWindow = SettingsWindowController(settings: settings, store: store, keys: apiKeys, notes: noteStore)
-    private lazy var shelf = ShelfController(store: store, settings: settings) { [weak self] in
-        self?.settingsWindow.show()
+    private lazy var shelf = ShelfController(store: store, settings: settings, access: aiAccess) { [weak self] page in
+        self?.settingsWindow.show(page)
     }
+    /// The card panel for text selected in another app; the shelf has its own for clips.
+    private lazy var textPanel = CardPanelController(access: aiAccess)
+    private lazy var aiAccess = AIAccess(store: store, settings: settings, keys: apiKeys)
+    private lazy var answers = AnswerWindows(access: aiAccess)
+    private let toast = Toast()
     private lazy var stackPanel = StackController(store: store, settings: settings)
     private lazy var noteStore = NoteStore(directory: store.directory)
     private lazy var timerStore = TimerStore(directory: store.directory)
@@ -26,7 +31,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private lazy var screenshot = ScreenshotCapture(store: store, settings: settings)
     private let screenshotOffer = ScreenshotOffer()
     private lazy var screenTranslation = ScreenTranslation()
-    private lazy var translation = TranslationController(store: store, settings: settings, keys: apiKeys)
+    private lazy var translation = TranslationController(store: store, settings: settings, keys: apiKeys, access: aiAccess)
     private lazy var imageEditors = ImageEditors(store: store, settings: settings)
     private lazy var floatingImages = FloatingImages(store: store, settings: settings, keys: apiKeys)
     private var statusItem: NSStatusItem!
@@ -47,6 +52,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         screenText.onTranslate = { [weak self] text in self?.translation.show(text) }
         shelf.onTranslateItems = { [weak self] items in self?.translation.show(items) }
         shelf.onTranslate = { [weak self] item, target in self?.translation.show([item], target: target) }
+        shelf.onAnswer = { [weak self] in self?.answers.show($0) }
+        shelf.onTranslateInto = { [weak self] items, language, withAI in self?.translation.show(items, target: language, withAI: withAI) }
+        translation.openSettings = { [weak self] in self?.settingsWindow.show(.ai) }
+        answers.paste = { [weak self] text in self?.paste(answer: text) }
+        answers.openSettings = { [weak self] in self?.settingsWindow.show(.ai) }
+        shelf.onTranslateImage = { [weak self] item, language in self?.floatingImages.show(item, translate: true, target: language) }
+        textPanel.model.actions.answer = { [weak self] request in
+            self?.textPanel.hide()
+            self?.answers.show(request)
+        }
+        textPanel.model.actions.translate = { [weak self] _, text, language, withAI in
+            self?.textPanel.hide()
+            if let text { self?.translation.show(text, target: language, withAI: withAI) }
+        }
+        textPanel.model.actions.openSettings = { [weak self] in
+            self?.textPanel.hide()
+            self?.settingsWindow.show(.ai)
+        }
         shelf.onEditImage = { [weak self] item in self?.imageEditors.edit(item) }
         shelf.onFloatImages = { [weak self] items in items.forEach { self?.floatingImages.show($0) } }
         imageEditors.onFloat = { [weak self] item in self?.floatingImages.show(item) }
@@ -78,7 +101,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     /// Lets you jump straight to a screen while working on the UI:
-    /// `PasteClip --open shelf|preview|editor|float|general|text|translation|privacy|shortcuts`, `--translate "some text"`,
+    /// `PasteClip --open shelf|card|ask-text|capture|timer|timer-due|note|notes-list|preview|editor|float|general|text|translation|privacy|shortcuts`, `--translate "some text"`,
     /// `--translate-image path/to/image.png` (floated, translated where its text is), `--read-text-from
     /// path/to/image.png` (as if that area of the screen were picked for its text), or `--open offer|stack`
     /// (the card after a screenshot for the latest image; the paste stack with the three latest texts).
@@ -113,12 +136,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             notes.showList(.all)
         } else if args[i + 1] == "shelf" {
             shelf.show()
+        } else if args[i + 1] == "card" {
+            shelf.show()
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { self.shelf.showCardPanel() }
+        } else if args[i + 1] == "ask-text" {
+            textPanel.show(text: "Thanks for the quick turnaround! The new build fixes the login issue.")
+        } else if args[i + 1] == "timer" {
+            timers.beginAdd()
+        } else if args[i + 1] == "timer-due" {
+            timers.openDue()
+        } else if args[i + 1] == "capture" {
+            // The screenshot picker over an open shelf, which the picture has in it.
+            shelf.show()
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { self.captureScreenshot() }
         } else if args[i + 1] == "preview" {
             shelf.show()
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { self.shelf.showPreview() }
         } else if args[i + 1] == "editor" || args[i + 1] == "float", let image = store.items.first(where: \.isImage) {
             args[i + 1] == "editor" ? imageEditors.edit(image) : floatingImages.show(image)
-        } else if let page = SettingsPage(rawValue: args[i + 1]) {
+        } else if args[i + 1].hasPrefix("settings-"), let page = SettingsPage(rawValue: String(args[i + 1].dropFirst(9))) {
             settingsWindow.show(page)
         }
     }
@@ -135,6 +171,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             case .translate: self.floatingImages.show(current, translate: true)
             }
         }
+    }
+
+    /// Pictures being marked up are saved before quitting, as when their windows are closed.
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        guard imageEditors.hasUnsaved else { return .terminateNow }
+        imageEditors.saveAll { sender.reply(toApplicationShouldTerminate: true) }
+        return .terminateLater
     }
 
     func applicationWillTerminate(_ notification: Notification) {
@@ -172,10 +215,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                          settings.$captureTextHotKey, settings.$screenshotHotKey, settings.$translateHotKey,
                          settings.$translateScreenHotKey, settings.$floatImageKey,
                          settings.$newNoteHotKey, settings.$allNotesHotKey, settings.$archivedNotesHotKey,
-                         settings.$newTimerHotKey]
+                         settings.$newTimerHotKey, settings.$aiHotKey]
         Publishers.MergeMany(shortcuts.map { $0.map { _ in () }.eraseToAnyPublisher() }
                              + [settings.$isRecordingShortcut.map { _ in () }.eraseToAnyPublisher(),
                                 settings.$notesEnabled.map { _ in () }.eraseToAnyPublisher(),
+                                settings.$aiEnabled.map { _ in () }.eraseToAnyPublisher(),
                                 settings.$timerEnabled.map { _ in () }.eraseToAnyPublisher()])
             .debounce(for: .milliseconds(10), scheduler: DispatchQueue.main)
             .sink { [weak self] in self?.registerHotKeys() }
@@ -213,7 +257,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             (settings.translateScreenHotKey, { [weak self] in self?.translateScreen() }),
             (settings.floatImageKey, { [weak self] in self?.floatImage() }),
             (settings.translateHotKey, { [weak self] in self?.translate() }),
-        ] + (settings.timerEnabled ? [
+        ] + (settings.aiEnabled ? [(settings.aiHotKey, { [weak self] in self?.askAI() })] : []) + (settings.timerEnabled ? [
             (settings.newTimerHotKey, { [weak self] in self?.timers.beginAdd() }),
         ] : []) + (settings.notesEnabled ? [
             (settings.newNoteHotKey, { [weak self] in self?.notes.newNote() }),
@@ -273,9 +317,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         floatingImages.show(item)
     }
 
+    /// The shelf closes only once the screen is pictured, so an open shelf is in the screenshot.
     @objc private func captureScreenshot() {
-        shelf.hide()
-        screenshot.start()
+        screenshot.start(hiding: screenshotOffer.windowIDs, frozen: { [weak self] in self?.shelf.hide() })
     }
 
     // MARK: - Translation
@@ -287,6 +331,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         warmUpTranslation(force: false)
         if shelf.isVisible { return shelf.translateSelection() }
         translation.translateSelectionOrClipboard()
+    }
+
+    /// With the shelf open, asks about the clips selected there; otherwise about the text selected
+    /// in the front app, or the text on the clipboard.
+    @objc private func askAI() {
+        if shelf.isVisible { return shelf.toggleCardPanel() }
+        if textPanel.isVisible { return textPanel.hide() }
+        guard !SelectedText.isReading else { return }
+        SelectedText.read(suspending: store) { [weak self] text in
+            guard let self else { return }
+            let pasteboard = NSPasteboard.general
+            let concealed = (pasteboard.types ?? []).contains(.init("org.nspasteboard.ConcealedType"))
+            let text = text ?? (concealed ? nil : pasteboard.string(forType: .string))
+            guard let text, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                self.toast.sharingType = self.settings.hideDuringScreenSharing ? .none : .readOnly
+                return self.toast.show("Select some text first", symbol: "sparkles")
+            }
+            self.textPanel.show(text: text)
+        }
+    }
+
+    /// Puts an answer where the selected text was.
+    private func paste(answer: String) {
+        store.copyWithoutSaving(answer)
+        guard Paster.isTrusted else { return Paster.requestTrust() }
+        Paster.pasteIntoFrontApp(after: 0.05)
     }
 
     /// The app shows no menu bar, but text fields (Settings, the key popover) only get ⌘X, ⌘C, ⌘V,
@@ -338,6 +408,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.addItem(item("Translate Screen Area", #selector(translateScreen), settings.translateScreenHotKey))
         menu.addItem(item("Float Latest Image", #selector(floatImage), settings.floatImageKey))
         menu.addItem(item("Translate Selection or Clipboard", #selector(translate), settings.translateHotKey))
+        if settings.aiEnabled { menu.addItem(item("Ask AI About Selection", #selector(askAI), settings.aiHotKey)) }
         if settings.timerEnabled {
             menu.addItem(.separator())
             menu.addItem(item("New Timer", #selector(newTimer), settings.newTimerHotKey))

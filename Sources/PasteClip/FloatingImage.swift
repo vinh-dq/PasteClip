@@ -539,7 +539,7 @@ final class FloatingImageWindow {
     var onCopy: () -> Void = {}
     /// Copies the text read in one part of the image.
     var onCopyText: (String) -> Void = { _ in }
-    /// The languages text is read in (Settings → Text Recognition).
+    /// The languages text is read in (Settings → Screenshots).
     var recognitionLanguages: () -> [String] = { TextRecognizer.defaultLanguages }
     /// Opens Google Translate's Images page for the original image, into a language.
     var onGoogle: (String) -> Void = { _ in }

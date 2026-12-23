@@ -28,6 +28,10 @@ final class SettingsWindowController {
             window.styleMask = [.titled, .closable, .miniaturizable, .fullSizeContentView]
             window.titlebarAppearsTransparent = true
             window.titleVisibility = .hidden
+            // An empty toolbar gives the window its larger corners, with the traffic lights set in from them.
+            window.toolbar = NSToolbar()
+            window.toolbarStyle = .unified
+            window.titlebarSeparatorStyle = .none
             window.isReleasedWhenClosed = false
             window.center()
             self.window = window
@@ -46,15 +50,31 @@ final class SettingsWindowController {
 }
 
 enum SettingsPage: String, CaseIterable, Identifiable {
-    case general, text, translation, timer, notes, privacy, shortcuts
+    case general, shelf, screenshots, ai, translation, timer, notes, privacy, shortcuts
     var id: String { rawValue }
 
-    var title: String { self == .text ? "Text Recognition" : rawValue.capitalized }
+    var title: String { self == .ai ? "AI" : rawValue.capitalized }
+
+    var subtitle: String {
+        switch self {
+        case .general: return "The basics, and how long clips are kept."
+        case .shelf: return "Everything you copy, one key away."
+        case .screenshots: return "Capture anything on the screen, or just its text."
+        case .ai: return "Summarize, rewrite and ask about anything you copy."
+        case .translation: return "Select text anywhere and read it in your language."
+        case .timer: return "Small rings that keep you on time."
+        case .notes: return "Quick notes, tucked into the edge of the screen."
+        case .privacy: return "What PasteClip doesn't save, and what stays out of sight."
+        case .shortcuts: return "Click a shortcut, then press the keys you want."
+        }
+    }
 
     var symbol: String {
         switch self {
         case .general: return "gearshape"
-        case .text: return "text.viewfinder"
+        case .shelf: return "rectangle.bottomthird.inset.filled"
+        case .screenshots: return "camera.viewfinder"
+        case .ai: return "sparkles"
         case .translation: return "character.bubble"
         case .timer: return "timer"
         case .notes: return "note.text"
@@ -70,14 +90,15 @@ struct SettingsView: View {
     let keys: APIKeys
     let notes: NoteStore
     @ObservedObject var page: ViewState<SettingsPage>
+    @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
         HStack(spacing: 0) {
             sidebar
-            Divider()
+            Rectangle().fill(Color.primary.opacity(0.07)).frame(width: 1).ignoresSafeArea()
             detail
         }
-        .frame(width: 720, height: 600)
+        .frame(width: SettingsMetrics.window.width, height: SettingsMetrics.window.height)
     }
 
     /// "Version 1.2 (34)", from the app's Info.plist.
@@ -89,62 +110,95 @@ struct SettingsView: View {
     }
 
     private var sidebar: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            Spacer().frame(height: 52) // room for the traffic lights
-            List(selection: Binding(get: { page.value }, set: { if let p = $0 { page.value = p } })) {
-                ForEach(SettingsPage.allCases) { p in
-                    Label(p.title, systemImage: p.symbol)
-                        .font(.system(size: 13))
-                        .padding(.vertical, 3)
-                        .tag(p)
-                }
+        VStack(alignment: .leading, spacing: 2) {
+            ForEach(SettingsPage.allCases) { p in
+                SidebarItem(page: p, picked: page.value == p) { page.value = p }
             }
-            .listStyle(.sidebar)
-            .scrollContentBackground(.hidden)
             Spacer(minLength: 0)
             Button {
                 NSWorkspace.shared.activateFileViewerSelecting([store.directory])
             } label: {
-                Label("Show Data in Finder", systemImage: "folder")
+                Label("Show Data in Finder", systemImage: "folder").contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .foregroundStyle(.secondary)
             .font(.system(size: 12))
-            .padding(.horizontal, 16)
-            .padding(.top, 16)
-            .padding(.bottom, 6)
+            .padding(.horizontal, 12)
             Text(Self.versionText)
-                .font(.system(size: 10))
+                .font(.system(size: 11))
                 .foregroundStyle(.tertiary)
-                .padding(.horizontal, 16)
-                .padding(.bottom, 12)
+                .padding(.horizontal, 12)
+                .padding(.top, 6)
         }
-        .frame(width: 210)
-        .background(VisualEffect(material: .sidebar).ignoresSafeArea())
+        .padding(.horizontal, 10)
+        .padding(.top, 4)
+        .padding(.bottom, 14)
+        .frame(width: SettingsMetrics.sidebar)
+        .background {
+            (colorScheme == .dark ? Color(red: 0.2, green: 0.18, blue: 0.27).opacity(0.62) : Color(red: 0.925, green: 0.914, blue: 0.965).opacity(0.74))
+                .background(VisualEffect(material: .sidebar))
+                .ignoresSafeArea()
+        }
+        // ↑ and ↓ go through the pages, as in a list.
+        .focusable()
+        .focusEffectDisabled()
+        .onMoveCommand { direction in
+            let all = SettingsPage.allCases
+            guard let i = all.firstIndex(of: page.value) else { return }
+            if direction == .up, i > 0 { page.value = all[i - 1] }
+            if direction == .down, i < all.count - 1 { page.value = all[i + 1] }
+        }
     }
 
     private var detail: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            Text(page.value.title)
-                .font(.system(size: 20, weight: .semibold))
-                .padding(.horizontal, 28)
-                .padding(.top, 22)
-            Group {
-                switch page.value {
-                case .general: GeneralPage(settings: settings, store: store)
-                case .text: TextRecognitionPage(settings: settings)
-                case .translation: TranslationPage(settings: settings, keys: keys)
-                case .timer: TimerPage(settings: settings)
-                case .notes: NotesPage(settings: settings, notes: notes)
-                case .privacy: PrivacyPage(settings: settings)
-                case .shortcuts: ShortcutsPage(settings: settings)
-                }
+        SettingsPageView(title: page.value.title, subtitle: page.value.subtitle) {
+            switch page.value {
+            case .general: GeneralPage(settings: settings, store: store)
+            case .shelf: ShelfPage(settings: settings)
+            case .screenshots: ScreenshotsPage(settings: settings)
+            case .ai: AIPage(settings: settings, keys: keys)
+            case .translation: TranslationPage(settings: settings, keys: keys)
+            case .timer: TimerPage(settings: settings)
+            case .notes: NotesPage(settings: settings, notes: notes)
+            case .privacy: PrivacyPage(settings: settings)
+            case .shortcuts: ShortcutsPage(settings: settings)
             }
-            .formStyle(.grouped)
-            .scrollContentBackground(.hidden)
         }
+        // Each page starts at its top.
+        .id(page.value)
+        .buttonStyle(SettingsButtonStyle())
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .background(Color(nsColor: .windowBackgroundColor))
+        .background {
+            (colorScheme == .dark ? Color(red: 0.125, green: 0.12, blue: 0.155).opacity(0.86) : Color(red: 0.972, green: 0.967, blue: 0.985).opacity(0.86))
+                .background(VisualEffect(material: .underWindowBackground))
+                .ignoresSafeArea()
+        }
+    }
+}
+
+private struct SidebarItem: View {
+    let page: SettingsPage
+    let picked: Bool
+    let action: () -> Void
+    @StateObject private var hovering = ViewState(false)
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 10) {
+                Image(systemName: page.symbol).font(.system(size: 13, weight: .medium)).frame(width: 18)
+                    .opacity(picked ? 1 : 0.75)
+                Text(page.title).font(.system(size: 13, weight: .medium))
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 12).frame(height: 32)
+            .background(Capsule().fill(Color.primary.opacity(hovering.value && !picked ? 0.07 : 0)))
+            .pickedCapsule(picked)
+            .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .focusable(false)
+        .onHover { hovering.value = $0 }
+        .accessibilityAddTraits(picked ? .isSelected : [])
     }
 }
 
@@ -156,61 +210,21 @@ private struct GeneralPage: View {
     @StateObject private var launchAtLogin = ViewState(SMAppService.mainApp.status == .enabled)
 
     var body: some View {
-        Form {
-            Section {
-                Toggle("Open at login", isOn: $launchAtLogin.value)
-                    .onChange(of: launchAtLogin.value) { _, on in setLaunchAtLogin(on) }
-                Toggle("Sound effects", isOn: $settings.playSounds)
+        SettingsGroup {
+            SettingToggle("Open at login", isOn: $launchAtLogin.value)
+                .onChange(of: launchAtLogin.value) { _, on in setLaunchAtLogin(on) }
+            SettingToggle("Sound effects", isOn: $settings.playSounds)
+            SettingRow("Appearance") {
+                PillPicker(label: "Appearance", values: AppAppearance.allCases, selection: $settings.appearance, title: \.shortTitle)
             }
-
-            Section {
-                Picker("After a screenshot", selection: $settings.screenshotAction) {
-                    ForEach(ScreenshotAction.allCases) { Text($0.title).tag($0) }
-                }
-            } header: {
-                Text("Screenshots")
-            } footer: {
-                Text("Capture Screen Area (\(settings.screenshotHotKey?.display ?? "no shortcut")) picks an area, or a window with Space. "
-                     + "The screenshot is saved as a clip and copied.")
-                    .font(.caption).foregroundStyle(.secondary)
+        }
+        SettingsGroup("History", footer: "Clips on a pinboard are always kept.") {
+            SettingRow("Keep clips for") { RetentionSlider(days: $settings.retentionDays) }
+            SettingRow("Keep at most") {
+                PillPicker(label: "Keep at most", values: AppSettings.historyLimits, selection: $settings.historyLimit) { $0.formatted() }
             }
-
-            Section("When you choose a clip") {
-                PasteModePreview(mode: settings.pasteMode)
-                PasteModeRow(mode: .frontApp, selection: $settings.pasteMode,
-                             title: "Paste into the front app",
-                             detail: "PasteClip pastes it straight into the app you were using.",
-                             symbol: "arrow.down.doc")
-                PasteModeRow(mode: .clipboard, selection: $settings.pasteMode,
-                             title: "Copy to the clipboard",
-                             detail: "PasteClip only copies it. Press ⌘V yourself where you want it.",
-                             symbol: "doc.on.clipboard")
-                Toggle("Always paste as plain text", isOn: $settings.alwaysPlainText)
-                Text("Bold, colour and links are removed from what you paste.")
-                    .font(.caption).foregroundStyle(.secondary)
-            }
-
-            Section("Keep history for") {
-                RetentionSlider(days: $settings.retentionDays)
-                Picker("Keep at most", selection: $settings.historyLimit) {
-                    ForEach(AppSettings.historyLimits, id: \.self) { Text("\($0) clips").tag($0) }
-                }
-                HStack {
-                    Text("Clips on a pinboard are always kept.")
-                        .font(.caption).foregroundStyle(.secondary)
-                    Spacer()
-                    Button("Erase History…", action: eraseHistory)
-                }
-            }
-
-            Section("Shelf") {
-                ShelfEdgePreview(edge: settings.shelfEdge)
-                OptionTiles(values: ShelfEdge.allCases, selection: $settings.shelfEdge, title: \.title) {
-                    TileArt.shelf($0)
-                }
-                OptionTiles(values: AppAppearance.allCases, selection: $settings.appearance, title: \.title) {
-                    TileArt.appearance($0)
-                }
+            SettingRow("Erase history", "Deletes every clip that isn't on a pinboard.") {
+                Button("Erase…", role: .destructive, action: eraseHistory)
             }
         }
     }
@@ -234,72 +248,73 @@ private struct GeneralPage: View {
     }
 }
 
-/// One choice of a radio group, with a description and an icon.
-private struct PasteModeRow: View {
-    let mode: PasteMode
-    @Binding var selection: PasteMode
-    let title: String
-    let detail: String
-    let symbol: String
+private extension AppAppearance {
+    /// Short enough for a row of choices.
+    var shortTitle: String { self == .system ? "System" : title }
+}
+
+// MARK: - Shelf
+
+private struct ShelfPage: View {
+    @ObservedObject var settings: AppSettings
 
     var body: some View {
-        Button { selection = mode } label: {
-            HStack(alignment: .top, spacing: 10) {
-                Image(systemName: selection == mode ? "largecircle.fill.circle" : "circle")
-                    .font(.system(size: 15))
-                    .foregroundStyle(selection == mode ? Color.accentColor : Color.secondary)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(title)
-                    Text(detail).font(.caption).foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                Spacer()
-                Image(systemName: symbol)
-                    .font(.system(size: 18))
-                    .foregroundStyle(selection == mode ? Color.accentColor : Color.secondary)
-                    .frame(width: 40, height: 32)
-                    .background(RoundedRectangle(cornerRadius: 7)
-                        .fill((selection == mode ? Color.accentColor : Color.secondary).opacity(0.12)))
+        ShelfPreview(edge: settings.shelfEdge, mode: settings.pasteMode, openKeys: settings.shelfHotKey?.caps ?? [])
+        SettingsGroup {
+            SettingRow("Open the shelf") { ShortcutField(combo: $settings.shelfHotKey, settings: settings) }
+            SettingRow("Opens at the") {
+                PillPicker(label: "Opens at the", values: ShelfEdge.allCases, selection: $settings.shelfEdge) { $0.rawValue.capitalized }
             }
-            .contentShape(Rectangle())
+            SettingRow("Choosing a clip") {
+                PillPicker(label: "Choosing a clip", values: PasteMode.allCases, selection: $settings.pasteMode) {
+                    $0 == .frontApp ? "Paste into the app" : "Copy only"
+                }
+            }
+            SettingToggle("Always paste as plain text", "Bold, colour and links are removed from what you paste.", isOn: $settings.alwaysPlainText)
         }
-        .buttonStyle(.plain)
     }
 }
 
 /// Day / Week / Month / Year / Forever.
 private struct RetentionSlider: View {
     @Binding var days: Int
+    /// The step under the knob while it's dragged. It counts once let go: passing over Day on the
+    /// way to Week must not delete what's older than a day.
+    @StateObject private var draggedState = ViewState<Int?>(nil)
+    @StateObject private var dragging = ViewState(false)
+    private var dragged: Int? { draggedState.value }
     private let steps = RetentionStep.allCases
+    private var shown: Int { dragged ?? days }
 
     var body: some View {
-        VStack(spacing: 4) {
+        HStack(spacing: 10) {
+            Text(RetentionStep(days: shown).title).font(.system(size: 12.5)).foregroundStyle(.secondary)
+            // Without its step the slider draws no tick marks; the value still lands on one.
             Slider(value: Binding(
-                get: { Double(steps.firstIndex(of: RetentionStep(days: days)) ?? steps.count - 1) },
-                set: { days = steps[Int($0.rounded())].rawValue }
-            ), in: 0...Double(steps.count - 1), step: 1) {
-                Text("Keep history for")
-            }
-            .labelsHidden()
-            .frame(maxWidth: .infinity)
-            HStack {
-                ForEach(Array(steps.enumerated()), id: \.offset) { i, step in
-                    Text(step.title)
-                        .font(.caption)
-                        .foregroundStyle(RetentionStep(days: days) == step ? Color.primary : Color.secondary)
-                        .frame(maxWidth: .infinity,
-                               alignment: i == 0 ? .leading : i == steps.count - 1 ? .trailing : .center)
+                get: { Double(steps.firstIndex(of: RetentionStep(days: shown)) ?? steps.count - 1) },
+                set: {
+                    let step = steps[Int($0.rounded())].rawValue
+                    if dragging.value { draggedState.value = step } else { days = step }
+                }
+            ), in: 0...Double(steps.count - 1)) {
+                Text("Keep clips for")
+            } onEditingChanged: { editing in
+                dragging.value = editing
+                if !editing, let step = dragged {
+                    days = step
+                    draggedState.value = nil
                 }
             }
+            .labelsHidden()
+            .frame(width: 190)
+            .accessibilityValue(RetentionStep(days: shown).title)
         }
-        .padding(.vertical, 4)
-        .frame(maxWidth: .infinity)
     }
 }
 
-// MARK: - Text recognition
+// MARK: - Screenshots
 
-private struct TextRecognitionPage: View {
+private struct ScreenshotsPage: View {
     @ObservedObject var settings: AppSettings
     @StateObject private var hasAccess = ViewState(ScreenTextCapture.hasAccess)
     /// English, Vietnamese, Japanese and Chinese first, then the rest by name.
@@ -308,53 +323,52 @@ private struct TextRecognitionPage: View {
         .sorted { TextRecognizer.name(of: $0).localizedStandardCompare(TextRecognizer.name(of: $1)) == .orderedAscending }
 
     var body: some View {
-        Form {
-            Section {
-                LabeledContent("Copy text from screen") { ShortcutField(combo: $settings.captureTextHotKey, settings: settings) }
-                LabeledContent {
-                    if hasAccess.value {
-                        Label("Allowed", systemImage: "checkmark.circle.fill").foregroundStyle(.green)
-                    } else {
-                        Button("Open System Settings…", action: ScreenTextCapture.openPrivacySettings)
+        ScreenshotPreview(action: settings.screenshotAction)
+        SettingsGroup(footer: "Drag an area; Space switches to a scrolling capture or a window, Esc cancels. "
+                      + "The screenshot is always copied and kept as a clip.") {
+            SettingRow("Capture the screen") { ShortcutField(combo: $settings.screenshotHotKey, settings: settings) }
+            SettingRow("Afterwards") {
+                PillPicker(label: "Afterwards", values: ScreenshotAction.allCases, selection: $settings.screenshotAction) {
+                    switch $0 {
+                    case .offer: "Offer choices"
+                    case .copy: "Only copy"
+                    case .edit: "Mark up"
+                    case .float: "Float"
                     }
-                } label: {
-                    Text("Screen recording")
-                    Text(hasAccess.value
-                         ? "Only the area you pick is read, on this Mac."
-                         : "Needed to read the screen. After turning it on, quit and reopen PasteClip.")
                 }
-                Toggle(isOn: $settings.keepLineBreaks) {
-                    Text("Keep line breaks")
-                    Text("Turn off to join wrapped lines into paragraphs.")
-                }
-                Toggle(isOn: $settings.findTextInImages) {
-                    Text("Find text in copied images")
-                    Text("Copied images can be searched, and pasted as text with \(settings.plainTextModifier.symbol) Return.")
-                }
-            } footer: {
-                Text("Press the shortcut, then drag over the text, or press Space and click a window. Esc cancels.")
-                    .font(.caption).foregroundStyle(.secondary)
             }
-
-            Section {
-                ForEach(languages, id: \.self) { language in
-                    Toggle(TextRecognizer.name(of: language), isOn: binding(for: language))
-                        .disabled(settings.textLanguages == [language])
+            SettingRow("Screen recording", hasAccess.value ? "Only the area you pick is read, on this Mac."
+                       : "Needed to picture the screen. After turning it on, quit and reopen PasteClip.") {
+                if hasAccess.value {
+                    Label("Allowed", systemImage: "checkmark.circle.fill").font(.system(size: 12.5, weight: .medium)).foregroundStyle(.green)
+                } else {
+                    Button("Open System Settings…", action: ScreenTextCapture.openPrivacySettings)
                 }
-            } header: {
-                HStack {
-                    Text("Languages")
-                    Spacer()
-                    Button("Reset to Defaults") { settings.textLanguages = TextRecognizer.defaultLanguages }
-                        .disabled(settings.textLanguages == TextRecognizer.defaultLanguages)
-                }
-                Text("Turn on only the languages you read, for the most accurate text.")
-                    .font(.caption).foregroundStyle(.secondary).fontWeight(.regular)
+            }
+        }
+        SettingsGroup("Text in pictures", footer: "Press the shortcut, then drag over the text, or press Space and click a window.") {
+            SettingRow("Copy text from the screen") { ShortcutField(combo: $settings.captureTextHotKey, settings: settings) }
+            SettingToggle("Keep line breaks", "Turn off to join wrapped lines into paragraphs.", isOn: $settings.keepLineBreaks)
+            SettingToggle("Find text in copied images",
+                          "Copied images can be searched, and pasted as text with \(settings.plainTextModifier.symbol) Return.",
+                          isOn: $settings.findTextInImages)
+        }
+        SettingsGroup("Languages to read", note: "Turn on only the languages you read, for the most accurate text.") {
+            resetButton
+        } content: {
+            ForEach(languages, id: \.self) { language in
+                SettingToggle(TextRecognizer.name(of: language), isOn: binding(for: language))
+                    .disabled(settings.textLanguages == [language])
             }
         }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             hasAccess.value = ScreenTextCapture.hasAccess
         }
+    }
+
+    private var resetButton: some View {
+        Button("Reset to Defaults") { settings.textLanguages = TextRecognizer.defaultLanguages }
+            .disabled(settings.textLanguages == TextRecognizer.defaultLanguages)
     }
 
     private func binding(for language: String) -> Binding<Bool> {
@@ -365,6 +379,194 @@ private struct TextRecognitionPage: View {
     }
 }
 
+// MARK: - AI
+
+private struct AIPage: View {
+    @ObservedObject var settings: AppSettings
+    @ObservedObject var keys: APIKeys
+    @StateObject private var state = ViewState(OnDeviceAI.state)
+    @StateObject private var editing = ViewState<AIPrompt?>(nil)
+
+    private var services: [TranslationService] { TranslationService.allCases.filter(\.isAI) }
+    private var service: TranslationService? {
+        if let chosen = settings.aiService, keys.hasKey(chosen) { return chosen }
+        return services.first(where: keys.hasKey)
+    }
+
+    var body: some View {
+        if settings.aiEnabled {
+            AIPreview(provider: settings.aiProvider == .key || (settings.aiProvider == .automatic && state.value != .ready && service != nil)
+                      ? service?.title ?? "My key" : "On this Mac")
+        }
+        SettingsGroup(footer: "In the shelf, click ✦ on a card, press A, or right-click a card.") {
+            SettingToggle("Use AI", "Off, nothing about AI is shown and nothing is sent.", isOn: $settings.aiEnabled)
+            if settings.aiEnabled {
+                SettingRow("Ask about selected text", "In any app; or about the text on the clipboard.") {
+                    ShortcutField(combo: $settings.aiHotKey, settings: settings)
+                }
+            }
+        }
+        if settings.aiEnabled {
+            SettingsGroup("Who answers", footer: "On this Mac nothing leaves it. With a key, only the clips you ask about are sent, to that service. "
+                          + "A free Gemini key lets Google use what's sent to improve its products.") {
+                SettingRow("Runs with", settings.aiProvider == .automatic ? "This Mac when it can. It asks before using your key the first time." : nil) {
+                    PillPicker(label: "Runs with", values: AIProvider.allCases, selection: $settings.aiProvider, title: \.title)
+                }
+                if settings.aiProvider != .key {
+                    SettingRow("Apple Intelligence", stateDetail) {
+                        switch state.value {
+                        case .ready: Label("Ready", systemImage: "checkmark.circle.fill").font(.system(size: 12.5, weight: .medium)).foregroundStyle(.green)
+                        case .turnedOff:
+                            Button("Open System Settings…") {
+                                NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.Siri-Settings.extension")!)
+                            }
+                        case .downloading:
+                            Button("Open System Settings…") {
+                                NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.Siri-Settings.extension")!)
+                            }
+                        case .unsupported: Text("Not available").font(.system(size: 12.5)).foregroundStyle(.secondary)
+                        }
+                    }
+                }
+                if settings.aiProvider != .onDevice {
+                    ForEach(services) { AIKeyRow(service: $0, picked: service == $0, settings: settings, keys: keys) }
+                }
+            }
+            SettingsGroup("Answers") {
+                SettingRow("Language", "Of summaries, descriptions and explanations. A rewrite keeps the clip's own.") {
+                    Picker("Language", selection: $settings.aiLanguage) {
+                        Text("Same as the clip").tag(String?.none)
+                        ForEach(Translator.languages, id: \.self) { Text(Translator.name(of: $0)).tag(String?.some($0)) }
+                    }
+                    .labelsHidden().fixedSize()
+                }
+            }
+            SettingsGroup("My prompts", note: "Prompts you use often, one click away in the panel's More.") {
+                Button("Add Prompt…") { editing.value = AIPrompt(name: "", text: "") }
+            } content: {
+                if settings.aiPrompts.isEmpty {
+                    Text("None yet. For example: “Write a friendly reply in Japanese, under 5 sentences.”")
+                        .font(.system(size: 12.5)).foregroundStyle(.secondary).settingsRow()
+                }
+                ForEach(Array(settings.aiPrompts.enumerated()), id: \.element.id) { i, prompt in
+                    HStack(spacing: 12) {
+                        if i < 9 { KeyCap("\(i + 1)", size: 22) }
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(prompt.name).font(.system(size: 13)).lineLimit(1)
+                            Text(prompt.text).font(.system(size: 11.5)).foregroundStyle(.secondary).lineLimit(2)
+                        }
+                        Spacer(minLength: 8)
+                        Button("Edit…") { editing.value = prompt }
+                        Button { settings.aiPrompts.removeAll { $0.id == prompt.id } } label: { Image(systemName: "minus.circle") }
+                            .buttonStyle(.borderless).help("Remove").accessibilityLabel("Remove \(prompt.name)")
+                    }
+                    .settingsRow()
+                }
+            }
+            .sheet(item: $editing.value) { prompt in
+                AIPromptEditor(prompt: prompt) { saved in
+                    if let saved {
+                        if let i = settings.aiPrompts.firstIndex(where: { $0.id == saved.id }) { settings.aiPrompts[i] = saved } else { settings.aiPrompts.append(saved) }
+                    }
+                    editing.value = nil
+                }
+                .buttonStyle(.automatic)
+            }
+            .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in state.value = OnDeviceAI.state }
+        }
+    }
+
+    private var stateDetail: String {
+        switch state.value {
+        case .ready: return "Free and offline."
+        case .turnedOff: return "Turn it on to use AI free and offline."
+        case .downloading: return "Not ready: macOS hasn't got the model yet. In System Settings → Siri, set Siri's language to the same as your Mac's, then leave it on Wi-Fi and power."
+        case .unsupported: return "Needs macOS 26 and a Mac with Apple Intelligence."
+        }
+    }
+}
+
+/// A service AI can use with the user's key, shared with Translation.
+private struct AIKeyRow: View {
+    let service: TranslationService
+    let picked: Bool
+    @ObservedObject var settings: AppSettings
+    @ObservedObject var keys: APIKeys
+    @StateObject private var editingKey = ViewState(false)
+
+    var body: some View {
+        let hasKey = keys.hasKey(service)
+        let model = settings.translationModels[service.rawValue].flatMap { $0.isEmpty ? nil : $0 } ?? service.defaultModel ?? ""
+        HStack(spacing: 10) {
+            Button { if hasKey { settings.aiService = service } else { editingKey.value = true } } label: {
+                HStack(spacing: 10) {
+                    Image(systemName: picked ? "checkmark.circle.fill" : "circle").font(.system(size: 17))
+                        .foregroundStyle(picked ? Color.accentColor : Color.secondary).opacity(hasKey ? 1 : 0.4)
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(service.title).font(.system(size: 13))
+                        Text(hasKey ? "Uses \(model)" + (AIClient.seesPictures(service) ? "" : ". Reads text only.") : "No key yet")
+                            .font(.system(size: 11.5)).foregroundStyle(.secondary)
+                    }
+                    Spacer(minLength: 0)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityAddTraits(picked ? .isSelected : [])
+            Button(hasKey ? "Edit Key…" : "Add Key…") { editingKey.value = true }
+                .sheet(isPresented: $editingKey.value) {
+                    APIKeyEditor(service: service, keys: keys, settings: settings, forTranslation: false) { editingKey.value = false }
+                        .buttonStyle(.automatic)
+                }
+        }
+        .settingsRow()
+    }
+}
+
+/// A sheet to write or change a saved prompt.
+private struct AIPromptEditor: View {
+    let prompt: AIPrompt
+    let done: (AIPrompt?) -> Void
+    @StateObject private var name: ViewState<String>
+    @StateObject private var text: ViewState<String>
+    @FocusState private var nameFocused: Bool
+
+    init(prompt: AIPrompt, done: @escaping (AIPrompt?) -> Void) {
+        self.prompt = prompt
+        self.done = done
+        _name = StateObject(wrappedValue: ViewState(prompt.name))
+        _text = StateObject(wrappedValue: ViewState(prompt.text))
+    }
+
+    private var ready: Bool { ![name.value, text.value].contains { $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty } }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text(prompt.name.isEmpty ? "New Prompt" : "Edit Prompt").font(.title3.weight(.semibold))
+            TextField("Name", text: $name.value).roomyField(focused: nameFocused, monospaced: false).focused($nameFocused)
+            TextEditor(text: $text.value).font(.system(size: 13)).scrollContentBackground(.hidden)
+                .padding(6).frame(height: 120)
+                .background(RoundedRectangle(cornerRadius: 8).fill(Color(nsColor: .textBackgroundColor)))
+                .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Color.primary.opacity(0.18), lineWidth: 1))
+                .accessibilityLabel("Prompt")
+            Text("Say what to do with the clip, and in which language or how long if it matters.").font(.callout).foregroundStyle(.secondary)
+            HStack {
+                Spacer()
+                Button("Cancel") { done(nil) }.keyboardShortcut(.cancelAction)
+                Button("Save") {
+                    var saved = prompt
+                    saved.name = name.value.trimmingCharacters(in: .whitespacesAndNewlines)
+                    saved.text = text.value.trimmingCharacters(in: .whitespacesAndNewlines)
+                    done(saved)
+                }
+                .keyboardShortcut(.defaultAction).disabled(!ready)
+            }
+        }
+        .padding(20).frame(width: 460)
+        .onAppear { nameFocused = true }
+    }
+}
+
 // MARK: - Translation
 
 private struct TranslationPage: View {
@@ -372,83 +574,68 @@ private struct TranslationPage: View {
     @ObservedObject var keys: APIKeys
 
     var body: some View {
-        Form {
-            Section {
-                LabeledContent("Translate") { ShortcutField(combo: $settings.translateHotKey, settings: settings) }
-                Toggle(isOn: $settings.translateSelection) {
-                    Text("Translate the selected text")
-                    Text("The shortcut translates what's selected in the app you're using, or the clipboard if nothing is. "
-                         + "The clipboard is left as it was.")
-                }
-                Toggle(isOn: $settings.translateScreenText) {
-                    Text("Translate text copied from the screen")
-                    Text("Show a translation after \(settings.captureTextHotKey?.display ?? "Copy Text from Screen").")
-                }
-                Toggle(isOn: $settings.saveImageTranslations) {
-                    Text("Save translated images to history")
-                    Text("An image translated where its text is (T on a floating image, \(settings.translateScreenHotKey?.display ?? "Translate Screen Area")) "
-                         + "is added to the clip list. Turn off to only show it; editing it saves it then.")
-                }
-            } footer: {
-                Text("In a translation, 1–\(min(settings.translationTargets.count, 9)) picks the language, ↑ ↓ the service, Return copies, "
-                     + "⌘Return pastes into the app, Esc closes. With the shelf open, the shortcut translates the selected clips.")
-                    .font(.caption).foregroundStyle(.secondary)
-            }
+        TranslationPreview(targets: settings.translationTargets, keys: settings.translateHotKey?.caps ?? [])
+        SettingsGroup(footer: "In a translation, 1–\(min(settings.translationTargets.count, 9)) picks the language, ↑ ↓ the service, Return copies, "
+                      + "⌘Return pastes into the app, Esc closes. With the shelf open, the shortcut translates the selected clips.") {
+            SettingRow("Translate") { ShortcutField(combo: $settings.translateHotKey, settings: settings) }
+            SettingRow("Translate a screen area") { ShortcutField(combo: $settings.translateScreenHotKey, settings: settings) }
+            SettingToggle("Translate the selected text",
+                          "What's selected in the app you're using, or the clipboard if nothing is. The clipboard is left as it was.",
+                          isOn: $settings.translateSelection)
+            SettingToggle("Translate text copied from the screen",
+                          "Show a translation after \(settings.captureTextHotKey?.display ?? "Copy Text from Screen").",
+                          isOn: $settings.translateScreenText)
+            SettingToggle("Save translated images to history",
+                          "Off, a translated image is only shown; editing it saves it then.",
+                          isOn: $settings.saveImageTranslations)
+        }
 
-            Section {
-                ForEach(Array(settings.translationTargets.enumerated()), id: \.element) { i, language in
-                    HStack(spacing: 10) {
-                        Text("\(i + 1)").font(.system(size: 11, weight: .semibold)).foregroundStyle(.secondary).frame(width: 14)
-                        Text(Translator.name(of: language))
-                        Spacer()
-                        Group {
-                            Button { move(i, by: -1) } label: { Image(systemName: "chevron.up") }.disabled(i == 0)
-                            Button { move(i, by: 1) } label: { Image(systemName: "chevron.down") }
-                                .disabled(i == settings.translationTargets.count - 1)
-                            Button { settings.translationTargets.remove(at: i) } label: { Image(systemName: "minus.circle") }
-                                .disabled(settings.translationTargets.count <= 1)
-                        }
-                        .buttonStyle(.borderless)
+        SettingsGroup("Translate into", note: orderHint) {
+            Button("Reset to Defaults") { settings.translationTargets = Translator.defaultTargets }
+                .disabled(settings.translationTargets == Translator.defaultTargets)
+        } content: {
+            ForEach(Array(settings.translationTargets.enumerated()), id: \.element) { i, language in
+                HStack(spacing: 12) {
+                    KeyCap("\(i + 1)", size: 22)
+                    Text(Translator.name(of: language)).font(.system(size: 13))
+                    Spacer()
+                    HStack(spacing: 14) {
+                        Button { move(i, by: -1) } label: { Image(systemName: "chevron.up") }.disabled(i == 0)
+                            .help("Move up").accessibilityLabel("Move \(Translator.name(of: language)) up")
+                        Button { move(i, by: 1) } label: { Image(systemName: "chevron.down") }
+                            .disabled(i == settings.translationTargets.count - 1)
+                            .help("Move down").accessibilityLabel("Move \(Translator.name(of: language)) down")
+                        Button { settings.translationTargets.remove(at: i) } label: { Image(systemName: "minus.circle") }
+                            .disabled(settings.translationTargets.count <= 1)
+                            .help("Remove").accessibilityLabel("Remove \(Translator.name(of: language))")
                     }
+                    .buttonStyle(.borderless)
                 }
+                .settingsRow()
+            }
+            if settings.translationTargets.count < Translator.languages.count {
                 Menu("Add Language") {
                     ForEach(Translator.languages.filter { !settings.translationTargets.contains($0) }, id: \.self) { language in
                         Button(Translator.name(of: language)) { settings.translationTargets.append(language) }
                     }
                 }
+                .menuStyle(.borderlessButton)
                 .fixedSize()
-                .disabled(settings.translationTargets.count == Translator.languages.count)
-            } header: {
-                HStack {
-                    Text("Translate into")
-                    Spacer()
-                    Button("Reset to Defaults") { settings.translationTargets = Translator.defaultTargets }
-                        .disabled(settings.translationTargets == Translator.defaultTargets)
-                }
-                Text(orderHint).font(.caption).foregroundStyle(.secondary).fontWeight(.regular)
+                .settingsRow()
             }
+        }
 
-            Section {
-                ForEach(TranslationService.allCases.filter { !$0.isAI }) { service in
-                    ServiceRow(service: service, settings: settings, keys: keys)
-                }
-            } header: {
-                Text("Service")
-                Text("Google, Bing and Apple work without setup. The others use your own API key, which is checked before "
-                     + "it's saved and kept in your keychain. After a PasteClip update, macOS may ask once before "
-                     + "reading it; choose Always Allow.")
-                    .font(.caption).foregroundStyle(.secondary).fontWeight(.regular)
+        SettingsGroup("Service", note: "Google, Bing and Apple work without setup. The others use your own API key, which is checked before "
+                      + "it's saved and kept in your keychain. After a PasteClip update, macOS may ask once before "
+                      + "reading it; choose Always Allow.") {
+            ForEach(TranslationService.allCases.filter { !$0.isAI }) { service in
+                ServiceRow(service: service, settings: settings, keys: keys)
             }
-
-            Section {
-                ForEach(TranslationService.allCases.filter(\.isAI)) { service in
-                    ServiceRow(service: service, settings: settings, keys: keys)
-                }
-            } header: {
-                Text("AI")
-                Text("Language models follow context and keep the tone, but take a few seconds and bill each "
-                     + "translation to your API key. Pick the model when you add the key.")
-                    .font(.caption).foregroundStyle(.secondary).fontWeight(.regular)
+        }
+        SettingsGroup("AI", note: "Language models follow context and keep the tone, but take a few seconds and bill each "
+                      + "translation to your API key. Pick the model when you add the key.") {
+            ForEach(TranslationService.allCases.filter(\.isAI)) { service in
+                ServiceRow(service: service, settings: settings, keys: keys)
             }
         }
     }
@@ -482,17 +669,17 @@ private struct ServiceRow: View {
         HStack(alignment: .center, spacing: 10) {
             Button(action: select) {
                 HStack(alignment: .top, spacing: 10) {
-                    Image(systemName: selected ? "largecircle.fill.circle" : "circle")
-                        .font(.system(size: 15))
+                    Image(systemName: selected ? "checkmark.circle.fill" : "circle")
+                        .font(.system(size: 17))
                         .foregroundStyle(selected ? Color.accentColor : Color.secondary)
                         .opacity(service.needsKey && !hasKey ? 0.4 : 1)
                     VStack(alignment: .leading, spacing: 3) {
                         HStack(spacing: 6) {
-                            Text(service.title)
+                            Text(service.title).font(.system(size: 13))
                             if service.isAI { Self.badge("AI", .purple) }
                             badge
                         }
-                        Text(detail).font(.caption).foregroundStyle(.secondary)
+                        Text(detail).font(.system(size: 11.5)).foregroundStyle(.secondary)
                             .fixedSize(horizontal: false, vertical: true)
                     }
                     Spacer(minLength: 0)
@@ -510,11 +697,11 @@ private struct ServiceRow: View {
                 Button(hasKey ? "Edit Key…" : "Add Key…") { editingKey.value = true }
                     .sheet(isPresented: $editingKey.value) {
                         APIKeyEditor(service: service, keys: keys, settings: settings) { editingKey.value = false }
+                            .buttonStyle(.automatic)
                     }
             }
         }
-        .controlSize(.small)
-        .padding(.vertical, 3)
+        .settingsRow()
     }
 
     /// A service without a key can't be picked yet; choosing it asks for one.
@@ -563,6 +750,8 @@ private struct APIKeyEditor: View {
     let service: TranslationService
     @ObservedObject var keys: APIKeys
     @ObservedObject var settings: AppSettings
+    /// Saving the key also picks the service for translating; from the AI page it's picked for AI.
+    let forTranslation: Bool
     let close: () -> Void
     @StateObject private var draft: ViewState<String>
     @StateObject private var model: ViewState<String>
@@ -574,7 +763,8 @@ private struct APIKeyEditor: View {
 
     private enum Field { case key, region, model }
 
-    init(service: TranslationService, keys: APIKeys, settings: AppSettings, close: @escaping () -> Void) {
+    init(service: TranslationService, keys: APIKeys, settings: AppSettings, forTranslation: Bool = true, close: @escaping () -> Void) {
+        self.forTranslation = forTranslation
         self.service = service
         self.keys = keys
         self.settings = settings
@@ -790,7 +980,7 @@ private struct APIKeyEditor: View {
                 if let defaultModel = service.defaultModel {
                     settings.translationModels[service.rawValue] = model == defaultModel ? "" : model
                 }
-                settings.translationService = service
+                if forTranslation { settings.translationService = service } else { settings.aiService = service }
                 close()
                 // A fresh list of models for the menu, after the sheet has closed.
                 if service.isAI, let names = try? await WebTranslator(service: service, key: key).models(), !names.isEmpty {
@@ -821,60 +1011,37 @@ private extension View {
 
 private struct PrivacyPage: View {
     @ObservedObject var settings: AppSettings
-    @StateObject private var selection = ViewState<String?>(nil)
 
     var body: some View {
-        Form {
-            Section {
-                Toggle(isOn: $settings.hideDuringScreenSharing) {
-                    Text("Hide during screen sharing")
-                    Text("Keep the shelf and the paste stack out of screen recordings and shared screens.")
-                }
-                Toggle(isOn: $settings.linkPreviews) {
-                    Text("Load link previews")
-                    Text("Fetch page titles and images for copied links. Opening a link this way can count as a visit.")
-                }
+        SettingsGroup("Not saved") {
+            SettingToggle("Skip passwords", "Don't save clips that password managers mark as private.", isOn: $settings.skipConcealed)
+            SettingToggle("Skip temporary clips", "Don't save clips that apps mark as temporary or generated automatically.", isOn: $settings.skipTransient)
+        }
+        SettingsGroup("Ignore these apps", note: "Nothing you copy while one of these apps is in front is saved.") {
+            Button("Add App…", action: addApp)
+        } content: {
+            if settings.excludedBundleIDs.isEmpty {
+                Text("No apps are ignored.").font(.system(size: 13)).foregroundStyle(.secondary).settingsRow()
             }
-
-            Section {
-                Toggle(isOn: $settings.skipConcealed) {
-                    Text("Skip passwords")
-                    Text("Don't save clips that password managers mark as private.")
-                }
-                Toggle(isOn: $settings.skipTransient) {
-                    Text("Skip temporary clips")
-                    Text("Don't save clips that apps mark as temporary or generated automatically.")
-                }
-            }
-
-            Section {
-                ForEach(settings.excludedBundleIDs, id: \.self) { id in
-                    HStack(spacing: 10) {
-                        Image(nsImage: Self.icon(id)).resizable().frame(width: 24, height: 24)
-                        Text(Self.name(id))
-                        Spacer()
-                    }
-                    .padding(.vertical, 2)
-                    .contentShape(Rectangle())
-                    .background(selection.value == id ? Color.accentColor.opacity(0.15) : Color.clear)
-                    .onTapGesture { selection.value = id }
-                }
-                HStack(spacing: 12) {
-                    Button(action: addApp) { Image(systemName: "plus") }
-                    Divider().frame(height: 14)
-                    Button {
-                        settings.excludedBundleIDs.removeAll { $0 == selection.value }
-                        selection.value = nil
-                    } label: { Image(systemName: "minus") }
-                    .disabled(selection.value == nil)
+            ForEach(settings.excludedBundleIDs, id: \.self) { id in
+                HStack(spacing: 10) {
+                    Image(nsImage: Self.icon(id)).resizable().frame(width: 24, height: 24)
+                    Text(Self.name(id)).font(.system(size: 13))
                     Spacer()
+                    Button { settings.excludedBundleIDs.removeAll { $0 == id } } label: { Image(systemName: "minus.circle") }
+                        .buttonStyle(.borderless)
+                        .help("Stop ignoring \(Self.name(id))").accessibilityLabel("Stop ignoring \(Self.name(id))")
                 }
-                .buttonStyle(.plain)
-            } header: {
-                Text("Ignore these apps")
-                Text("Nothing you copy while one of these apps is in front is saved.")
-                    .font(.caption).foregroundStyle(.secondary).fontWeight(.regular)
+                .settingsRow()
             }
+        }
+        SettingsGroup("Out of sight") {
+            SettingToggle("Hide during screen sharing",
+                          "Keep PasteClip's windows out of screen recordings, shared screens and screenshots, PasteClip's own included.",
+                          isOn: $settings.hideDuringScreenSharing)
+            SettingToggle("Load link previews",
+                          "Fetch page titles and images for copied links. Opening a link this way can count as a visit.",
+                          isOn: $settings.linkPreviews)
         }
     }
 
@@ -908,47 +1075,49 @@ private struct TimerPage: View {
     @ObservedObject var settings: AppSettings
 
     var body: some View {
-        Form {
-            Section {
-                Toggle("Show timers above the Dock", isOn: $settings.timerEnabled)
-                if settings.timerEnabled {
-                    Toggle("Play a sound when a timer ends", isOn: $settings.timerSound)
-                    LabeledContent("Size") {
-                        HStack {
-                            Slider(value: $settings.timerScale, in: 0.6...1.2, step: 0.05)
-                            Text("\(Int((settings.timerScale * 100).rounded()))%").monospacedDigit().foregroundStyle(.secondary).frame(width: 40, alignment: .trailing)
-                        }
-                    }
-                    Picker("Show at most", selection: $settings.timerMaxVisible) {
-                        ForEach(TimerLayout.minLimit...TimerLayout.maxLimit, id: \.self) { Text("\($0) timers").tag($0) }
-                    }
-                    Picker("Order", selection: $settings.timerSortByRemaining) {
-                        Text("Order added").tag(false)
-                        Text("Time left, soonest first").tag(true)
-                    }
-                    TimerPreview(vertical: settings.timerVertical, scale: settings.timerScale,
-                                 count: settings.timerMaxVisible)
-                    OptionTiles(values: [false, true], selection: $settings.timerVertical,
-                                title: { $0 ? "Vertical column" : "Horizontal row" }) {
-                        TileArt.layout(vertical: $0)
-                    }
-                    Picker("Look", selection: $settings.timerAppearance) {
-                        ForEach(AppAppearance.allCases) { Text($0.title).tag($0) }
-                    }
-                    Picker("Timer tab colour", selection: $settings.timerTabColor) {
+        TimerPreview(vertical: settings.timerVertical, scale: settings.timerScale, count: settings.timerMaxVisible,
+                     look: settings.timerAppearance)
+        SettingsGroup(footer: "Drag the + or a ring to put the widget anywhere, on any screen. Drag a task's time to set it, up to 24 hours. "
+                      + "Finished timers are listed in the Timer tab of the notes bar.") {
+            SettingToggle("Show timers on the screen", isOn: $settings.timerEnabled)
+            if settings.timerEnabled {
+                SettingRow("New timer") { ShortcutField(combo: $settings.newTimerHotKey, settings: settings) }
+                SettingToggle("Play a sound when a timer ends", isOn: $settings.timerSound)
+            }
+        }
+        if settings.timerEnabled {
+            SettingsGroup("Look") {
+                SettingRow("Layout") {
+                    PillPicker(label: "Layout", values: [false, true], selection: $settings.timerVertical) { $0 ? "Column" : "Row" }
+                }
+                SettingRow("Appearance") {
+                    PillPicker(label: "Appearance", values: AppAppearance.allCases, selection: $settings.timerAppearance, title: \.shortTitle)
+                }
+                SettingRow("Size") {
+                    SettingSlider(label: "Size", value: $settings.timerScale, range: 0.6...1.2, step: 0.05,
+                                  shown: "\(Int((settings.timerScale * 100).rounded()))%")
+                }
+                SettingRow("Position", "At the bottom left unless you drag it.") {
+                    Button("Reset") { settings.timerPosition = [] }.disabled(settings.timerPosition.isEmpty)
+                }
+            }
+            SettingsGroup("Tasks") {
+                SettingRow("Order") {
+                    PillPicker(label: "Order", values: [false, true], selection: $settings.timerSortByRemaining) { $0 ? "Soonest first" : "As added" }
+                }
+                SettingRow("Show at most", "The others are counted beside the rings.") {
+                    SettingSlider(label: "Show at most",
+                                  value: Binding(get: { Double(settings.timerMaxVisible) }, set: { settings.timerMaxVisible = Int($0) }),
+                                  range: Double(TimerLayout.minLimit)...Double(TimerLayout.maxLimit), step: 1,
+                                  shown: "\(settings.timerMaxVisible) timers")
+                }
+                SettingRow("Colour of the Timer tab", "On the notes bar.") {
+                    Picker("Colour of the Timer tab", selection: $settings.timerTabColor) {
                         Text("Automatic").tag(NoteColor?.none)
                         ForEach(NoteColor.allCases) { Text($0.label).tag(NoteColor?.some($0)) }
                     }
-                    LabeledContent("Position") {
-                        Button("Reset to the bottom left") { settings.timerPosition = [] }.disabled(settings.timerPosition.isEmpty)
-                    }
-                    LabeledContent("New timer") { ShortcutField(combo: $settings.newTimerHotKey, settings: settings) }
+                    .labelsHidden().fixedSize()
                 }
-            } header: {
-                Text("Timer")
-            } footer: {
-                Text("A small + at the bottom left of the screen; drag it, or a ring, to move the widget to any screen (a vertical column grows up from the lower half of the screen and down from the upper half). Add a task, drag its time to set it (up to 24 hours), click a ring to open it. Finished timers are listed in the Timer tab of the notes bar.")
-                    .font(.caption).foregroundStyle(.secondary)
             }
         }
     }
@@ -962,73 +1131,55 @@ private struct NotesPage: View {
     @StateObject private var message = ViewState<String?>(nil)
 
     var body: some View {
-        Form {
-            Section {
-                Toggle("Show notes on the screen edge", isOn: $settings.notesEnabled)
-            } footer: {
-                Text("Rest the pointer on the small bar to open your notes, point at one to peek, click to write.")
-                    .font(.caption).foregroundStyle(.secondary)
-            }
+        NotesPreview(edge: settings.notesEdge, placement: settings.notesPlacement,
+                     timerTab: settings.timerTabColor?.color ?? .accentColor)
+        SettingsGroup(footer: "Point at a note to peek, click to write.") {
+            SettingToggle("Show notes on the screen edge", isOn: $settings.notesEnabled)
             if settings.notesEnabled {
-                Section("Screen edge") {
-                    NotesEdgePreview(edge: settings.notesEdge, placement: settings.notesPlacement)
-                    OptionTiles(values: NotesEdge.allCases, selection: $settings.notesEdge, title: \.title) {
-                        TileArt.note(edge: $0, placement: settings.notesPlacement)
-                    }
-                    OptionTiles(values: NotesPlacement.allCases, selection: $settings.notesPlacement, title: \.title) {
-                        TileArt.note(edge: settings.notesEdge, placement: $0)
-                    }
-                    Picker("Screens", selection: $settings.notesOnAllScreens) {
-                        Text("All screens").tag(true)
-                        Text("Main screen only").tag(false)
-                    }
-                    LabeledContent("Wait before opening") {
-                        HStack {
-                            Slider(value: Binding(get: { Double(settings.notesHoverDelay) },
-                                                  set: { settings.notesHoverDelay = Int($0) }), in: 0...600, step: 50)
-                            Text("\(settings.notesHoverDelay) ms").monospacedDigit().foregroundStyle(.secondary)
-                                .frame(width: 56, alignment: .trailing)
-                        }
-                    }
-                    Toggle("Show in full-screen apps", isOn: $settings.notesShowInFullScreen)
+                SettingRow("Edge") {
+                    PillPicker(label: "Edge", values: [NotesEdge.left, .right], selection: $settings.notesEdge) { $0.rawValue.capitalized }
                 }
-                Section {
-                    Picker("Font", selection: $settings.notesFont) {
-                        ForEach(NotesFont.allCases) { Text($0.title).tag($0) }
-                    }
-                    LabeledContent("Size") {
-                        HStack {
-                            Slider(value: $settings.notesFontSize, in: AppSettings.notesFontSizes, step: 0.5)
-                            Text(String(format: "%.1f pt", settings.notesFontSize)).monospacedDigit().foregroundStyle(.secondary)
-                                .frame(width: 56, alignment: .trailing)
-                        }
-                    }
-                    Toggle("Format Markdown as you type", isOn: $settings.notesMarkdown)
-                } header: {
-                    Text("Writing")
-                } footer: {
-                    Text("Markdown and tasks stay plain text, so a note reads the same in any app.")
-                        .font(.caption).foregroundStyle(.secondary)
+                SettingRow("Place") {
+                    PillPicker(label: "Place", values: NotesPlacement.allCases, selection: $settings.notesPlacement, title: \.title)
                 }
-                Section("Shortcuts") {
-                    LabeledContent("New note") { ShortcutField(combo: $settings.newNoteHotKey, settings: settings) }
-                    LabeledContent("All notes") { ShortcutField(combo: $settings.allNotesHotKey, settings: settings) }
-                    LabeledContent("Archived notes") { ShortcutField(combo: $settings.archivedNotesHotKey, settings: settings) }
+                SettingRow("Screens") {
+                    PillPicker(label: "Screens", values: [true, false], selection: $settings.notesOnAllScreens) { $0 ? "All" : "Main only" }
                 }
-                Section("In a note") {
-                    NotesKeyList()
+                SettingRow("Wait before opening") {
+                    SettingSlider(label: "Wait before opening",
+                                  value: Binding(get: { Double(settings.notesHoverDelay) }, set: { settings.notesHoverDelay = Int($0) }),
+                                  range: 0...600, step: 50, shown: "\(settings.notesHoverDelay) ms")
                 }
+                SettingToggle("Show in full-screen apps", isOn: $settings.notesShowInFullScreen)
             }
-            Section {
-                LabeledContent("\(notes.notes.count) \(notes.notes.count == 1 ? "note" : "notes") on this Mac") {
-                    HStack {
-                        Button("Import…") { importNotes() }
-                        Button("Export…") { exportNotes() }
-                    }
+        }
+        if settings.notesEnabled {
+            SettingsGroup("Writing", footer: "Markdown and tasks stay plain text, so a note reads the same in any app.") {
+                SettingRow("Font") {
+                    PillPicker(label: "Font", values: NotesFont.allCases, selection: $settings.notesFont, title: \.title)
                 }
-            } footer: {
-                Text((message.value.map { $0 + " " } ?? "") + "Notes are kept in a file on this Mac, not encrypted; exported files aren't either.")
-                    .font(.caption).foregroundStyle(.secondary)
+                SettingRow("Size") {
+                    SettingSlider(label: "Size", value: $settings.notesFontSize, range: AppSettings.notesFontSizes, step: 0.5,
+                                  shown: String(format: "%.1f pt", settings.notesFontSize))
+                }
+                SettingToggle("Format Markdown as you type", isOn: $settings.notesMarkdown)
+            }
+            SettingsGroup("Shortcuts") {
+                SettingRow("New note") { ShortcutField(combo: $settings.newNoteHotKey, settings: settings) }
+                SettingRow("All notes") { ShortcutField(combo: $settings.allNotesHotKey, settings: settings) }
+                SettingRow("Archived notes") { ShortcutField(combo: $settings.archivedNotesHotKey, settings: settings) }
+            }
+            SettingsGroup("In a note") {
+                NotesKeyList().padding(.vertical, 6).settingsRow()
+            }
+        }
+        SettingsGroup("Your notes", footer: (message.value.map { $0 + " " } ?? "")
+                      + "Notes are kept in a file on this Mac, not encrypted; exported files aren't either.") {
+            SettingRow("\(notes.notes.count) \(notes.notes.count == 1 ? "note" : "notes") on this Mac") {
+                HStack(spacing: 6) {
+                    Button("Import…") { importNotes() }
+                    Button("Export…") { exportNotes() }
+                }
             }
         }
     }
@@ -1066,9 +1217,7 @@ private struct NotesKeyList: View {
                 HStack {
                     Text(row.0).font(.system(size: 12))
                     Spacer()
-                    Text(row.1).font(.system(size: 10.5, weight: .semibold, design: .rounded))
-                        .padding(.horizontal, 6).padding(.vertical, 2)
-                        .background(RoundedRectangle(cornerRadius: 5, style: .continuous).fill(Color.primary.opacity(0.07)))
+                    Text(row.1).font(.system(size: 11, weight: .semibold, design: .rounded)).foregroundStyle(.secondary)
                 }
             }
         }
@@ -1081,87 +1230,97 @@ private struct ShortcutsPage: View {
     @ObservedObject var settings: AppSettings
 
     var body: some View {
-        Form {
-            Section {
-                LabeledContent("Open PasteClip") { ShortcutField(combo: $settings.shelfHotKey, settings: settings) }
-                LabeledContent("Start or stop paste stack") { ShortcutField(combo: $settings.stackHotKey, settings: settings) }
-                LabeledContent("Paste next from stack") { ShortcutField(combo: $settings.pasteNextHotKey, settings: settings) }
-                LabeledContent("Copy text from screen") { ShortcutField(combo: $settings.captureTextHotKey, settings: settings) }
-                LabeledContent("Capture screen area") { ShortcutField(combo: $settings.screenshotHotKey, settings: settings) }
-                LabeledContent("Translate screen area") { ShortcutField(combo: $settings.translateScreenHotKey, settings: settings) }
-                LabeledContent("Float latest image") { ShortcutField(combo: $settings.floatImageKey, settings: settings) }
-                LabeledContent("Translate selection or clipboard") { ShortcutField(combo: $settings.translateHotKey, settings: settings) }
-                LabeledContent("New timer") { ShortcutField(combo: $settings.newTimerHotKey, settings: settings) }
-                LabeledContent("New note") { ShortcutField(combo: $settings.newNoteHotKey, settings: settings) }
-                LabeledContent("All notes") { ShortcutField(combo: $settings.allNotesHotKey, settings: settings) }
-                LabeledContent("Archived notes") { ShortcutField(combo: $settings.archivedNotesHotKey, settings: settings) }
-            } footer: {
-                Text("These work from any app, and come before the app's own shortcuts. Change or clear any that get in the way.")
-                    .font(.caption).foregroundStyle(.secondary)
-            }
-
-            Section {
-                LabeledContent("Next pinboard") { ShortcutField(combo: $settings.nextPinboardKey, settings: settings) }
-                LabeledContent("Previous pinboard") { ShortcutField(combo: $settings.previousPinboardKey, settings: settings) }
-                Picker("Quick paste", selection: $settings.quickPasteModifier) {
-                    ForEach([ModifierKey.command, .option, .control]) { Text("\($0.title) + 1…9").tag($0) }
+        SettingsGroup("Anywhere", footer: "These come before the front app's own shortcuts. Change or clear any that get in the way.") {
+            row("Open the shelf", $settings.shelfHotKey)
+            row("Start or stop paste stack", $settings.stackHotKey)
+            row("Paste next from stack", $settings.pasteNextHotKey)
+            row("Capture the screen", $settings.screenshotHotKey)
+            row("Copy text from the screen", $settings.captureTextHotKey)
+            row("Translate a screen area", $settings.translateScreenHotKey)
+            row("Translate selection or clipboard", $settings.translateHotKey)
+            if settings.aiEnabled { row("Ask AI about selected text", $settings.aiHotKey) }
+            row("Float latest image", $settings.floatImageKey)
+            row("New timer", $settings.newTimerHotKey)
+            row("New note", $settings.newNoteHotKey)
+            row("All notes", $settings.allNotesHotKey)
+            row("Archived notes", $settings.archivedNotesHotKey)
+        }
+        SettingsGroup("In the shelf") {
+            row("Next pinboard", $settings.nextPinboardKey)
+            row("Previous pinboard", $settings.previousPinboardKey)
+            SettingRow("Quick paste") {
+                PillPicker(label: "Quick paste", values: [ModifierKey.command, .option, .control], selection: $settings.quickPasteModifier) {
+                    "\($0.symbol) 1…9"
                 }
-                Picker("Paste as plain text", selection: $settings.plainTextModifier) {
-                    ForEach([ModifierKey.shift, .option]) { Text("\($0.title) + Return").tag($0) }
-                }
-            } footer: {
-                Text("These work while the shelf is open.").font(.caption).foregroundStyle(.secondary)
             }
-
-            Section {
-                HStack {
-                    Spacer()
-                    Button("Reset Shortcuts to Defaults…") {
-                        let alert = NSAlert()
-                        alert.messageText = "Reset all shortcuts?"
-                        alert.addButton(withTitle: "Reset")
-                        alert.addButton(withTitle: "Cancel")
-                        if alert.runModal() == .alertFirstButtonReturn { settings.resetShortcuts() }
-                    }
+            SettingRow("Paste as plain text") {
+                PillPicker(label: "Paste as plain text", values: [ModifierKey.shift, .option], selection: $settings.plainTextModifier) {
+                    "\($0.symbol) Return"
                 }
             }
         }
+        HStack {
+            Spacer()
+            Button("Reset Shortcuts to Defaults…") {
+                let alert = NSAlert()
+                alert.messageText = "Reset all shortcuts?"
+                alert.addButton(withTitle: "Reset")
+                alert.addButton(withTitle: "Cancel")
+                if alert.runModal() == .alertFirstButtonReturn { settings.resetShortcuts() }
+            }
+        }
+    }
+
+    private func row(_ title: String, _ combo: Binding<KeyCombo?>) -> some View {
+        SettingRow(title) { ShortcutField(combo: combo, settings: settings) }
     }
 }
 
-/// Field that records the next key combination pressed.
+/// A shortcut as the keys it's made of. A click records the next combination pressed.
 private struct ShortcutField: View {
     @Binding var combo: KeyCombo?
     let settings: AppSettings
     @StateObject private var recording = ViewState(false)
+    @StateObject private var hovering = ViewState(false)
     @StateObject private var monitor = ViewState<Any?>(nil)
 
     var body: some View {
-        HStack(spacing: 6) {
-            Text(recording.value ? "Type shortcut…" : combo?.display ?? "None")
-                .foregroundStyle(recording.value || combo == nil ? Color.secondary : Color.primary)
-                .frame(maxWidth: .infinity)
+        HStack(spacing: 8) {
             if let combo, !recording.value, combo.isUsedBySystem() {
                 Image(systemName: "exclamationmark.triangle.fill")
                     .foregroundStyle(.orange)
                     .help("macOS uses \(combo.display) too, so it won't reach PasteClip. Turn it off in System Settings → "
                           + "Keyboard → Keyboard Shortcuts, or pick another shortcut.")
             }
+            // To the left of the keys and always given its room, so nothing moves under the pointer.
             if combo != nil, !recording.value {
-                Button { combo = nil } label: { Image(systemName: "xmark") }
-                    .buttonStyle(.plain).foregroundStyle(.secondary)
-                    .help("Remove shortcut")
+                Button { combo = nil } label: {
+                    Image(systemName: "xmark.circle.fill").font(.system(size: 13)).frame(width: 22, height: 26).contentShape(Rectangle())
+                }
+                .buttonStyle(.plain).foregroundStyle(.tertiary)
+                .opacity(hovering.value ? 1 : 0)
+                .help("Remove shortcut").accessibilityLabel("Remove shortcut")
             }
+            Button { recording.value ? stop() : start() } label: {
+                Group {
+                    if recording.value {
+                        Text("Type shortcut…").font(.system(size: 12.5, weight: .medium)).foregroundStyle(.white)
+                            .padding(.horizontal, 12).frame(height: 27).background(Capsule().fill(Color.accentColor))
+                    } else if let combo {
+                        KeyCaps(keys: combo.caps)
+                    } else {
+                        Text("Add…").font(.system(size: 12.5, weight: .medium)).foregroundStyle(.secondary)
+                            .padding(.horizontal, 12).frame(height: 27).background(Capsule().fill(Color.primary.opacity(0.07)))
+                    }
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help(recording.value ? "Esc cancels" : "Click to change")
         }
-        .font(.system(size: 13, design: .rounded))
-        .padding(.horizontal, 10)
-        .frame(width: 170, height: 26)
-        .background(RoundedRectangle(cornerRadius: 6).fill(Color(nsColor: .controlBackgroundColor)))
-        .overlay(RoundedRectangle(cornerRadius: 6)
-            .strokeBorder(recording.value ? Color.accentColor : Color.primary.opacity(0.15),
-                          lineWidth: recording.value ? 2 : 1))
+        .frame(minHeight: 28)
         .contentShape(Rectangle())
-        .onTapGesture { recording.value ? stop() : start() }
+        .onHover { inside in withAnimation(.easeOut(duration: 0.12)) { hovering.value = inside } }
         .onDisappear(perform: stop)
     }
 

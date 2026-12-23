@@ -26,6 +26,22 @@ final class ImageEditors {
         return true
     }
 
+    /// Whether some picture has marks that aren't saved yet.
+    var hasUnsaved: Bool { open.values.contains { $0.model.hasChanges || $0.model.cropPending } }
+
+    /// Saves every picture being marked up, as closing its window does, then calls `done`.
+    func saveAll(_ done: @escaping () -> Void) {
+        let editors = Array(open.values)
+        guard !editors.isEmpty else { return done() }
+        editors.forEach { $0.finish(.save) }
+        // Each closes once its picture is saved; a picture that can't be isn't waited for forever.
+        func check(_ tries: Int) {
+            if open.isEmpty || tries == 0 { return done() }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { check(tries - 1) }
+        }
+        check(100)
+    }
+
     func edit(_ item: ClipItem) {
         if let controller = open[item.id] { return controller.show() }
         guard let url = store.editableURL(for: item),
@@ -125,6 +141,8 @@ final class ImageEditorController: NSObject, NSWindowDelegate {
             return
         }
         guard !finishing else { return }
+        // A crop drawn but not confirmed with Return is meant: Done, Copy and Float take it as shown.
+        if model.cropPending { model.applyCrop() }
         let result = store.item(withID: item.id) ?? item
         guard model.hasChanges else { return complete(action, with: result) }
         // The marked-up image is a new clip; the original is left alone. Drawing it at full size
@@ -317,7 +335,7 @@ final class ImageEditorModel: ObservableObject {
     @Published var marks: [Markup] = []
     /// The part of the image kept, in pixels; nil keeps all of it.
     @Published var crop: CGRect?
-    @Published private(set) var tool: MarkupTool = .arrow
+    @Published private(set) var tool: MarkupTool = .select
     @Published private(set) var color = 0
     @Published private(set) var size = 1
     @Published private(set) var filled = false
@@ -336,7 +354,7 @@ final class ImageEditorModel: ObservableObject {
     private var undoStack: [Snapshot] = [] { didSet { canUndo = !undoStack.isEmpty } }
     private var redoStack: [Snapshot] = [] { didSet { canRedo = !redoStack.isEmpty } }
     private var pending: Snapshot?
-    private var toolBeforeCrop: MarkupTool = .arrow
+    private var toolBeforeCrop: MarkupTool = .select
 
     init(renderer: MarkupRenderer) {
         self.renderer = renderer
@@ -351,6 +369,11 @@ final class ImageEditorModel: ObservableObject {
     }
 
     var hasChanges: Bool { marks != baseline || crop != nil }
+    /// The crop tool is out with an area other than the one already applied.
+    var cropPending: Bool {
+        guard tool == .crop, let draft = cropDraft?.integral.intersection(renderer.bounds), draft.width >= 2, draft.height >= 2 else { return false }
+        return draft != (crop ?? renderer.bounds)
+    }
 
     var selected: Markup? { selectedID.flatMap { id in marks.first { $0.id == id } } }
 
@@ -416,9 +439,14 @@ final class ImageEditorModel: ObservableObject {
         } else {
             cropDraft = nil
         }
-        if tool != .select, let selected, selected.kind != tool.kind { selectedID = nil }
+        // A tool is for something new: the mark there keeps its look, and isn't in the way.
+        if tool != .select { selectedID = nil }
         self.tool = tool
     }
+
+    /// Something was added: back to Select with it selected, to be put right. Few marks go on an
+    /// image, so another of the same kind is another press of its key. Not for the pen and highlighter.
+    func added() { choose(.select) }
 
     func applyCrop() {
         guard let draft = cropDraft?.integral.intersection(renderer.bounds), draft.width >= 2, draft.height >= 2 else { return }
@@ -507,6 +535,8 @@ final class MarkupCanvasView: NSView, NSTextFieldDelegate {
     private let overlay = MarkupOverlay()
     private var subscription: AnyCancellable?
     private var drag: Drag?
+    /// The mark being dragged was just put down (a number), rather than one already there.
+    private var placing = false
     /// The mark being drawn, before it's added.
     private var draft: Markup?
     private var textField: NSTextField?
@@ -785,6 +815,7 @@ final class MarkupCanvasView: NSView, NSTextFieldDelegate {
             model.beginChange()
             model.marks.append(mark)
             model.selectedID = mark.id
+            placing = true
             drag = .moving(id: mark.id, last: p)
         default:
             guard let kind = model.tool.kind else { return }
@@ -854,11 +885,18 @@ final class MarkupCanvasView: NSView, NSTextFieldDelegate {
         case .drawing:
             if let mark = draft, isBigEnough(mark) {
                 model.change { model.marks.append(mark) }
-                model.selectedID = mark.id
+                // Writing and highlighting take several strokes: the pen stays in hand, and the last
+                // stroke isn't selected, or the next one starting on it would move it instead.
+                if mark.kind != .pen, mark.kind != .highlighter {
+                    model.selectedID = mark.id
+                    model.added()
+                }
             }
             draft = nil
         case .moving, .resizing, .scaling:
             model.endChange()
+            if placing { model.added() }
+            placing = false
         case .cropNew, .cropResize:
             // A click without a drag keeps the crop there was.
             if let crop = model.cropDraft, crop.width * scale < 4 || crop.height * scale < 4 {
@@ -978,6 +1016,7 @@ final class MarkupCanvasView: NSView, NSTextFieldDelegate {
                 model.selectedID = nil
             } else {
                 model.marks[i].text = text
+                model.added()
             }
         }
         model.endChange()
@@ -1023,7 +1062,13 @@ struct ImageEditorView: View {
         ZStack {
             CanvasHost(canvas: canvas)
             VStack(spacing: 0) {
-                toolbar.padding(.top, 9)
+                // In the middle where the window is wide enough to keep clear of its buttons,
+                // else a little to the right of them.
+                ViewThatFits(in: .horizontal) {
+                    toolbar.padding(.horizontal, 84)
+                    toolbar.padding(.leading, 84).padding(.trailing, 12)
+                }
+                .padding(.top, 9)
                 Spacer()
                 bottomBar.padding(.horizontal, 14).padding(.bottom, 14)
             }
@@ -1142,6 +1187,7 @@ struct ImageEditorView: View {
         if model.tool == .crop { return "Drag to crop · ↩ Apply · Esc Cancel" }
         if model.editingTextID != nil { return "↩ Done · ⌥↩ New line" }
         if model.selectedID != nil { return "Drag to move · ⌫ Delete · 1–6 Colour" }
+        if model.tool == .select { return "Pick a tool, or click a mark to change it · Esc Save and close" }
         return "⇧ Straight lines and squares · Esc Save and close"
     }
 }

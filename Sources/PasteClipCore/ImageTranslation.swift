@@ -85,8 +85,10 @@ public enum ImageTranslation {
             } else if line.quad.count == 4 {
                 let p = line.quad.map { CGPoint(x: $0.x * size.width, y: (1 - $0.y) * size.height) }
                 let angle = atan2(p[1].y - p[0].y, p[1].x - p[0].x)
-                if abs(angle) > 0.05 {
-                    let width = hypot(p[1].x - p[0].x, p[1].y - p[0].y), height = hypot(p[3].x - p[0].x, p[3].y - p[0].y)
+                let width = hypot(p[1].x - p[0].x, p[1].y - p[0].y), height = hypot(p[3].x - p[0].x, p[3].y - p[0].y)
+                // A short word's corners come out a pixel or two uneven (the tail of "Billing"),
+                // which is an angle but no turn: one end has to be clearly higher than the other.
+                if abs(angle) > 0.05, abs(sin(angle)) * width > height * 0.3 {
                     let centre = CGPoint(x: p.map(\.x).reduce(0, +) / 4, y: p.map(\.y).reduce(0, +) / 4)
                     row.rect = CGRect(x: centre.x - width / 2, y: centre.y - height / 2, width: width, height: height)
                     row.angle = angle
@@ -97,11 +99,22 @@ public enum ImageTranslation {
         .filter { !$0.text.isEmpty }
         .sorted { ($0.rect.minY, $0.rect.minX) < ($1.rect.minY, $1.rect.minX) }
 
+        /// Vision sometimes ends a paragraph where a sentence ends with its line. The next line is
+        /// still of that paragraph when the two are long, set to the same width, and as close as
+        /// lines of a paragraph are; a list's entry isn't.
+        func wrapsOn(_ last: Row, _ row: Row) -> Bool {
+            guard let a = last.region, let b = row.region, !last.vertical, !row.vertical else { return false }
+            let h = last.rect.height, full = max(areas[a].width, areas[b].width)
+            return last.text.count >= (last.closeSet ? 20 : 45) && last.rect.width >= full * 0.93 && row.rect.width >= full * 0.4
+                && last.closeSet == row.closeSet && row.rect.minY - last.rect.maxY < h * 0.75
+                && row.text.range(of: #"^([•·‣◦▪*\-–—☐✓]|\d+[.)])"#, options: .regularExpression) == nil
+        }
+
         var groups: [[Row]] = []
         for row in rows {
             let joins: ([Row]) -> Bool = { group in
                 guard let last = group.last, row.angle == 0, last.angle == 0, row.vertical == last.vertical else { return false }
-                if let a = row.region, let b = last.region, a != b { return false }
+                if let a = row.region, let b = last.region, a != b, !wrapsOn(last, row) { return false }
                 if row.vertical {
                     // The next column along: as wide, beside the others, overlapping them down the page.
                     let union = group.dropFirst().reduce(group[0].rect) { $0.union($1.rect) }
@@ -122,12 +135,15 @@ public enum ImageTranslation {
                     && !(last.text.last.map { ".!?。！？:：".contains($0) } ?? false)
                 // A wrapped sentence goes on in lower case (or after a comma or hyphen); the next
                 // entry of a list starts with a capital. Chinese and Japanese have no case to go by.
-                let continues = last.closeSet || row.closeSet || row.text.first?.isLowercase == true
+                let continues = last.closeSet && row.closeSet || row.text.first?.isLowercase == true
                     || last.text.hasSuffix(",") || last.text.hasSuffix("-")
                 // Vision saying it's one paragraph stands in for either sign, and for both when
                 // the lines are centred (a title over two lines); left-aligned short lines in
                 // one of its paragraphs may still be a menu.
-                let carriesOn = centred || (sameRegion ? ranOn || continues : ranOn && continues)
+                // A long line as wide as its paragraph was wrapped there, even when a sentence
+                // happens to end with it.
+                let wrapped = row.region != nil && last.region != nil && wrapsOn(last, row)
+                let carriesOn = centred || wrapped || (sameRegion ? ranOn || continues : ranOn && continues)
                 return sameSize && (leftAligned || centred) && carriesOn && gap > -h * 0.3 && gap < h * 0.9
             }
             if let i = groups.lastIndex(where: joins) {
@@ -217,7 +233,8 @@ public enum ImageTranslation {
         let colours = blocks.map { pixels.colours(around: $0) }
 
         var placed: [Int: Placed] = [:]
-        var fits: [Int: (room: CGFloat, tallest: CGFloat, alignsRight: Bool)] = [:]
+        var fits: [Int: (room: CGFloat, tallest: CGFloat, side: Side)] = [:]
+        var wrapped: Set<Int> = []
         for (i, block) in blocks.enumerated() where i < translations.count {
             let text = translations[i].trimmingCharacters(in: .whitespacesAndNewlines)
             guard !text.isEmpty else { continue }
@@ -234,35 +251,43 @@ public enum ImageTranslation {
             let next = others.filter { $0.bounds.minX >= block.rect.maxX - 1
                 && $0.bounds.minY < block.rect.maxY && $0.bounds.maxY > block.rect.minY }.map(\.bounds.minX).min()
             let edge = pixels.edge(rightOf: block, background: colours[i].background)
-            // Labels lined up on their right edges (as beside a form's fields) stay that way,
-            // growing to the left, up to the block before them on their row.
-            let alignsRight = block.lineCount == 1 && others.contains {
-                abs($0.rect.maxX - block.rect.maxX) < block.lineHeight * 0.4
-                    && abs($0.rect.minX - block.rect.minX) > block.lineHeight * 0.5
-                    && abs($0.rect.midY - block.rect.midY) < block.lineHeight * 8
-            }
             let previous = others.filter { $0.bounds.maxX <= block.rect.minX + 1
                 && $0.bounds.minY < block.rect.maxY && $0.bounds.maxY > block.rect.minY }.map(\.bounds.maxX).max()
-            let room = alignsRight
-                ? max(block.rect.maxX - (previous ?? 0) - block.lineHeight * 0.5, block.rect.width)
-                : max(min(next ?? CGFloat(width), edge) - block.lineHeight * 0.5 - block.rect.minX, block.rect.width)
+            let button = pixels.button(around: block)
+            let side = Self.side(of: block, among: others, button: button)
+            let left = max(previous ?? 0, side == .centre ? button?.minX ?? 0 : 0) + block.lineHeight * 0.5
+            let right = min(next ?? CGFloat(width), side == .centre ? button?.maxX ?? edge : edge) - block.lineHeight * 0.5
+            let room: CGFloat
+            switch side {
+            case .left: room = max(right - block.rect.minX, block.rect.width)
+            case .right: room = max(block.rect.maxX - left, block.rect.width)
+            case .centre: room = max(2 * min(block.rect.midX - left, right - block.rect.midX), block.rect.width)
+            }
             // How tall a line may be without reaching the lines above and below it: the distance
             // between the middles of neighbouring lines, which is even down a list where
             // Vision's boxes aren't.
             let pitches = others.filter { overlapsColumn($0) && abs($0.bounds.midY - block.rect.midY) > block.lineHeight * 0.5 }
                 .map { abs($0.bounds.midY - block.rect.midY) }
             let tallest = max(min(block.lineHeight * 1.6, pitches.min() ?? .greatestFiniteMagnitude), block.lineHeight * 0.9)
-            fits[i] = (room, tallest, alignsRight)
-            placed[i] = place(text, over: block, room: room, tallest: tallest, colours: colours[i], alignsRight: alignsRight)
+            fits[i] = (room, tallest, side)
+            // A sentence too long for its line goes on to a second one where there's nothing under
+            // it, rather than shrinking to a size that's hard to read.
+            if block.lineCount == 1, side == .left, text.count >= 30,
+               let twoLines = placeWrapped(text, over: block, room: room, colours: colours[i], pixels: pixels) {
+                placed[i] = twoLines
+                wrapped.insert(i)
+                continue
+            }
+            placed[i] = place(text, over: block, room: room, tallest: tallest, colours: colours[i], side: side)
         }
         // Lines of one list come out one size: the smallest any of them needed.
         let lists = listGroups(blocks)
-        for (i, item) in placed where fits[i] != nil && blocks[i].lineCount == 1 {
-            let smallest = placed.filter { lists[$0.key] == lists[i] }.map(\.value.size).min() ?? item.size
+        for (i, item) in placed where fits[i] != nil && blocks[i].lineCount == 1 && !wrapped.contains(i) {
+            let smallest = placed.filter { lists[$0.key] == lists[i] && !wrapped.contains($0.key) }.map(\.value.size).min() ?? item.size
             guard smallest < item.size, let fit = fits[i] else { continue }
             let text = translations[i].trimmingCharacters(in: .whitespacesAndNewlines)
             placed[i] = place(text, over: blocks[i], room: fit.room, tallest: fit.tallest, colours: colours[i],
-                              alignsRight: fit.alignsRight, size: smallest)
+                              side: fit.side, size: smallest)
         }
 
         // Every block's letters out first, then every text, so no erasing takes out another's text.
@@ -322,6 +347,29 @@ public enum ImageTranslation {
         return blocks.indices.map(root)
     }
 
+    /// The edge a line keeps when its translation is longer or shorter.
+    enum Side { case left, right, centre }
+
+    /// Which edge a line was set by: its own left edge when a line near it starts there too, the
+    /// middle of its button, its right edge when lines near it end there (as labels beside a
+    /// form's fields, or values down a list), or the middle it shares with a line near it.
+    static func side(of block: TextBlock, among others: [TextBlock], button: CGRect?) -> Side {
+        guard block.lineCount == 1 else { return .left }
+        let h = block.lineHeight
+        // Plainly in the middle of a button, whatever happens to start above it.
+        if let button, abs((block.rect.minX - button.minX) - (button.maxX - block.rect.maxX)) <= max(h * 0.25, 4) { return .centre }
+        let near = others.filter {
+            $0.angle == 0 && !$0.vertical && abs($0.rect.midY - block.rect.midY) < h * 8 && abs($0.rect.midY - block.rect.midY) > h * 0.5
+        }
+        let slack = h * 0.4
+        if near.contains(where: { abs($0.rect.minX - block.rect.minX) < slack && abs($0.rect.maxX - block.rect.maxX) > slack }) { return .left }
+        if button != nil { return .centre }
+        if near.contains(where: { abs($0.rect.maxX - block.rect.maxX) < slack && abs($0.rect.minX - block.rect.minX) > h * 0.5 }) { return .right }
+        if near.contains(where: { abs($0.rect.midX - block.rect.midX) < h * 0.3 && abs($0.rect.midY - block.rect.midY) < h * 4
+            && abs($0.rect.minX - block.rect.minX) > h * 0.5 }) { return .centre }
+        return .left
+    }
+
     /// A translation laid out over its block, ready to draw.
     private struct Placed {
         var size: CGFloat
@@ -337,7 +385,7 @@ public enum ImageTranslation {
     /// A paragraph wraps within its own width, smaller until it fits, and only past that runs
     /// wider, then below.
     private static func place(_ text: String, over block: TextBlock, room: CGFloat, tallest: CGFloat,
-                              colours: Colours, alignsRight: Bool = false, size given: CGFloat? = nil) -> Placed {
+                              colours: Colours, side: Side = .left, size given: CGFloat? = nil) -> Placed {
         let colour = NSColor(cgColor: colours.text) ?? .black
         let style = NSMutableParagraphStyle()
         style.lineBreakMode = .byWordWrapping
@@ -359,7 +407,12 @@ public enum ImageTranslation {
             // Still too long at the smallest size: squeezed sideways, to no less than 70%.
             let squeeze = natural.width > room ? max(room / natural.width, 0.7) : 1
             let width = natural.width * squeeze
-            let x = alignsRight ? block.rect.maxX - width : block.rect.minX
+            let x: CGFloat
+            switch side {
+            case .left: x = block.rect.minX
+            case .right: x = block.rect.maxX - width
+            case .centre: x = block.rect.midX - width / 2
+            }
             let drawn = CGRect(x: x, y: block.rect.midY - natural.height / 2, width: width, height: natural.height)
             return Placed(size: size, area: block.rect.union(drawn)) { ctx in
                 ctx.saveGState()
@@ -393,10 +446,44 @@ public enum ImageTranslation {
             width = room
             measured = measure(size)
         }
+        // Fewer lines than there's height for: as far apart as the original's were.
+        let line = (("Ag" as NSString).size(withAttributes: attributes(size))).height
+        let lines = (measured.height / line).rounded()
+        if lines > 1, block.lineCount > 1 {
+            let pitch = (block.rect.height - block.lineHeight * 1.2) / CGFloat(block.lineCount - 1)
+            style.lineSpacing = max(0, min(pitch - line, (block.rect.height - measured.height) / (lines - 1)))
+            measured = measure(size)
+        }
         let frame = CGRect(x: block.rect.minX, y: block.rect.minY, width: width, height: measured.height + 1)
         return Placed(size: size, area: block.rect.union(frame)) { _ in
             (text as NSString).draw(with: frame, options: [.usesLineFragmentOrigin], attributes: attributes(size))
         }
+    }
+
+    /// A line's translation over two lines, the first in the original's place, when it would
+    /// otherwise have to shrink much and the space below is empty; nil when it needn't or it isn't.
+    private static func placeWrapped(_ text: String, over block: TextBlock, room: CGFloat, colours: Colours, pixels: Pixels) -> Placed? {
+        let string = text.replacingOccurrences(of: "\n", with: " ") as NSString
+        let weight: NSFont.Weight = colours.bold ? .bold : .regular
+        func attributes(_ size: CGFloat) -> [NSAttributedString.Key: Any] {
+            [.font: NSFont.systemFont(ofSize: size, weight: weight), .foregroundColor: NSColor(cgColor: colours.text) ?? .black]
+        }
+        guard string.size(withAttributes: attributes(block.lineHeight * 0.85)).width > room else { return nil }
+        for share in [1, 0.94, 0.88, 0.82] as [CGFloat] {
+            let size = block.lineHeight * share
+            let line = string.size(withAttributes: attributes(size)).height
+            let height = string.boundingRect(with: CGSize(width: room, height: .greatestFiniteMagnitude),
+                                             options: [.usesLineFragmentOrigin], attributes: attributes(size)).height
+            guard height < line * 2.5 else { continue }
+            let frame = CGRect(x: block.rect.minX, y: block.rect.midY - line / 2, width: room, height: height + 1)
+            let below = CGRect(x: frame.minX, y: block.rect.maxY + block.lineHeight * 0.2, width: room,
+                               height: frame.maxY + block.lineHeight * 0.15 - block.rect.maxY - block.lineHeight * 0.2)
+            guard pixels.isEmpty(below, background: colours.background) else { continue }
+            return Placed(size: size, area: block.rect.union(frame)) { _ in
+                string.draw(with: frame, options: [.usesLineFragmentOrigin], attributes: attributes(size))
+            }
+        }
+        return nil
     }
 
     /// Lays out the translation of a turned line or of vertical Chinese or Japanese. A turned
@@ -542,6 +629,47 @@ public enum ImageTranslation {
             return CGFloat(edge)
         }
 
+        /// Whether there's nothing in `rect`, all of it the background's colour (or shading slowly from it).
+        func isEmpty(_ rect: CGRect, background: CGColor) -> Bool {
+            guard let c = background.components, c.count >= 3, rect.minX >= 0, rect.minY >= 0,
+                  rect.maxX <= CGFloat(width), rect.maxY <= CGFloat(height) else { return false }
+            for y in stride(from: Int(rect.minY), to: Int(rect.maxY), by: 2) {
+                var before: (CGFloat, CGFloat, CGFloat)?
+                for x in stride(from: Int(rect.minX), to: Int(rect.maxX), by: 2) {
+                    guard let p = rgb(x, y) else { return false }
+                    if Self.apart(p, (c[0], c[1], c[2])) > 0.25 { return false }
+                    if let before, Self.apart(p, before) > 0.05 { return false }
+                    before = p
+                }
+            }
+            return true
+        }
+
+        private static func apart(_ a: (CGFloat, CGFloat, CGFloat), _ b: (CGFloat, CGFloat, CGFloat)) -> CGFloat {
+            sqrt(pow(a.0 - b.0, 2) + pow(a.1 - b.1, 2) + pow(a.2 - b.2, 2))
+        }
+
+        /// The button a line is in the middle of, from side to side: its colour changes sharply
+        /// (an edge or an outline, not a gradient) as far to the left of the text as to the right.
+        func button(around block: TextBlock) -> CGRect? {
+            let r = block.rect, y = Int(r.midY), reach = Int(block.lineHeight * 6)
+            func distance(from start: Int, by step: Int) -> Int? {
+                var before = [rgb(start, y), rgb(start + step, y)]
+                for i in 2..<max(reach, 3) {
+                    guard let p = rgb(start + step * i, y), let q = before[i % 2] else { return nil }
+                    if Self.apart(p, q) > 0.07 { return i }
+                    before[i % 2] = p
+                }
+                return nil
+            }
+            // Vision's box may cut a letter's edge: start a little outside it.
+            let gap = max(2, Int(block.lineHeight * 0.15))
+            guard let left = distance(from: Int(r.minX) - gap, by: -1), let right = distance(from: Int(r.maxX) + gap, by: 1),
+                  CGFloat(min(left, right)) > block.lineHeight * 0.25,
+                  CGFloat(abs(left - right)) <= max(block.lineHeight * 0.45, CGFloat(max(left, right)) * 0.2) else { return nil }
+            return CGRect(x: r.minX - CGFloat(gap + left), y: r.minY, width: r.width + CGFloat(2 * gap + left + right), height: r.height)
+        }
+
         /// Takes a block's letters out and fills where they were from the pixels around them, so
         /// a photo, gradient or texture behind the text carries on under the translation (a patch
         /// of one colour over it looked pasted on). The background is a gradient fitted to a ring
@@ -553,21 +681,22 @@ public enum ImageTranslation {
             let inner = block.rect.insetBy(dx: -pad, dy: -pad)
             let ringWidth: CGFloat = 3
             let ring = inner.insetBy(dx: -ringWidth, dy: -ringWidth)
+            let band = ring.insetBy(dx: -block.lineHeight * 0.45, dy: -block.lineHeight * 0.45)
             let turn = CGAffineTransform(translationX: block.rect.midX, y: block.rect.midY).rotated(by: block.angle)
                 .translatedBy(x: -block.rect.midX, y: -block.rect.midY)
             let back = turn.inverted()
-            let area = ring.applying(turn).integral.intersection(CGRect(x: 0, y: 0, width: width, height: height))
+            let area = band.applying(turn).integral.intersection(CGRect(x: 0, y: 0, width: width, height: height))
             guard !area.isNull, area.width > 2, area.height > 2 else { return }
             let x0 = Int(area.minX), y0 = Int(area.minY), w = Int(area.width), h = Int(area.height)
 
-            // Where each pixel is: 0 outside, 1 in the ring, 2 in the block.
+            // Where each pixel is: 0 outside, 1 in the ring, 2 in the block, 3 a little further out.
             var zone = [UInt8](repeating: 0, count: w * h)
             var colour = [SIMD3<Double>](repeating: .zero, count: w * h)
             for y in 0..<h {
                 for x in 0..<w {
                     let i = y * w + x
                     let p = CGPoint(x: CGFloat(x0 + x) + 0.5, y: CGFloat(y0 + y) + 0.5).applying(back)
-                    zone[i] = inner.contains(p) ? 2 : ring.contains(p) ? 1 : 0
+                    zone[i] = inner.contains(p) ? 2 : ring.contains(p) ? 1 : band.contains(p) ? 3 : 0
                     if let c = rgb(x0 + x, y0 + y) { colour[i] = SIMD3(Double(c.0), Double(c.1), Double(c.2)) }
                 }
             }
@@ -602,10 +731,31 @@ public enum ImageTranslation {
                 for i in missing.indices where missing[i] {
                     for (dx, dy) in neighbours {
                         let x = i % w + dx, y = i / w + dy
-                        if x >= 0, y >= 0, x < w, y < h, zone[y * w + x] != 0 { grown[y * w + x] = true }
+                        if x >= 0, y >= 0, x < w, y < h, zone[y * w + x] == 1 || zone[y * w + x] == 2 { grown[y * w + x] = true }
                     }
                 }
                 missing = grown
+            }
+            // What a word sits on (the shaded box of a piece of code) goes with it whole, when it
+            // ends within the band: half of it left behind looked like a stray line.
+            var seen = missing
+            for start in missing.indices where missing[start] && zone[start] != 3 {
+                var piece: [Int] = [], open = [start], ends = true
+                while let i = open.popLast() {
+                    for (dx, dy) in neighbours {
+                        let x = i % w + dx, y = i / w + dy
+                        guard x >= 0, y >= 0, x < w, y < h, zone[y * w + x] != 0 else {
+                            if zone[i] == 3 { ends = false }
+                            continue
+                        }
+                        let j = y * w + x
+                        guard !seen[j], zone[j] != 2, distance(colour[j], predicted(j)) > max(0.05, noise * 3) else { continue }
+                        seen[j] = true
+                        piece.append(j)
+                        open.append(j)
+                    }
+                }
+                if ends { for i in piece { missing[i] = true } }
             }
             let filled = missing.indices.filter { missing[$0] }
             guard !filled.isEmpty else { return }
@@ -747,17 +897,64 @@ public enum ImageTranslation {
                 text = (strongest.map(\.colour.0).reduce(0, +) / n, strongest.map(\.colour.1).reduce(0, +) / n,
                         strongest.map(\.colour.2).reduce(0, +) / n)
             }
-            let stroke = strokeWidth(in: block, background: background) / max(block.lineHeight, 1)
-            // Small letters, and Chinese and Japanese ones, which pack strokes close together,
-            // need thicker strokes still to count as bold.
-            let dense = block.lineHeight < 24 || block.text.unicodeScalars.contains { (0x3040...0x9FFF).contains($0.value) }
             return Colours(background: CGColor(srgbRed: background.0, green: background.1, blue: background.2, alpha: 1),
                            text: CGColor(srgbRed: text.0, green: text.1, blue: text.2, alpha: 1),
-                           bold: stroke > (dense ? 0.21 : Self.boldStroke))
+                           bold: isBold(block, background: background, text: text))
         }
 
-        /// Stroke width, as a share of the line's height, above which letters read as bold.
-        static let boldStroke: CGFloat = 0.155
+        /// Whether a block's letters are bold: how thick their strokes are and how much of their line
+        /// they cover, set against the same letters drawn regular and bold. (Fixed limits don't
+        /// work: small letters have thick strokes for their size, kanji cover more than kana, and a
+        /// browser draws every weight thinner than AppKit does.)
+        func isBold(_ block: TextBlock, background: (CGFloat, CGFloat, CGFloat), text: (CGFloat, CGFloat, CGFloat)) -> Bool {
+            guard block.lineHeight >= 5, block.lineHeight < 400 else { return false }
+            let sample = String(block.text.prefix(24))
+            func weight(_ bold: Bool) -> (stroke: CGFloat, ink: CGFloat)? {
+                let attributes: [NSAttributedString.Key: Any] = [
+                    .font: NSFont.systemFont(ofSize: block.lineHeight, weight: bold ? .bold : .regular), .foregroundColor: NSColor.black]
+                let size = (sample as NSString).size(withAttributes: attributes)
+                let width = Int(size.width) + 8, height = Int(size.height) + 8
+                guard let ctx = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width * 4,
+                                          space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue),
+                      let data = ctx.data else { return nil }
+                ctx.setFillColor(CGColor(srgbRed: 1, green: 1, blue: 1, alpha: 1))
+                ctx.fill(CGRect(x: 0, y: 0, width: width, height: height))
+                NSGraphicsContext.saveGraphicsState()
+                NSGraphicsContext.current = NSGraphicsContext(cgContext: ctx, flipped: false)
+                (sample as NSString).draw(at: NSPoint(x: 4, y: 4), withAttributes: attributes)
+                NSGraphicsContext.restoreGraphicsState()
+                let drawn = Pixels(data: data.assumingMemoryBound(to: UInt8.self), width: width, height: height, bytesPerRow: width * 4)
+                let line = TextBlock(text: sample, rect: CGRect(x: 4, y: 4, width: size.width, height: size.height),
+                                     lineHeight: block.lineHeight, lineCount: 1)
+                return (drawn.strokeWidth(in: line, background: (1, 1, 1)), drawn.ink(in: line, background: (1, 1, 1), text: (0, 0, 0)))
+            }
+            guard let regular = weight(false), let bold = weight(true), bold.ink > regular.ink else { return false }
+            // 0 where the regular letters are, 1 where the bold ones are.
+            func place(_ value: CGFloat, _ from: CGFloat, _ to: CGFloat) -> CGFloat {
+                to > from ? min(max((value - from) / (to - from), -1), 1.5) : 0
+            }
+            let stroke = place(strokeWidth(in: block, background: background), regular.stroke, bold.stroke)
+            let ink = place(ink(in: block, background: background, text: text), regular.ink, bold.ink)
+            return (stroke + ink) / 2 > 0.38
+        }
+
+        /// How much of the first line its letters cover, soft edges counting in part.
+        func ink(in block: TextBlock, background: (CGFloat, CGFloat, CGFloat), text: (CGFloat, CGFloat, CGFloat)) -> CGFloat {
+            let full = Self.apart(text, background)
+            guard full > 0.05 else { return 0 }
+            let r = block.rect, h = block.lineHeight
+            let middle = block.lineCount == 1 ? r.midY : r.minY + h * 0.6
+            var sum: CGFloat = 0, count: CGFloat = 0
+            let step = max(1, Int(r.width / 600))
+            for y in Int(middle - h * 0.4)...Int(middle + h * 0.4) {
+                for x in stride(from: Int(r.minX), through: Int(r.maxX), by: step) {
+                    guard let p = rgb(x, y) else { continue }
+                    sum += min(1, Self.apart(p, background) / full)
+                    count += 1
+                }
+            }
+            return count > 0 ? sum / count : 0
+        }
 
         /// How thick the letters' strokes are: the middle length of the runs of letter pixels
         /// across a few rows through the first line.
@@ -785,7 +982,7 @@ public enum ImageTranslation {
     // MARK: Languages
 
     /// The language of a block, one of `allowed` (the languages text is read in, from Settings →
-    /// Text Recognition), to send it with others in the same language (a service guesses one
+    /// Screenshots), to send it with others in the same language (a service guesses one
     /// language per request) and to leave alone what's already in the target. Nil for a block
     /// with no letters (a number, a price), which stays as it is.
     public static func language(of text: String, allowed: [String]) -> String? {
