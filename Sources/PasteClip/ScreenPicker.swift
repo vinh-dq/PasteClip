@@ -1,4 +1,5 @@
 import AppKit
+import PasteClipCore
 @preconcurrency import ScreenCaptureKit
 import SwiftUI
 
@@ -59,8 +60,15 @@ final class ScreenPicker: @unchecked Sendable {
     private var completion: ((PickedScreenshot?) -> Void)?
     private var dragStart: NSPoint?
     private var dragCurrent: NSPoint?
-    private var hovered: WindowInfo?
+    private var hovered: ScreenWindow?
     private var shareable: [CGWindowID: SCWindow] = [:]
+    /// What could be picked when the shortcut was pressed, front to back. A popup or menu that has
+    /// closed since, as the picker took the keyboard, is still in the frozen picture.
+    private var pickable: [ScreenWindow] = []
+    /// PasteClip's windows on screen when the shortcut was pressed, which a scroll capture keeps.
+    private var ownShown: Set<CGWindowID> = []
+    /// Told apart from an earlier one, whose popups may still be being looked at.
+    private var session = 0
     private var scrollCapture: ScrollCapture?
     private var frontApp: NSRunningApplication?
     /// Each screen as it was when the shortcut was pressed; Area and Window cut their picture from
@@ -68,34 +76,73 @@ final class ScreenPicker: @unchecked Sendable {
     private var frozen: [(frame: NSRect, scale: CGFloat, image: CGImage)] = []
     var sharingType = NSWindow.SharingType.readOnly
 
-    private struct WindowInfo {
-        let id: CGWindowID
-        let frame: NSRect
-        let owner: String
-    }
-
     var mode: PickMode { model.mode }
 
-    func start(_ completion: @escaping (PickedScreenshot?) -> Void) {
+    /// `hiding` stay out of the pictures (the card about the last screenshot). `frozen` is called
+    /// once the screens are pictured, just before the picker covers them.
+    func start(hiding hidden: Set<CGWindowID> = [], frozen onFrozen: @escaping () -> Void = {},
+               _ completion: @escaping (PickedScreenshot?) -> Void) {
         self.completion = completion
         model.mode = .area
         frontApp = NSWorkspace.shared.frontmostApplication
         frozen = []
+        session += 1
+        let session = session
         let screens = NSScreen.screens
+        let own = NSApp.windows.filter(\.isVisible)
+        ownShown = Set(own.compactMap(\.cgWindowID)).subtracting(hidden)
+        // Its glows aren't something to pick. (Letting the pointer through tells nothing: the timers
+        // and notes do that whenever it isn't over them.)
+        let ownPickable = Set(own.filter { !($0 is HaloWindow) }.compactMap(\.cgWindowID)).subtracting(hidden)
+        let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
+        pickable = ScreenWindow.pickable(from: list, own: getpid(), ownShown: ownPickable, screens: screens.map { Self.flipped($0.frame) })
+        let popups = pickable.filter { $0.layer > 0 }
         Task {
-            // Freeze every screen first, before anything of ours is on it.
+            // Freeze every screen first, before anything of the picker's is on it.
+            let content = await ScreenGrabber.content()
             var shots: [(frame: NSRect, scale: CGFloat, image: CGImage)] = []
             for screen in screens {
-                if let image = await ScreenGrabber.screen(screen) { shots.append((screen.frame, screen.backingScaleFactor, image)) }
+                if let image = await ScreenGrabber.region(screen.frame, hiding: .windows(hidden), in: content)?.grab() {
+                    shots.append((screen.frame, screen.backingScaleFactor, image))
+                }
             }
-            let content = try? await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: true)
             let windows = Dictionary(content?.windows.map { ($0.windowID, $0) } ?? [], uniquingKeysWith: { a, _ in a })
             DispatchQueue.main.async {
                 self.shareable = windows
                 self.frozen = shots
+                onFrozen()
                 self.present()
             }
+            await self.outline(popups, windows, session: session)
         }
+    }
+
+    /// Finds what shows of each popup, a picture of each at a time: many keep see-through room
+    /// around themselves, which isn't to be picked. Until it's known, a popup's frame stands in.
+    private func outline(_ popups: [ScreenWindow], _ windows: [CGWindowID: SCWindow], session: Int) async {
+        for popup in popups {
+            guard let window = windows[popup.id], let image = await ScreenGrabber.window(window, scale: 1).grab() else { continue }
+            let shape = WindowShape(image)
+            // Nothing to see of one that's closing or fading out as the picker comes up says
+            // nothing about the frozen picture, where it was still whole: its frame stands.
+            if shape == nil, !Self.isFullyShown(popup.id) { continue }
+            DispatchQueue.main.async {
+                guard session == self.session, let i = self.pickable.firstIndex(where: { $0.id == popup.id }) else { return }
+                if let shape { self.pickable[i].shape = shape } else { self.pickable.remove(at: i) }
+                if self.mode == .window { self.hover(at: NSEvent.mouseLocation) }
+            }
+        }
+    }
+
+    private static func isFullyShown(_ id: CGWindowID) -> Bool {
+        let info = (CGWindowListCopyWindowInfo([.optionIncludingWindow], id) as? [[String: Any]])?.first
+        return info?[kCGWindowIsOnscreen as String] as? Bool == true && info?[kCGWindowAlpha as String] as? Double ?? 0 > 0.99
+    }
+
+    /// Between AppKit's coordinates (from the bottom left of the main screen) and Quartz's (from
+    /// its top left); the same sum either way.
+    private static func flipped(_ rect: CGRect) -> CGRect {
+        CGRect(x: rect.minX, y: (NSScreen.screens.first?.frame.height ?? 0) - rect.maxY, width: rect.width, height: rect.height)
     }
 
     private func present() {
@@ -125,7 +172,7 @@ final class ScreenPicker: @unchecked Sendable {
     // MARK: - What the views draw
 
     /// The part left undimmed: the area being dragged, or the window under the pointer.
-    var hole: NSRect? { selection ?? (mode == .window ? hovered?.frame : nil) }
+    var hole: NSRect? { selection ?? (mode == .window ? hovered.map { Self.flipped($0.visibleFrame) } : nil) }
     var holeLabel: String? {
         if let selection { return "\(Int(selection.width)) × \(Int(selection.height))" }
         if mode == .window, let hovered { return hovered.owner }
@@ -173,8 +220,12 @@ final class ScreenPicker: @unchecked Sendable {
 
     func mouseMoved(_ point: NSPoint) {
         guard mode == .window else { return }
+        hover(at: point)
+    }
+
+    private func hover(at point: NSPoint) {
         let found = window(at: point)
-        if found?.id != hovered?.id { hovered = found; redraw() }
+        if found != hovered { hovered = found; redraw() }
     }
 
     func mouseUp(_ point: NSPoint) {
@@ -190,27 +241,10 @@ final class ScreenPicker: @unchecked Sendable {
         if mode == .area { capture(area: rect) } else { scroll(rect) }
     }
 
-    /// The front-most ordinary window under `point` that isn't PasteClip's.
-    private func window(at point: NSPoint) -> WindowInfo? {
-        guard let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]],
-              let primary = NSScreen.screens.first
-        else { return nil }
-        for info in list {
-            guard (info[kCGWindowLayer as String] as? Int) == 0,
-                  (info[kCGWindowOwnerPID as String] as? Int32) != getpid(),
-                  (info[kCGWindowAlpha as String] as? Double ?? 1) > 0.05,
-                  let bounds = info[kCGWindowBounds as String] as? NSDictionary,
-                  let box = CGRect(dictionaryRepresentation: bounds as CFDictionary),
-                  box.width > 40, box.height > 40,
-                  let id = info[kCGWindowNumber as String] as? CGWindowID
-            else { continue }
-            // Quartz counts from the top left of the main screen.
-            let frame = NSRect(x: box.minX, y: primary.frame.height - box.maxY, width: box.width, height: box.height)
-            if frame.contains(point) {
-                return WindowInfo(id: id, frame: frame, owner: info[kCGWindowOwnerName as String] as? String ?? "Window")
-            }
-        }
-        return nil
+    /// The front-most window or popup that shows under `point`.
+    private func window(at point: NSPoint) -> ScreenWindow? {
+        let spot = Self.flipped(CGRect(origin: point, size: .zero)).origin
+        return pickable.first { $0.shows(at: spot) }
     }
 
     // MARK: - Taking the picture
@@ -231,10 +265,11 @@ final class ScreenPicker: @unchecked Sendable {
         }
     }
 
-    private func capture(window info: WindowInfo) {
+    private func capture(window info: ScreenWindow) {
         closeWindows()
-        let scale = NSScreen.screens.first { NSMouseInRect(NSPoint(x: info.frame.midX, y: info.frame.midY), $0.frame, false) }?.backingScaleFactor ?? 2
-        if let cut = crop(info.frame) {
+        let frame = Self.flipped(info.visibleFrame)
+        let scale = NSScreen.screens.first { NSMouseInRect(NSPoint(x: frame.midX, y: frame.midY), $0.frame, false) }?.backingScaleFactor ?? 2
+        if let cut = crop(frame) {
             return finish(PickedScreenshot(image: cut.image, scale: cut.scale, frame: nil))
         }
         Task {
@@ -249,7 +284,7 @@ final class ScreenPicker: @unchecked Sendable {
         closeWindows()
         // PasteClip stays the active app while scrolling, so the panel beside the region has the
         // keyboard from the start (Space, ↩, Esc); the wheel still scrolls whatever is under it.
-        let capture = ScrollCapture(rect: rect, frontApp: frontApp)
+        let capture = ScrollCapture(rect: rect, frontApp: frontApp, ownShown: ownShown)
         capture.sharingType = sharingType
         capture.onFinish = { [weak self] image, scale in
             self?.scrollCapture = nil
@@ -269,6 +304,11 @@ final class ScreenPicker: @unchecked Sendable {
 
     private func finish(_ shot: PickedScreenshot?) {
         closeWindows()
+        // Full-screen pictures: not kept until the next one.
+        frozen = []
+        pickable = []
+        shareable = [:]
+        session += 1
         // Back to the app that was in front, so typing carries on there.
         if scrollCapture == nil { frontApp?.activate() }
         let done = completion

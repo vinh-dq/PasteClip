@@ -44,7 +44,12 @@ public final class ClipStore: ObservableObject {
     private var timer: Timer?
     private let imageDir: URL
     private let richDir: URL
-    private let imageCache = NSCache<NSString, NSImage>()
+    /// Whole pictures: a 5K screenshot is 59 MB decoded, so only the last few stay.
+    private let imageCache: NSCache<NSString, NSImage> = {
+        let cache = NSCache<NSString, NSImage>()
+        cache.totalCostLimit = 200 << 20
+        return cache
+    }()
     private let ioQueue = DispatchQueue(label: "PasteClip.ClipStore.io", qos: .utility)
     /// Latest state waiting to be written. Only touched on ioQueue.
     private var unsaved: ([ClipItem], [Pinboard])?
@@ -82,7 +87,8 @@ public final class ClipStore: ObservableObject {
         guard !shouldSkip(types) else { return }
 
         let front = NSWorkspace.shared.frontmostApplication
-        if front?.bundleIdentifier == Bundle.main.bundleIdentifier { return }
+        // An app without an identifier isn't PasteClip run without one (as in tests).
+        if let own = Bundle.main.bundleIdentifier, front?.bundleIdentifier == own { return }
         if let id = front?.bundleIdentifier, excludedBundleIDs.contains(id) { return }
 
         guard let captured = capture(types: types) else {
@@ -332,9 +338,12 @@ public final class ClipStore: ObservableObject {
     @discardableResult
     func insert(_ item: ClipItem) -> ClipItem {
         var item = item
+        // Changed on a copy and put back at once: whoever watches `items` must never see a clip
+        // that's only moving as gone (the preview would jump to the one beside it).
+        var changed = items
         if item.kind != .image,
-           let i = items.firstIndex(where: { $0.kind == item.kind && $0.contentKey == item.contentKey }) {
-            var existing = items.remove(at: i)
+           let i = changed.firstIndex(where: { $0.kind == item.kind && $0.contentKey == item.contentKey }) {
+            var existing = changed.remove(at: i)
             existing.date = item.date
             existing.sourceBundleID = item.sourceBundleID ?? existing.sourceBundleID
             existing.sourceName = item.sourceName ?? existing.sourceName
@@ -347,7 +356,8 @@ public final class ClipStore: ObservableObject {
             }
             item = existing
         }
-        items.insert(item, at: 0)
+        changed.insert(item, at: 0)
+        items = changed
         if stackMode {
             stack.removeAll { $0 == item.id }
             stack.append(item.id)
@@ -394,7 +404,7 @@ public final class ClipStore: ObservableObject {
         let cutoff = retentionDays > 0 ? Date().addingTimeInterval(-Double(retentionDays) * 86_400) : nil
         var count = 0
         var removed: [ClipItem] = []
-        items = items.filter { item in
+        let kept = items.filter { item in
             if item.isKept { return true }
             count += 1
             if count > historyLimit || cutoff.map({ item.date < $0 }) == true {
@@ -403,10 +413,13 @@ public final class ClipStore: ObservableObject {
             }
             return true
         }
+        // Every assignment redraws the shelf's row, so only when there's something gone.
+        guard !removed.isEmpty else { return false }
+        items = kept
         removed.forEach(deleteFiles)
         let ids = Set(removed.map(\.id))
         stack.removeAll { ids.contains($0) }
-        return !ids.isEmpty
+        return true
     }
 
     // MARK: - Clip actions
@@ -448,8 +461,8 @@ public final class ClipStore: ObservableObject {
         case .image:
             if plainText, let text = item.ocrText {
                 pasteboard.setString(text, forType: .string)
-            } else if let image = image(for: item) {
-                pasteboard.writeObjects([image])
+            } else if let png = imageURL(for: item).flatMap({ try? Data(contentsOf: $0) }) {
+                pasteboard.writeObjects([Self.pictureEntry(png)])
             }
         case .file:
             if plainText {
@@ -460,9 +473,11 @@ public final class ClipStore: ObservableObject {
         }
         lastChangeCount = pasteboard.changeCount
         guard let i = index(of: item.id) else { return }
-        var moved = items.remove(at: i)
+        var changed = items
+        var moved = changed.remove(at: i)
         moved.date = Date()
-        items.insert(moved, at: 0)
+        changed.insert(moved, at: 0)
+        items = changed
         save()
     }
 
@@ -502,7 +517,7 @@ public final class ClipStore: ObservableObject {
                 case .image:
                     let entry = NSPasteboardItem()
                     if let url = pictureURL(for: item) { entry.setString(url.absoluteString, forType: .fileURL) }
-                    if let png = image(for: item)?.pngData { entry.setData(png, forType: .png) }
+                    if let png = imageURL(for: item).flatMap({ try? Data(contentsOf: $0) }) { entry.setData(png, forType: .png) }
                     return entry.types.isEmpty ? [] : [entry]
                 case .file:
                     return (item.filePaths ?? []).filter { seenFiles.insert($0).inserted }.map { path in
@@ -515,14 +530,34 @@ public final class ClipStore: ObservableObject {
         }
         lastChangeCount = pasteboard.changeCount
         let now = Date()
+        var changed = self.items
         for (n, item) in items.enumerated().reversed() {
-            guard let i = index(of: item.id) else { continue }
-            var moved = self.items.remove(at: i)
+            guard let i = changed.firstIndex(where: { $0.id == item.id }) else { continue }
+            var moved = changed.remove(at: i)
             // A moment apart, so sorting by date keeps them in this order.
             moved.date = now.addingTimeInterval(-Double(n) / 1000)
-            self.items.insert(moved, at: 0)
+            changed.insert(moved, at: 0)
         }
+        self.items = changed
         save()
+    }
+
+    /// A picture for the pasteboard: its PNG as it is on disk, and a TIFF made only if an app asks
+    /// for one. Making the TIFF every time held up pasting a large screenshot.
+    private static func pictureEntry(_ png: Data) -> NSPasteboardItem {
+        let entry = NSPasteboardItem()
+        entry.setData(png, forType: .png)
+        entry.setDataProvider(TIFFProvider(png), forTypes: [.tiff])
+        return entry
+    }
+
+    private final class TIFFProvider: NSObject, NSPasteboardItemDataProvider {
+        private let png: Data
+        init(_ png: Data) { self.png = png }
+
+        func pasteboard(_ pasteboard: NSPasteboard?, item: NSPasteboardItem, provideDataForType type: NSPasteboard.PasteboardType) {
+            if let tiff = NSImage(data: png)?.tiffRepresentation { item.setData(tiff, forType: type) }
+        }
     }
 
     /// Puts text on the clipboard without adding it to history.
@@ -535,8 +570,7 @@ public final class ClipStore: ObservableObject {
     /// Puts an image on the clipboard without adding it to history, to paste somewhere once.
     public func copyImageWithoutSaving(_ png: Data) {
         pasteboard.clearContents()
-        pasteboard.setData(png, forType: .png)
-        if let tiff = NSImage(data: png)?.tiffRepresentation { pasteboard.setData(tiff, forType: .tiff) }
+        pasteboard.writeObjects([Self.pictureEntry(png)])
         lastChangeCount = pasteboard.changeCount
     }
 
@@ -733,7 +767,8 @@ public final class ClipStore: ObservableObject {
         guard let name = item.imageFile else { return nil }
         if let cached = imageCache.object(forKey: name as NSString) { return cached }
         guard let image = NSImage(contentsOf: imageDir.appendingPathComponent(name)) else { return nil }
-        imageCache.setObject(image, forKey: name as NSString)
+        let pixels = image.representations.map { $0.pixelsWide * $0.pixelsHigh }.max() ?? 0
+        imageCache.setObject(image, forKey: name as NSString, cost: pixels * 4)
         return image
     }
 

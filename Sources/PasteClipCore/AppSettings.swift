@@ -42,6 +42,7 @@ public struct KeyCombo: Codable, Equatable {
     // F = 3. Floats the latest image, or the ones selected in the shelf. It was ⌥⌘P before.
     public static let floatImage = KeyCombo(keyCode: 3, modifiers: control, keyName: "F")
     // Notes: N = 45, A = 0, L = 37.
+    public static let askAI = KeyCombo(keyCode: 0, modifiers: control | shift, keyName: "A")
     // T = 17
     public static let newTimer = KeyCombo(keyCode: 17, modifiers: option | command, keyName: "T")
     public static let newNote = KeyCombo(keyCode: 45, modifiers: option | command, keyName: "N")
@@ -257,6 +258,26 @@ public final class AppSettings: ObservableObject {
     /// Azure region of the Microsoft Translator key; empty for a global resource.
     @Published public var microsoftRegion: String { didSet { defaults.set(microsoftRegion, forKey: "microsoftRegion") } }
 
+    // AI
+    /// Off hides AI everywhere: the button on cards, the box in the card panel, the shortcut.
+    @Published public var aiEnabled: Bool { didSet { defaults.set(aiEnabled, forKey: "aiEnabled") } }
+    /// Asks AI about the text selected in the front app.
+    @Published public var aiHotKey: KeyCombo? { didSet { store(aiHotKey, "aiHotKey") } }
+    @Published public var aiProvider: AIProvider { didSet { defaults.set(aiProvider.rawValue, forKey: "aiProvider") } }
+    /// The service whose key AI uses; nil for the first one with a key.
+    @Published public var aiService: TranslationService? { didSet { defaults.set(aiService?.rawValue, forKey: "aiService") } }
+    /// The language of summaries and descriptions; nil for the clip's own.
+    @Published public var aiLanguage: String? { didSet { defaults.set(aiLanguage, forKey: "aiLanguage") } }
+    @Published public var aiPrompts: [AIPrompt] {
+        didSet { defaults.set(try? JSONEncoder().encode(aiPrompts), forKey: "aiPrompts") }
+    }
+    /// Services the user agreed to send clips to, by raw value. Asked once for each.
+    @Published public var aiAllowed: [String] { didSet { defaults.set(aiAllowed, forKey: "aiAllowed") } }
+    /// Where the answer window was left: x, y, width, height on screen; empty until it's moved or resized.
+    @Published public var answerWindowFrame: [Double] { didSet { defaults.set(answerWindowFrame, forKey: "answerWindowFrame") } }
+    /// AI was opened once, so the hint about it isn't shown again.
+    @Published public var aiHintSeen: Bool { didSet { defaults.set(aiHintSeen, forKey: "aiHintSeen") } }
+
     // Timer
     @Published public var timerEnabled: Bool { didSet { defaults.set(timerEnabled, forKey: "timerEnabled") } }
     @Published public var timerSound: Bool { didSet { defaults.set(timerSound, forKey: "timerSound") } }
@@ -329,7 +350,7 @@ public final class AppSettings: ObservableObject {
         timerMaxVisible = min(TimerLayout.maxLimit, max(TimerLayout.minLimit, defaults.object(forKey: "timerMaxVisible") as? Int ?? TimerLayout.defaultLimit))
         timerSortByRemaining = defaults.object(forKey: "timerSortByRemaining") as? Bool ?? false
         timerVertical = defaults.object(forKey: "timerVertical") as? Bool ?? false
-        timerAppearance = AppAppearance(rawValue: defaults.string(forKey: "timerAppearance") ?? "") ?? .dark
+        timerAppearance = AppAppearance(rawValue: defaults.string(forKey: "timerAppearance") ?? "") ?? .system
         timerTabColor = (defaults.string(forKey: "timerTabColor")).flatMap(NoteColor.init(rawValue:))
         newTimerHotKey = Self.load(defaults, "newTimerHotKey", default: .newTimer)
         notesEnabled = defaults.object(forKey: "notesEnabled") as? Bool ?? true
@@ -359,6 +380,15 @@ public final class AppSettings: ObservableObject {
         keepLineBreaks = defaults.object(forKey: "keepLineBreaks") as? Bool ?? true
         findTextInImages = defaults.object(forKey: "findTextInImages") as? Bool ?? true
         translateHotKey = Self.load(defaults, "translateHotKey", default: .translate)
+        aiEnabled = defaults.object(forKey: "aiEnabled") as? Bool ?? true
+        aiHotKey = Self.load(defaults, "aiHotKey", default: .askAI)
+        aiProvider = defaults.string(forKey: "aiProvider").flatMap(AIProvider.init(rawValue:)) ?? .automatic
+        aiService = defaults.string(forKey: "aiService").flatMap(TranslationService.init(rawValue:))
+        aiLanguage = defaults.string(forKey: "aiLanguage")
+        aiPrompts = defaults.data(forKey: "aiPrompts").flatMap { try? JSONDecoder().decode([AIPrompt].self, from: $0) } ?? []
+        aiAllowed = defaults.stringArray(forKey: "aiAllowed") ?? []
+        answerWindowFrame = defaults.array(forKey: "answerWindowFrame") as? [Double] ?? []
+        aiHintSeen = defaults.bool(forKey: "aiHintSeen")
         translationTargets = defaults.stringArray(forKey: "translationTargets") ?? Translator.defaultTargets
         translationService = TranslationService(rawValue: defaults.string(forKey: "translationService") ?? "") ?? .google
         translateSelection = defaults.object(forKey: "translateSelection") as? Bool ?? true
@@ -402,6 +432,7 @@ public final class AppSettings: ObservableObject {
         screenshotHotKey = .captureArea
         translateScreenHotKey = .translateScreen
         translateHotKey = .translate
+        aiHotKey = .askAI
         newTimerHotKey = .newTimer
         newNoteHotKey = .newNote
         allNotesHotKey = .allNotes

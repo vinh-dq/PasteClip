@@ -1,0 +1,188 @@
+import AppKit
+import PasteClipCore
+import SwiftUI
+
+/// Who can answer, and what is kept ready for asking: shared by the card panel, where a question is
+/// picked, and the answer windows.
+final class AIAccess: ObservableObject {
+    enum Setup: Equatable { case ready, turnedOff, downloading, needsKey }
+
+    let settings: AppSettings
+    let keys: APIKeys
+    let store: ClipStore
+    @Published private(set) var onDevice = OnDeviceAI.State.unsupported
+    /// First answers of this session, by what was asked: asking the same again neither waits nor pays
+    /// twice. Kept in memory only.
+    private var known: [String: (answer: String, conversation: AIConversation)] = [:]
+    private var knownOrder: [String] = []
+    /// Pictures made ready to send while the user is choosing.
+    private var pictures: [UUID: Task<Data?, Never>] = [:]
+
+    init(store: ClipStore, settings: AppSettings, keys: APIKeys) {
+        self.store = store
+        self.settings = settings
+        self.keys = keys
+    }
+
+    func refresh() {
+        let state = OnDeviceAI.state
+        if state != onDevice { onDevice = state }
+    }
+
+    /// The service whose key AI would use.
+    var keyService: TranslationService? {
+        if let chosen = settings.aiService, keys.hasKey(chosen) { return chosen }
+        return TranslationService.allCases.first { $0.isAI && keys.hasKey($0) }
+    }
+
+    var setup: Setup {
+        let mac = onDevice == .ready, key = keyService != nil
+        switch settings.aiProvider {
+        case .automatic where mac || key, .onDevice where mac, .key where key: return .ready
+        case .key: return .needsKey
+        case .automatic, .onDevice:
+            switch onDevice {
+            case .turnedOff: return .turnedOff
+            case .downloading: return .downloading
+            default: return .needsKey
+            }
+        }
+    }
+
+    var canAsk: Bool { setup == .ready }
+
+    /// `prefersKey`: the user chose the key for one answer, though the Mac comes first.
+    func usesKey(prefersKey: Bool = false) -> Bool {
+        settings.aiProvider == .key || (settings.aiProvider == .automatic && (prefersKey || onDevice != .ready))
+    }
+
+    /// "On this Mac", or the service clips would go to.
+    func provider(prefersKey: Bool = false) -> String { usesKey(prefersKey: prefersKey) ? keyService?.title ?? "" : "On this Mac" }
+
+    /// Whether the user has to be asked first. Choosing "My key" in Settings already says where clips go.
+    func needsConsent(prefersKey: Bool) -> Bool {
+        guard usesKey(prefersKey: prefersKey), settings.aiProvider != .key, let service = keyService else { return false }
+        return !settings.aiAllowed.contains(service.rawValue)
+    }
+
+    func allow() {
+        if let service = keyService, !settings.aiAllowed.contains(service.rawValue) { settings.aiAllowed.append(service.rawValue) }
+    }
+
+    /// The engine for a new conversation, or why there's none.
+    func engine(prefersKey: Bool = false) -> Result<AIConversation.Engine, TranslationFailure> {
+        guard usesKey(prefersKey: prefersKey) else { return .success(.onDevice) }
+        guard let service = keyService else { return .failure(.server("Set up AI in Settings → AI.")) }
+        let key = keys.key(for: service)
+        guard !key.isEmpty else { return .failure(.server("The key for \(service.title) couldn't be read from your keychain.")) }
+        return .success(.web(AIClient(service: service, key: key, model: settings.translationModels[service.rawValue] ?? "")))
+    }
+
+    /// Whether AI has anything to go on: a link or a file is only an address or a name.
+    static func canAsk(about items: [ClipItem]) -> Bool { items.contains { $0.kind == .text || $0.isImage } }
+
+    // MARK: - Getting ready
+
+    /// Gets ready for a question while the user is still choosing one: the picture made small, the
+    /// connection open (nothing of the clip goes with it, and only to a service already agreed to)
+    /// or Apple's model loaded.
+    func prepare(for items: [ClipItem]) {
+        pictures = pictures.filter { id, _ in items.contains { $0.id == id } }
+        guard canAsk else { return }
+        items.filter(\.isImage).prefix(3).forEach { _ = picture(of: $0) }
+        if !usesKey() { return OnDeviceAI.prewarm() }
+        guard let service = keyService, !needsConsent(prefersKey: false) else { return }
+        Task { await AIClient.warmUp(service) }
+    }
+
+    func picture(of item: ClipItem) -> Task<Data?, Never> {
+        if let known = pictures[item.id] { return known }
+        let url = store.pictureURL(for: item)
+        let task = Task.detached(priority: .userInitiated) { url.flatMap(AIPicture.jpeg(at:)) }
+        pictures[item.id] = task
+        return task
+    }
+
+    func known(_ question: String) -> (answer: String, conversation: AIConversation)? {
+        known[question].map { ($0.answer, $0.conversation.fork()) }
+    }
+
+    func remember(_ answer: String, _ conversation: AIConversation, for question: String) {
+        if known[question] == nil { knownOrder.append(question) }
+        known[question] = (answer, conversation.fork())
+        if knownOrder.count > 30 { known[knownOrder.removeFirst()] = nil }
+    }
+
+    // MARK: - Choosing who answers
+
+    struct Choice: Identifiable {
+        let id: String
+        let title: String
+        let on: Bool
+        /// Nil for one that can't answer now.
+        let choose: (() -> Void)?
+    }
+
+    /// Everyone who could answer: this Mac, and the services with a key.
+    var choices: [Choice] {
+        let mac: String = switch onDevice {
+        case .ready: "On this Mac"
+        case .downloading: "On this Mac (not ready yet)"
+        case .turnedOff: "On this Mac (Apple Intelligence is off)"
+        case .unsupported: "On this Mac (not available)"
+        }
+        let provider = settings.aiProvider
+        return [Choice(id: "automatic", title: "Automatic", on: provider == .automatic) { [weak self] in self?.choose(.automatic) },
+                Choice(id: "mac", title: mac, on: provider == .onDevice, choose: onDevice == .ready ? { [weak self] in self?.choose(.onDevice) } : nil)]
+            + TranslationService.allCases.filter { $0.isAI && keys.hasKey($0) }.map { service in
+                Choice(id: service.rawValue, title: service.title, on: provider == .key && keyService == service) { [weak self] in
+                    self?.choose(.key, service)
+                }
+            }
+    }
+
+    private func choose(_ provider: AIProvider, _ service: TranslationService? = nil) {
+        if let service { settings.aiService = service }
+        settings.aiProvider = provider
+        objectWillChange.send()
+    }
+}
+
+/// The name of who answers, and a menu to have someone else do it.
+struct AIChooser: View {
+    @ObservedObject var access: AIAccess
+    @ObservedObject var settings: AppSettings
+    let title: String
+    /// Asks the same thing anew; nil when there's nothing to ask again.
+    var askAgain: (() -> Void)?
+    var changed: () -> Void = {}
+    let openSettings: () -> Void
+
+    var body: some View {
+        Menu {
+            Section("Answered by") {
+                ForEach(access.choices) { choice in
+                    Toggle(choice.title, isOn: Binding(get: { choice.on }, set: { _ in
+                        choice.choose?()
+                        changed()
+                    }))
+                    .disabled(choice.choose == nil)
+                }
+            }
+            if let askAgain { Button("Ask Again", action: askAgain) }
+            Divider()
+            Button("Models and Keys…", action: openSettings)
+        } label: {
+            HStack(spacing: 4) {
+                Text(title).font(.system(size: 11.5, weight: .medium)).lineLimit(1)
+                Image(systemName: "chevron.down").font(.system(size: 8, weight: .bold))
+            }
+            .foregroundStyle(.secondary)
+            .padding(.horizontal, 10).frame(height: 26)
+            .background(Capsule().fill(Color.primary.opacity(0.07)))
+            .contentShape(Capsule())
+        }
+        .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize().focusable(false)
+        .help("Choose who answers")
+    }
+}

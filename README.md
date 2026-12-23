@@ -111,21 +111,28 @@ Without it, PasteClip still copies the clip, and you press ⌘V yourself.
 - **Preview and edit**: Space for a large preview (Quick Look for images and files) with copy, translate and edit at hand, give clips a title, edit text clips. Esc saves an edit everywhere, ⌥Esc discards it
 - **Direct paste** into the current app, or paste as plain text (needs Accessibility permission)
 
+### AI
+
+- **Ask AI about a clip**: click ✦ on a card, press A, or right-click it. Summarize, translate, rewrite, fix grammar, explain, key points or a reply for text; summarize, describe, explain, a table or alt text for a picture; several clips together can be merged, compared or made a checklist. Or type what you want. The answer opens in a window that floats over your work and that you can move, resize and pin: make it shorter, longer, more formal or friendlier, ask for another change, then paste it, or copy it and keep it as a clip. Your clip stays as it was
+- **In any app**: select text and press ⌃⇧A; Paste puts the answer in its place
+- **My prompts**: save the prompts you use often and run them with one click or a number key
+- **On your Mac first**: with Apple Intelligence (macOS 26; pictures from macOS 27) it is free, private and offline. Without it, or if you prefer, it uses your own key for Gemini, OpenAI, Claude, DeepSeek or Grok. PasteClip asks before the first clip goes to a service, always shows who answers (click the name to pick another), and can be kept to this Mac only or turned off in Settings → AI
+
 ### Translation
 
-- **Translate**: ⌃Space translates the selected text (or the clipboard) in a small panel by the pointer. It picks the language for you: Vietnamese text into English, anything else into Vietnamese; 1–4 switch between Vietnamese, English, Japanese and Chinese. Click the text (or press E) to edit it in place: the translation follows as you type. R translates the translation back. Return copies, ⌘Return pastes the translation back into the app. With the shelf open, ⌃Space translates the selected clips instead. Uses Google Translate or Bing Translator (free, no key) or Apple's on-device translation; Google Cloud, DeepL and Microsoft, and the AI models of OpenAI, Claude, Gemini, DeepSeek and Grok, work with your own API key (the model can be chosen)
+- **Translate**: ⌃Space translates the selected text (or the clipboard) in a small panel by the pointer. It picks the language for you: Vietnamese text into English, anything else into Vietnamese; 1–4 switch between Vietnamese, English, Japanese and Chinese. Click the text (or press E) to edit it in place: the translation follows as you type. R translates the translation back. Return copies, ⌘Return pastes the translation back into the app. The field at the bottom asks AI to make it more natural, shorter or more formal, to explain it, or for anything you type; earlier versions are a click away, and Paste takes the one you see. Pin the panel to keep it on screen. With the shelf open, ⌃Space translates the selected clips instead. Uses Google Translate or Bing Translator (free, no key) or Apple's on-device translation; Google Cloud, DeepL and Microsoft, and the AI models of OpenAI, Claude, Gemini, DeepSeek and Grok, work with your own API key (the model can be chosen). Sentences broken over several lines (from a PDF or an e-mail) are put back together first, lists and paragraphs keep their layout, and with Apple's service a text in several languages is translated line by line, each from its own language
 - **Translate images**: the translation drawn where the text is, like a camera translator: the original letters are taken out while the photo or gradient behind them stays, turned text stays turned, vertical Chinese and Japanese are read and written in columns, and codes, IDs and logos are left alone. On macOS 26 Vision's layout keeps columns and table cells apart. Point at any text on the translated image to see what was read there, translated or not; click it to copy that text. ⇧⌘2 does it for an area of the screen, in place; ⌃⌥Space for images in the shelf; T on a floating image. The translated image is saved as a clip (can be turned off in Settings → Translation)
 
 ### Images and the screen
 
-- **Screenshots**: ⇧⌘1 opens PasteClip's own picker: drag an area, press Space once for a **scrolling capture** (drag a region, scroll it yourself, Space to finish; the frames are joined into one tall image), Space again for a window. The result is an image clip, copied; a card in the corner then offers Edit (E), Float (P) and Translate (T); any other key closes it and goes on to the app you're typing in
+- **Screenshots**: ⇧⌘1 opens PasteClip's own picker: drag an area, press Space once for a **scrolling capture** (drag a region, scroll it yourself, Space to finish; the frames are joined into one tall image), Space again for a window or popup. Everything on screen is in the picture as it was when you pressed the shortcut: open menus and popups of any app, and PasteClip's own shelf, timers and notes. The result is an image clip, copied; a card in the corner then offers Edit (E), Float (P) and Translate (T); any other key closes it and goes on to the app you're typing in
 - **Mark up images**: ⌘E on an image clip opens an editor with arrows, boxes, text, highlighter, numbers, pixelate, spotlight (dims everything outside the boxes you draw, as many as you like) and crop, each on one key. Esc saves the result as a new clip
 - **Float images**: ⌃F keeps an image above every window. Its text can be selected (drag; double click a word, triple click a row, ⌘A all) and copied (⌘C), read the same way translation reads it, so Vietnamese, English and Japanese in one sentence copy right. Scroll up or down to make it clearer or fainter, pinch to zoom, L to let clicks pass through
-- **Copy text from the screen**: ⌥Space, pick an area, and its text is copied. English, Vietnamese, Japanese and Chinese by default; more languages in Settings → Text Recognition. Read on your Mac with Vision (needs Screen Recording permission)
+- **Copy text from the screen**: ⌥Space, pick an area, and its text is copied. English, Vietnamese, Japanese and Chinese by default; more languages in Settings → Screenshots. Read on your Mac with Vision (needs Screen Recording permission)
 
 ### Timer
 
-- **Timers above the Dock**: a small "+" at the bottom left of the screen adds a task (⌥⌘T): a length, a name, Return. Each running task has its own ring with the minutes left; point at it for its full name (up to three lines) and when it ends, click it to open its pill. A running ring is a thick arc with a round knob at its head, green, then yellow, then red as its time runs out. A task that runs out turns into a beating red disc until you click it, then settles into a red-edged ring while you finish up. Drag the minutes (or the handle) to set the length, up to 24 hours: the pill stretches like clay and the trackpad ticks per minute. Click the end time to type one (16:30). When a task ends you get a sound and a notification, with Snooze and Done on the widget. Done and cancelled tasks are listed in the first tab of the notes bar: point to peek, click to open the list and delete lines. Drag the "+" or a ring to put the widget anywhere, on any screen; it folds back to the rings when you click in another app. The widget shows at most 8 rings by default (4–10); the rest are counted in a "+N" chip and take a ring's place as others finish; point at the chip to list them (click to keep it open, click a row to open it). Rings are kept in the order added, or sorted by time left. Rings can also stack in a vertical column (Settings → Timer → Layout): it stands on the "+" in the lower half of the screen and hangs from it in the upper half; the pill and the tooltip open beside the ring. Settings → Timer (size, how many, order, layout, look: dark by default, light or as the system, Timer tab colour, position, sound, shortcut)
+- **Timers above the Dock**: a small "+" at the bottom left of the screen adds a task (⌥⌘T): a length, a name, Return. Each running task has its own ring with the minutes left; point at it for its full name (up to three lines) and when it ends, click it to open its pill. A running ring is a thick arc, green, then yellow, then red as its time runs out. A task that runs out gets a full red ring with a glow that breathes until you click it. Drag the minutes (or the handle) to set the length, up to 24 hours: the pill stretches like clay and the trackpad ticks per minute. Click the end time to type one (16:30). When a task ends you get a sound and a notification, with Snooze and Done on the widget. Done and cancelled tasks are listed in the first tab of the notes bar: point to peek, click to open the list and delete lines. Drag the "+" or a ring to put the widget anywhere, on any screen; it folds back to the rings when you click in another app. The widget shows at most 8 rings by default (4–10); the rest are counted in a "+N" chip and take a ring's place as others finish; point at the chip to list them (click to keep it open, click a row to open it). Rings are kept in the order added, or sorted by time left. Rings can also stack in a vertical column (Settings → Timer → Layout): it stands on the "+" in the lower half of the screen and hangs from it in the upper half; the pill and the tooltip open beside the ring. Settings → Timer (size, how many, order, layout, look: dark by default, light or as the system, Timer tab colour, position, sound, shortcut)
 
 ### Notes
 
@@ -135,7 +142,7 @@ Without it, PasteClip still copies the clip, and you press ⌘V yourself.
 
 ### Privacy and settings
 
-- **Settings that show what they do**: paste mode, shelf edge and appearance, timer layout and size, and the notes edge play a short looping picture, and short choices are picture tiles you click instead of dropdowns
+- **Settings that show what they do**: the shelf, screenshots, translation, timers and notes each open with a short looping picture of the feature that follows your settings and shortcuts, and short choices sit side by side instead of in menus
 - **Privacy**: skips clips that password managers mark as private, and anything copied in apps you exclude
 - **Light or dark**: the sun / moon button at the top right of the shelf switches PasteClip between light and dark; Settings → General → Appearance goes back to following the system
 - **Settings**: paste into the front app or only copy, always plain text, history retention, translation (languages and their order, service, API keys), privacy options (screen sharing, link previews, passwords, temporary clips, ignored apps), shortcuts, sounds, launch at login
@@ -164,7 +171,7 @@ app is signed ad hoc, macOS treats each rebuild as a new app, and asks for permi
 
 ## Global shortcuts
 
-All eleven can be changed or removed in Settings → Shortcuts. They come before the app in front's own
+All of them can be changed or removed in Settings → Shortcuts. They come before the app in front's own
 shortcuts, so change any that get in the way.
 
 | Key | Action |
@@ -172,11 +179,12 @@ shortcuts, so change any that get in the way.
 | ⌃V | Open or close the shelf |
 | ⌃⇧C | Start or stop the paste stack |
 | ⌃⇧V | Paste the next clip from the stack |
-| ⇧⌘1 | Screenshot: an area, then Space for a scrolling capture (scroll by hand, Space to finish), Space again for a window, Space again for the area; saved as a clip and copied; a card in the corner offers Edit E, Float P, Translate T (Settings → General can instead always copy, edit or float) |
+| ⇧⌘1 | Screenshot: an area, then Space for a scrolling capture (scroll by hand, Space to finish), Space again for a window, Space again for the area; saved as a clip and copied; a card in the corner offers Edit E, Float P, Translate T (Settings → Screenshots can instead always copy, edit or float) |
 | ⇧⌘2 | Translate an area of the screen: the translation floats over it, where the text was |
 | ⌥Space | Copy text from an area of the screen |
 | ⌃F | Float the latest image (with the shelf open: the selected images) |
 | ⌥⌘N / ⌥⌘A / ⌥⌘L | New note / all notes / archived notes |
+| ⌃⇧A | Ask AI about the selected text, or the text on the clipboard (with the shelf open: the selected clips) |
 | ⌃Space | Translate the selected text, or the clipboard: text opens the translation panel, an image is translated where its text is |
 
 ⌃Space is also macOS's shortcut for switching input sources. If that one is turned on
@@ -191,11 +199,13 @@ turn it off there or pick another shortcut. Settings shows a warning next to any
 | E / Tab / click the text | Edit the text; it's translated again as you type. Esc finishes editing; Revert brings back the text as it came |
 | R | Translate the translation back, into the language the text was in |
 | ↑ ↓ | Switch to the previous / next translation service |
-| Return / ⌘C | Copy the translation |
+| ⌘C / Return | Copy the translation and keep it as a clip |
 | ⌘Return | Paste it into the app you were using, replacing the selection |
 | ⌘O | Show or hide the text being translated |
 | ⌘I | Show on Image: the image floated with the translation where its text was (when translating an image) |
-| Esc / click outside | Close (while editing, Esc first finishes editing) |
+| A | Ask AI: change the translation, or ask about it |
+| ⌘P | Pin: the panel stays after pasting and when you click elsewhere |
+| Esc / click outside | Close (while editing or asking AI, Esc first leaves that) |
 
 ## In the image editor
 
@@ -240,6 +250,7 @@ These work with the pointer over the image, without clicking it first.
 | ⌘R / double-click a card's label | Name the clip; the name shows on the card instead of the time (Return or Esc saves, ⌥Esc cancels, empty removes it) |
 | ⌘1…⌘9 | Paste a card quickly (hold ⌘ to see the numbers; hold it a moment longer to see the shelf's keys) |
 | Space / ⌘Y | Preview in a popup above the card; ← → move it to the next clip (Space works when the search field is empty) |
+| A | Ask AI about the selected clips |
 | ⌘E | Edit a text clip (Esc or ⌘S saves, ⌥Esc discards), or mark up an image (also a single copied image file) |
 | ⌃F | Float the selected images on the screen (configurable) |
 | ⌘C | Copy without pasting, and close (several cards: copied together; text selected in the search or the preview is copied as text) |
@@ -254,7 +265,8 @@ These work with the pointer over the image, without clicking it first.
 | ⌘, | Settings |
 | Esc / click outside | Clear a selection of several cards, then close |
 
-Right-click a card to add it to a pinboard or the paste stack. Right-click a pinboard tab to edit or delete it.
+Right-click a card for everything it can do in one panel: paste, copy, AI, translate, pin, edit, float, stack, delete. The arrow keys
+and Return work there too, letters start the AI actions, and holding ⌘ shows the keys. Right-click a pinboard tab to edit or delete it.
 Drag a pinboard tab onto another to reorder the pinboards, and drag cards within a pinboard to arrange them.
 
 ## Architecture
@@ -270,6 +282,9 @@ Sources/
     TextRecognizer.swift  Text in images through Vision, one pass per writing system, merged line by line
     ImageMarkup.swift     Image marks, drawing and saving them; opacity steps of floating images
     ImageTranslation.swift  Lines into paragraphs, and translations drawn where the text was
+    AIActions.swift       Ready-made AI actions, saved prompts and what models are told
+    AIClient.swift        AI services with the user's key, answers as they're written, conversations
+    OnDeviceAI.swift      Apple's model on this Mac
   PasteClipSystem/        Library, OS integration
     HotKey.swift          Global hotkeys through Carbon RegisterEventHotKey
     Paster.swift          Sends ⌘V through CGEvent
@@ -278,14 +293,24 @@ Sources/
     AppDelegate.swift     Menu bar item, hotkeys, wiring
     ShelfPanel.swift      Non-activating NSPanel and keyboard handling
     ShelfView.swift       Toolbar, pinboard tabs, filters, cards
-    CardsRow.swift        Row of cards: selection, clicks, drag, right-click menu
+    CardsRow.swift        Row of cards: selection, clicks, drag, the buttons in a card's corner
+    CardPanel.swift       The panel of a card (right click, ✦, A): its window, keys and view
+    CardPanelModel.swift  What the panel offers
+    AnswerWindow.swift    The floating window an answer opens in: keys, resizing and view
+    AnswerModel.swift     One conversation: the answer, the changes asked for, consent and failures
+    TranslationTuner.swift  What AI makes of a translation: other versions, answers about it
+    AIColors.swift        The colours that mark AI: symbol, edges, and the moving edge while it answers
+    AIAccess.swift        Who can answer, what's kept ready, and the menu to choose
+    SelectedText.swift    Reads the text selected in the front app, leaving the clipboard as it was
     CardDrag.swift        Dragging cards out of the shelf, one or several picked (native drag: files by reference, pictures as file promises)
-    ClipCard.swift        Card (content edge to edge, name label, details on hover), drag provider, colour swatch, pinboard editor
+    ClipCard.swift        Card (content edge to edge, name label, wash of the app's colour, details), drag provider, colour swatch, pinboard editor
     LinkPreviews.swift    Page titles and images for links (LinkPresentation)
     PreviewPopup.swift    Preview popup above the selected card: title, editing, Quick Look
     StackPanel.swift      Floating paste stack list
     ScreenTextCapture.swift  Copy text from the screen: system area picker, Vision, confirmation toast
-    SettingsWindow.swift  Settings window and shortcut recorder
+    SettingsWindow.swift  Settings window, its pages and the shortcut recorder
+    SettingsKit.swift     Cards, rows, pills and keys Settings pages are made of
+    SettingsPreviews.swift  Looping guide pictures in Settings
     ImageEditor.swift     Image editor window: canvas, tools, undo, saving as a new clip
     FloatingImage.swift   Images floated above every window: opacity, zoom, lock, translation
     ImageTranslator.swift Reads, translates and redraws an image with the chosen service
@@ -306,5 +331,5 @@ views keep local state in a `ViewState` object through `@StateObject` instead. L
 `swift test` doesn't find the Swift Testing macro plugin from the Command Line Tools on its
 own, so `scripts/test.sh` passes its path.
 
-Run `PasteClip --open shelf|preview|general|text|privacy|shortcuts` (the binary inside the app, or from
+Run `PasteClip --open shelf|card|preview|settings-general|settings-ai|settings-shortcuts` (the binary inside the app, or from
 `swift build --show-bin-path`) to jump straight to a screen while working on the UI.

@@ -15,6 +15,9 @@ final class ScreenshotOffer {
     private var halo: GlowHalo?
     private var closeWork: DispatchWorkItem?
     var sharingType = NSWindow.SharingType.readOnly
+    /// The card's windows while it's up, to leave out of the next screenshot, as macOS does with
+    /// its own thumbnail.
+    var windowIDs: Set<CGWindowID> { panel?.idsWithChildren ?? [] }
 
     /// From the screen's edges.
     private static let margin: CGFloat = 10
@@ -168,7 +171,15 @@ private struct OfferView: View {
         let inner = Self.width - 12
         let height = min(max(inner * image.size.height / max(image.size.width, 1), 64), 150)
         return ZStack(alignment: .topLeading) {
-            Color.black.opacity(0.06)
+            // Over a blurred copy of itself, as on the cards and in the preview, not flat bars.
+            Image(nsImage: image)
+                .resizable()
+                .scaledToFill()
+                .frame(width: inner, height: height)
+                .blur(radius: 22)
+                .saturation(1.3)
+                .opacity(0.85)
+                .clipped()
             Image(nsImage: image)
                 .resizable()
                 .interpolation(.high)

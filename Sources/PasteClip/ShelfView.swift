@@ -36,6 +36,15 @@ final class SelectionModel: ObservableObject {
         if scroll { scrollRequest += 1 }
     }
 
+    /// Brings the selected card into view, keeping what's picked.
+    func reveal() { scrollRequest += 1 }
+
+    /// The selected clip moved along the row (a new clip came in before it): goes with it.
+    func follow(to index: Int) {
+        if self.index != index { self.index = index }
+        anchor = index
+    }
+
     /// ⇧: selects every card from the anchor to this one.
     func extend(to index: Int, in items: [ClipItem], scroll: Bool) {
         guard items.indices.contains(index) else { return }
@@ -165,6 +174,15 @@ final class ShelfState: ObservableObject {
     var onTranslateImages: ([ClipItem]) -> Void = { _ in }
     /// Makes a note of the text of clips.
     var onSaveAsNote: ([ClipItem]) -> Void = { _ in }
+    /// Opens the card panel over the selected card, with the cursor in its AI field.
+    var onAskAI: () -> Void = {}
+    /// The card panel is about to open over the selected card, once the card says where it is.
+    @Published var panelPending = false
+    /// ✦ on the selected card says what it is. Settled when the shelf opens: the words going while
+    /// it's open would slide the button beside it under the pointer.
+    @Published var showsAIHint = false
+    /// The card panel is up, about the selected clips.
+    var panelOpen = false
     /// The card's translate button: an image is translated where its text is, anything else in the translation panel.
     var onTranslateClip: (ClipItem) -> Void = { _ in }
     private var subscriptions = Set<AnyCancellable>()
@@ -172,7 +190,15 @@ final class ShelfState: ObservableObject {
     init(store: ClipStore) {
         self.store = store
         store.$items.combineLatest($query)
-            .sink { [weak self] items, query in self?.visible = query.apply(items) }
+            .sink { [weak self] items, query in
+                guard let self else { return }
+                // A clip being read or edited stays the selected one when the row changes: copying
+                // from its text adds a clip in front of it, and the edit went with the popup. So does
+                // saving an answer from the card panel.
+                let current = self.panelOpen || (self.previewing && !self.composing) ? self.selectedItem?.id : nil
+                self.visible = query.apply(items)
+                if let current, let i = self.visible.firstIndex(where: { $0.id == current }) { self.selectionModel.follow(to: i) }
+            }
             .store(in: &subscriptions)
         // A new search, filter or tab starts a new selection.
         $query.removeDuplicates()
@@ -294,6 +320,8 @@ final class ShelfState: ObservableObject {
 }
 
 struct ShelfView: View {
+    /// From the shelf's sides to what's in it.
+    static let inset: CGFloat = 22
     @ObservedObject var state: ShelfState
     @ObservedObject var store: ClipStore
     @ObservedObject var settings: AppSettings
@@ -324,7 +352,7 @@ struct ShelfView: View {
             }
             .transition(.opacity)
         }
-        .padding(.horizontal, 22)
+        .padding(.horizontal, Self.inset)
         .padding(.top, 12)
         .padding(.bottom, 14)
         .lightRim(cornerRadius: 26, tone: tone)
@@ -510,15 +538,16 @@ struct ShelfView: View {
         return HStack(spacing: 6) {
             if let icon { Image(systemName: icon) }
             if let color {
-                Circle().fill(color).frame(width: 10, height: 10)
-                    .overlay(Circle().strokeBorder(Color.primary.opacity(0.12), lineWidth: 0.5))
+                // White on the tab's own fill, which is this colour.
+                Circle().fill(selected || targeted ? Color.white : color).frame(width: 10, height: 10)
+                    .overlay(Circle().strokeBorder(Color.primary.opacity(selected ? 0 : 0.12), lineWidth: 0.5))
             }
             Text(title).lineLimit(1)
         }
         .padding(.horizontal, 13)
         .frame(height: 30)
         .contentShape(Capsule())
-        .modifier(TabBackground(selected: selected || targeted, tint: tint))
+        .pickedCapsule(selected || targeted, tint: tint)
         .onTapGesture(perform: action)
         .fontWeight(selected ? .semibold : .regular)
         .scaleEffect(targeted ? 1.1 : 1)
@@ -638,10 +667,12 @@ struct ShelfView: View {
 /// Quiet until the pointer is over it, for controls used now and then.
 private struct Faint: ViewModifier {
     @StateObject private var hovering = ViewState(false)
+    @Environment(\.colorScheme) private var colorScheme
 
     func body(content: Content) -> some View {
         content
-            .opacity(hovering.value ? 1 : 0.55)
+            // On dark glass the same share all but vanished.
+            .opacity(hovering.value ? 1 : colorScheme == .dark ? 0.85 : 0.65)
             .animation(.easeOut(duration: 0.15), value: hovering.value)
             .onHover { hovering.value = $0 }
     }
@@ -724,16 +755,6 @@ struct ComposeView: View {
         }
         state.closePreview()
         state.selection = 0
-    }
-}
-
-/// Glass behind the selected tab only, so unselected tabs read as plain labels.
-private struct TabBackground: ViewModifier {
-    let selected: Bool
-    let tint: Color
-
-    func body(content: Content) -> some View {
-        if selected { content.glassCapsule(selected: true, tint: tint) } else { content }
     }
 }
 

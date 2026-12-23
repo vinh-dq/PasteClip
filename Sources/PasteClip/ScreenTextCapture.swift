@@ -144,12 +144,14 @@ final class ScreenshotCapture {
         self.settings = settings
     }
 
-    func start() {
+    /// `hiding` (the card about the last screenshot) stays out of the picture, as this one's own
+    /// message does. `frozen` is called once the screen is pictured, before the picker shows.
+    func start(hiding hidden: Set<CGWindowID> = [], frozen: @escaping () -> Void = {}) {
         guard !running else { return }
         guard ScreenTextCapture.hasAccess else { return ScreenTextCapture.askForAccess() }
         running = true
         picker.sharingType = settings.hideDuringScreenSharing ? .none : .readOnly
-        picker.start { [weak self] shot in
+        picker.start(hiding: hidden.union(toast.windowIDs), frozen: frozen) { [weak self] shot in
             guard let self else { return }
             guard let shot else { return self.running = false }
             // A tall picture takes a moment to encode.
@@ -278,6 +280,8 @@ final class Toast {
     private let tone = GlowTone()
     private lazy var halo = GlowHalo(around: panel, kind: .panel, cornerRadius: 19, tone: tone)
     var sharingType = NSWindow.SharingType.readOnly
+    /// Its windows, to leave out of a screenshot.
+    var windowIDs: Set<CGWindowID> { panel.isVisible ? panel.idsWithChildren : [] }
 
     /// `stays` keeps it up until the next message, for work still going on.
     func show(_ message: String, symbol: String, preview: String? = nil, stays: Bool = false) {
@@ -332,6 +336,15 @@ final class Toast {
         let widest = excerpt.split(separator: "\n").map { (String($0) as NSString).size(withAttributes: [.font: font]).width }.max() ?? 0
         return min(ceil(widest) + 2, ToastView.maxPreviewWidth)
     }
+}
+
+extension NSWindow {
+    /// Its number on the window server, or nil when it has none there: `windowNumber` is then
+    /// negative, or (the menu bar icon's window) far beyond what a window's number can be.
+    var cgWindowID: CGWindowID? { windowNumber > 0 ? CGWindowID(exactly: windowNumber) : nil }
+
+    /// Its number and those of the windows attached to it (its glow).
+    var idsWithChildren: Set<CGWindowID> { Set(([self] + (childWindows ?? [])).compactMap(\.cgWindowID)) }
 }
 
 private struct ToastView: View {

@@ -4,8 +4,9 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 /// One clip in the shelf: its content edge to edge, a small label with its name (or, without
-/// one, when it was copied) at the top, and its details at the bottom while the pointer is over
-/// it. `Equatable` so SwiftUI skips redrawing it unless what it shows changed; the selection
+/// one, the app it came from) at the top, and its details at the bottom: always there, quietly,
+/// under text, and while the pointer is over a picture, which they would cover. Text sits on a
+/// faint wash of its app's colour. `Equatable` so SwiftUI skips redrawing it unless what it shows changed; the selection
 /// ring and quick-paste number are drawn by `CardsRow` on top.
 struct ClipCard: View, Equatable {
     let item: ClipItem
@@ -19,6 +20,7 @@ struct ClipCard: View, Equatable {
     private var links: LinkPreviews { .shared }
     private var thumbnails: FileThumbnails { .shared }
     @StateObject private var hovering = ViewState(false)
+    @Environment(\.colorScheme) private var colorScheme
 
     static let size = CGSize(width: 220, height: 236)
     static let cornerRadius: CGFloat = 20
@@ -50,7 +52,7 @@ struct ClipCard: View, Equatable {
             kindMark
                 .frame(maxWidth: .infinity, alignment: .topTrailing)
                 .padding(.top, 13)
-                .padding(.trailing, 12)
+                .padding(.trailing, 14)
             if fileCount > 1 {
                 // Always shown, so a glance tells that this clip holds several files.
                 fileCountChip
@@ -61,10 +63,11 @@ struct ClipCard: View, Equatable {
             }
             details
                 .frame(maxHeight: .infinity, alignment: .bottom)
-                .opacity(hovering.value && !renaming ? 1 : 0)
-                .offset(y: hovering.value ? 0 : 4)
+                .opacity(onPaper ? 1 : hovering.value && !renaming ? 1 : 0)
+                .offset(y: onPaper || hovering.value ? 0 : 4)
         }
         .frame(width: Self.size.width, height: Self.size.height)
+        .background(wash)
         .background(Color(nsColor: .textBackgroundColor))
         .clipShape(RoundedRectangle(cornerRadius: Self.cornerRadius, style: .continuous))
         .contentShape(RoundedRectangle(cornerRadius: Self.cornerRadius, style: .continuous))
@@ -74,7 +77,7 @@ struct ClipCard: View, Equatable {
         // Flatten the card first so the shadow is drawn once, not for every layer inside it.
         .flattened(!renaming)
         .modifier(CardGlow())
-        .onHover { inside in withAnimation(.easeOut(duration: 0.18)) { hovering.value = inside } }
+        .onRestingHover { inside in if hovering.value != inside { withAnimation(.easeOut(duration: 0.18)) { hovering.value = inside } } }
         .onAppear {
             if showLinkPreview, item.kind == .link, let link = item.text { links.load(link) }
             // A fan of several files shows up to three; a single file, its own thumbnail.
@@ -113,7 +116,7 @@ struct ClipCard: View, Equatable {
         .shadow(color: .black.opacity(0.12), radius: 3, y: 1.5)
     }
 
-    /// The app it came from and its name, or, without one, when it was copied. Clips in the
+    /// The app's icon and the clip's name, or, without one, the app's. Clips in the
     /// paste stack say so too. On a pinboard, the label takes the pinboard's colour.
     private var label: some View {
         let tinted = board != nil && !renaming
@@ -127,7 +130,7 @@ struct ClipCard: View, Equatable {
                     .foregroundStyle(tinted ? Color.white : Color.primary)
                     .lineLimit(1)
             } else {
-                Text(item.date, format: .relative(presentation: .named, unitsStyle: .abbreviated))
+                Text(item.sourceName ?? kindLabel)
                     .font(.system(size: 11, weight: .medium))
                     .foregroundStyle(tinted ? Color.white.opacity(0.9) : Color.secondary)
                     .lineLimit(1)
@@ -166,8 +169,14 @@ struct ClipCard: View, Equatable {
     private var kindMark: some View {
         Image(systemName: symbol)
             .font(.system(size: 10.5, weight: .medium))
-            .foregroundStyle(onPicture ? Color.white.opacity(0.85) : Color.secondary.opacity(0.7))
-            .shadow(color: onPicture ? .black.opacity(0.3) : .clear, radius: 2)
+            .foregroundStyle(Color.secondary.opacity(onPicture ? 1 : 0.7))
+            // On a picture, a disc like the label's capsule: white on its own was lost on a light one.
+            .background {
+                if onPicture {
+                    Circle().fill(Color(nsColor: .windowBackgroundColor).opacity(0.86)).frame(width: 22, height: 22)
+                        .overlay(Circle().strokeBorder(Color.primary.opacity(0.06), lineWidth: 0.5))
+                }
+            }
             .help(kindLabel)
     }
 
@@ -177,6 +186,19 @@ struct ClipCard: View, Equatable {
         case .image, .color: return true
         case .file: return hasThumbnail
         default: return false
+        }
+    }
+
+    /// Text or a link, on the card's own sheet rather than a picture or a colour.
+    private var onPaper: Bool { item.kind == .text || item.kind == .link }
+
+    /// A faint wash of the app's colour from the top of a text card (its pinboard's, on one), to tell
+    /// Slack from Mail at a glance. An app with a grey icon has none.
+    @ViewBuilder
+    private var wash: some View {
+        if onPaper, let tint = board?.color ?? AppTint.wash(for: item) {
+            LinearGradient(stops: [.init(color: tint.opacity(colorScheme == .dark ? 0.24 : 0.15), location: 0),
+                                   .init(color: tint.opacity(0), location: 0.5)], startPoint: .top, endPoint: .bottom)
         }
     }
 
@@ -193,9 +215,9 @@ struct ClipCard: View, Equatable {
                 .lineLimit(10)
                 .padding(.horizontal, 14)
                 .padding(.top, Self.labelHeight + 4)
-                // Long text fades out near the card's bottom edge instead of stopping mid-line.
+                // Long text fades out above the details instead of stopping mid-line.
                 .frame(width: Self.size.width, height: Self.size.height, alignment: .topLeading)
-                .mask(LinearGradient(stops: [.init(color: .black, location: 0.78), .init(color: .clear, location: 0.96)],
+                .mask(LinearGradient(stops: [.init(color: .black, location: 0.72), .init(color: .clear, location: 0.88)],
                                      startPoint: .top, endPoint: .bottom))
         case .link:
             linkContent
@@ -293,7 +315,7 @@ struct ClipCard: View, Equatable {
                 Image(nsImage: picture)
                     .resizable()
                     .scaledToFill()
-                    .frame(width: Self.size.width - 24, height: 64)
+                    .frame(width: Self.size.width - 24, height: 56)
                     .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
                     .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous)
                         .strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.5))
@@ -301,7 +323,8 @@ struct ClipCard: View, Equatable {
         }
         .padding(.horizontal, 12)
         .padding(.top, Self.labelHeight + 4)
-        .padding(.bottom, 12)
+        // Above the details.
+        .padding(.bottom, 32)
         .frame(width: Self.size.width, height: Self.size.height, alignment: .topLeading)
     }
 
@@ -347,7 +370,7 @@ struct ClipCard: View, Equatable {
         fileCount <= 1 && item.filePaths?.first.flatMap(thumbnails.thumbnail(for:)) != nil
     }
 
-    /// Size, length or file name, and when it was copied if the label shows a name instead.
+    /// Size, length or file name. Beside it, when it was copied.
     private var detail: String? {
         switch item.kind {
         case .image:
@@ -358,30 +381,34 @@ struct ClipCard: View, Equatable {
             let count = item.filePaths?.count ?? 1
             let name = (path as NSString).lastPathComponent
             return count > 1 ? "\(name) +\(count - 1)" : name
+        case .link: return nil   // Its site is on the card.
         default:
             return item.summary
         }
     }
+
+    private var translatable: Bool { item.isImage || item.translatableText?.isEmpty == false }
 
     private var details: some View {
         HStack(spacing: 6) {
             if item.hasFormatting { Image(systemName: "textformat").help("Keeps formatting") }
             if let detail { Text(detail).lineLimit(1).truncationMode(.middle) }
             Spacer(minLength: 4)
-            if item.title != nil {
-                Text(item.date, format: .relative(presentation: .named, unitsStyle: .abbreviated)).lineLimit(1)
+            // On paper the time is in the card's corner, where Translate and Ask AI take its place (see CardCorner).
+            if !onPaper {
+                Text(item.date, format: .relative(presentation: .named, unitsStyle: .abbreviated)).lineLimit(1).fixedSize()
             }
         }
         .font(.system(size: 10.5, weight: .medium).monospacedDigit())
-        .foregroundStyle(onPicture ? Color.white : Color.secondary)
-        .padding(.leading, 12)
-        // Room for the translate button in the corner.
-        .padding(.trailing, item.isImage || item.translatableText?.isEmpty == false ? 38 : 12)
-        .padding(.vertical, 8)
+        .foregroundStyle(onPicture ? Color.white : Color.secondary.opacity(onPaper && !hovering.value ? 0.8 : 1))
+        .padding(.leading, 14)
+        // Room for the time, or the buttons in the corner.
+        .padding(.trailing, onPaper || translatable ? 72 : 14)
+        .padding(.vertical, 10)
         .background {
             if onPicture {
                 LinearGradient(colors: [.black.opacity(0), .black.opacity(0.45)], startPoint: .top, endPoint: .bottom)
-            } else {
+            } else if !onPaper {
                 LinearGradient(colors: [Color(nsColor: .textBackgroundColor).opacity(0), Color(nsColor: .textBackgroundColor)],
                                startPoint: .top, endPoint: .center)
             }
@@ -443,6 +470,21 @@ private struct TitleField: View {
 enum AppTint {
     private static var colors: [String: Color] = [:]
     private static var icons: [String: NSImage] = [:]
+    /// The hue of an app's icon; nil for a mostly grey one.
+    private static var hues: [String: Double?] = [:]
+
+    /// The app's colour, bright enough to show as a faint wash.
+    static func wash(for item: ClipItem) -> Color? {
+        hue(for: item).map { Color(hue: $0, saturation: 0.75, brightness: 0.9) }
+    }
+
+    private static func hue(for item: ClipItem) -> Double? {
+        guard let id = item.sourceBundleID else { return nil }
+        if let hue = hues[id] { return hue }
+        let hue = icon(for: item).flatMap(dominantHue)
+        hues[id] = .some(hue)
+        return hue
+    }
 
     static func icon(for item: ClipItem) -> NSImage? {
         guard let id = item.sourceBundleID else { return nil }
@@ -456,14 +498,14 @@ enum AppTint {
     static func color(for item: ClipItem) -> Color {
         let key = item.sourceBundleID ?? item.kind.rawValue
         if let color = colors[key] { return color }
-        let color = icon(for: item).flatMap(dominantColor) ?? fallback(key)
+        let color = hue(for: item).map { Color(hue: $0, saturation: 0.5, brightness: 0.36) } ?? fallback(key)
         colors[key] = color
         return color
     }
 
     /// The icon's dominant hue: saturated pixels vote into hue buckets and the biggest bucket wins.
     /// Averaging instead would turn multicoloured icons into mud. Mostly grey icons get nil.
-    private static func dominantColor(_ image: NSImage) -> Color? {
+    private static func dominantHue(_ image: NSImage) -> Double? {
         let side = 32
         guard let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: side, pixelsHigh: side,
                                          bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
@@ -489,8 +531,9 @@ enum AppTint {
             }
         }
         guard let best = votes.indices.max(by: { votes[$0] < votes[$1] }),
-              votes[best] > total * 0.04 else { return nil }
-        return Color(hue: hueSum[best] / votes[best], saturation: 0.5, brightness: 0.36)
+              // Slack's four colours each cover little of its white icon.
+              votes[best] > total * 0.02 else { return nil }
+        return hueSum[best] / votes[best]
     }
 
     /// A stable dark hue per app (or kind) for grey icons and clips without an app.

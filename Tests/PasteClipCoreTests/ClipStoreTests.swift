@@ -784,3 +784,38 @@ private func copyFiles(_ names: [String], to pb: NSPasteboard, store: ClipStore)
     #expect(store.items.first?.filePaths?.map { ($0 as NSString).lastPathComponent } == ["pc-a.txt", "pc-b.txt", "pc-c.txt"])
     #expect(store.items.count == 3)
 }
+
+@Test func aPictureIsCopiedAsItsFileWithATIFFOnRequest() throws {
+    let pasteboard = Scratch.pasteboard()
+    let store = ClipStore(directory: Scratch.folder(), pasteboard: pasteboard)
+    let png = samplePicture(.png)
+    let item = try #require(store.addImage(png))
+    store.copyToPasteboard(item)
+    #expect(pasteboard.data(forType: .png) == png)
+    let tiff = try #require(pasteboard.data(forType: .tiff))
+    #expect(NSImage(data: tiff) != nil)
+    // Its own copy isn't captured again as a new clip.
+    store.poll()
+    #expect(store.items.count == 1)
+    store.copyImageWithoutSaving(png)
+    #expect(pasteboard.data(forType: .png) == png)
+    #expect(pasteboard.canReadObject(forClasses: [NSImage.self]))
+}
+
+@Test func aClipThatMovesIsNeverSeenAsGone() throws {
+    let (store, pb, _) = makeStore()
+    let first = try #require(store.addText("first")), second = try #require(store.addText("second"))
+    var missing = 0
+    let watching = store.$items.sink { items in
+        if !items.contains(where: { $0.id == first.id }) || !items.contains(where: { $0.id == second.id }) { missing += 1 }
+    }
+    // Copied again as it is, copied back from the shelf, and pasted with another.
+    pb.clearContents()
+    pb.setString("first", forType: .string)
+    store.poll()
+    store.copyToPasteboard(second)
+    store.copyToPasteboard([first, second])
+    watching.cancel()
+    #expect(missing == 0)
+    #expect(store.items.map(\.text) == ["first", "second"])
+}

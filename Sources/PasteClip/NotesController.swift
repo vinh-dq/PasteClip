@@ -592,7 +592,7 @@ final class NotesController {
                     self.open(note.id, from: self.bar(on: screenUnderPointer()))
                 },
                 onNew: { [weak self] in self?.listPanel?.orderOut(nil); self?.newNote() },
-                onDelete: { [weak self] note in self?.remove(note.id) },
+                onDelete: { [weak self] note in self?.delete(note.id) },
                 onClose: { [weak self] in self?.listPanel?.orderOut(nil) }), radius: NotesListView.cornerRadius)
             listHalo = GlowHalo(around: panel, kind: .panel, cornerRadius: NotesListView.cornerRadius, tone: listTone)
             NotificationCenter.default.addObserver(forName: NSWindow.didResignKeyNotification, object: panel, queue: .main) {

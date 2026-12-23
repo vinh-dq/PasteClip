@@ -38,16 +38,22 @@ struct GlassBackground: NSViewRepresentable {
 }
 
 extension View {
-    /// A capsule of glass behind small controls (tabs, search). Tinted when selected.
+    /// A capsule of glass behind small controls (search, a group of tools).
     @ViewBuilder
-    func glassCapsule(selected: Bool = false, tint: Color = .accentColor) -> some View {
+    func glassCapsule() -> some View {
         if #available(macOS 26.0, *) {
-            glassEffect(selected ? Glass.regular.tint(tint.opacity(0.45)).interactive() : Glass.regular.interactive(),
-                        in: Capsule())
+            glassEffect(Glass.regular.interactive(), in: Capsule())
         } else {
-            background(Capsule().fill(selected ? tint.opacity(0.28) : Color.primary.opacity(0.07)))
-                .overlay(Capsule().strokeBorder(Color.white.opacity(selected ? 0.35 : 0.15), lineWidth: 0.5))
+            background(Capsule().fill(Color.primary.opacity(0.07)))
+                .overlay(Capsule().strokeBorder(Color.white.opacity(0.15), lineWidth: 0.5))
         }
+    }
+
+    /// The one picked among several (a tab, a language): filled with the colour, white on it, as
+    /// on every surface. Glass tinted with it came out pale, with dark text, unlike the others.
+    @ViewBuilder
+    func pickedCapsule(_ picked: Bool, tint: Color = .accentColor) -> some View {
+        if picked { foregroundStyle(.white).background(CapsuleFill(prominent: true, tint: tint)) } else { self }
     }
 
     /// A light edge around a glass panel, for the blurred material before macOS 26. Liquid Glass
@@ -92,7 +98,7 @@ struct CapsuleButton: View {
     var body: some View {
         Button(action: action) {
             HStack(spacing: 5) {
-                if let symbol { Image(systemName: symbol).font(.system(size: 11, weight: .medium)) }
+                if symbol == AIColors.symbol { AISymbol(size: 11.5) } else if let symbol { Image(systemName: symbol).font(.system(size: 11, weight: .medium)) }
                 if let title {
                     Text(title).font(.system(size: 12, weight: prominent ? .semibold : .medium)).lineLimit(1).fixedSize()
                 }
@@ -121,12 +127,14 @@ struct CapsuleButton: View {
 struct CapsuleFill: View {
     var prominent = false
     var hovering = false
+    /// The colour of a prominent one, such as a pinboard's.
+    var tint = Color.accentColor
     @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
         if prominent {
-            Capsule().fill(Color.accentColor.opacity(hovering ? 0.88 : 1))
-                .shadow(color: Color.accentColor.opacity(0.35), radius: 4, y: 2)
+            Capsule().fill(tint.opacity(hovering ? 0.88 : 1))
+                .shadow(color: tint.opacity(0.35), radius: 4, y: 2)
         } else if colorScheme == .dark {
             Capsule().fill(Color.white.opacity(hovering ? 0.14 : 0.08))
                 // A line of light along the top, as on the panels.
@@ -185,6 +193,41 @@ final class OverlayScrollView: NSScrollView {
     override var scrollerStyle: NSScroller.Style {
         get { .overlay }
         set { super.scrollerStyle = .overlay }
+    }
+
+    /// Fades the text out at the edge it goes on past, so there's more to see without a bar: only
+    /// at an edge with something past it, so the first and last lines are never dimmed.
+    var fadesEdges = false {
+        didSet {
+            wantsLayer = true
+            contentView.postsBoundsChangedNotifications = true
+            NotificationCenter.default.addObserver(self, selector: #selector(updateFade), name: NSView.boundsDidChangeNotification, object: contentView)
+            documentView?.postsFrameChangedNotifications = true
+            NotificationCenter.default.addObserver(self, selector: #selector(updateFade), name: NSView.frameDidChangeNotification, object: documentView)
+        }
+    }
+    private let fade = CAGradientLayer()
+
+    override func layout() {
+        super.layout()
+        updateFade()
+    }
+
+    @objc private func updateFade() {
+        guard fadesEdges, let layer, let document = documentView, bounds.height > 0 else { return }
+        let shown = contentView.bounds, flipped = layer.isGeometryFlipped || isFlipped
+        let above = shown.minY > 1, below = document.frame.height - shown.maxY > 1
+        let edge = NSNumber(value: min(0.4, 22 / bounds.height)), other = NSNumber(value: 1 - edge.doubleValue)
+        let faint = CGColor(gray: 0, alpha: 0.1), full = CGColor(gray: 0, alpha: 1)
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        fade.frame = layer.bounds
+        fade.startPoint = CGPoint(x: 0.5, y: flipped ? 0 : 1)
+        fade.endPoint = CGPoint(x: 0.5, y: flipped ? 1 : 0)
+        fade.locations = [0, edge, other, 1]
+        fade.colors = [above ? faint : full, full, full, below ? faint : full]
+        if layer.mask !== fade { layer.mask = fade }
+        CATransaction.commit()
     }
 
     /// A text view filling a scroll view like this one, laid out as `NSTextView.scrollableTextView()` does.
@@ -269,7 +312,12 @@ final class FileThumbnails {
         return size
     }
 
-    private static let downsampled = NSCache<NSString, NSImage>()
+    /// Decoded pictures take far more memory than their files; the least used go past this.
+    private static let downsampled: NSCache<NSString, NSImage> = {
+        let cache = NSCache<NSString, NSImage>()
+        cache.totalCostLimit = 200 << 20
+        return cache
+    }()
 
     /// The image file decoded no larger than `maxPixels` on its longer side, and cached. A 5K
     /// screenshot decoded whole for a popup a fifth its size, and blurred, is slow to show.
@@ -283,8 +331,27 @@ final class FileThumbnails {
         guard let source = CGImageSourceCreateWithURL(URL(fileURLWithPath: path) as CFURL, nil),
               let cgImage = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else { return nil }
         let image = NSImage(cgImage: cgImage, size: NSSize(width: cgImage.width, height: cgImage.height))
-        downsampled.setObject(image, forKey: key)
+        downsampled.setObject(image, forKey: key, cost: cgImage.width * cgImage.height * 4)
         return image
+    }
+
+    /// A small copy of a picture already decoded, for its blurred backdrop, rather than decoding
+    /// the whole file a second time.
+    static func reduced(_ image: NSImage, of path: String, maxPixels: Int) -> NSImage {
+        let key = "\(path)|\(maxPixels)" as NSString
+        if let cached = downsampled.object(forKey: key) { return cached }
+        guard let source = image.cgImage(forProposedRect: nil, context: nil, hints: nil) else { return image }
+        let factor = min(1, CGFloat(maxPixels) / CGFloat(max(source.width, source.height)))
+        let width = max(1, Int(CGFloat(source.width) * factor)), height = max(1, Int(CGFloat(source.height) * factor))
+        guard let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
+                                      space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                                      bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return image }
+        context.interpolationQuality = .medium
+        context.draw(source, in: CGRect(x: 0, y: 0, width: width, height: height))
+        guard let small = context.makeImage() else { return image }
+        let made = NSImage(cgImage: small, size: NSSize(width: width, height: height))
+        downsampled.setObject(made, forKey: key, cost: width * height * 4)
+        return made
     }
 
     static func icon(for path: String) -> NSImage {

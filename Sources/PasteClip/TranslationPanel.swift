@@ -14,7 +14,7 @@ final class TranslationController {
     private let keys: APIKeys
     private let model: TranslationModel
     private let panel = TranslationPanel()
-    private let hosting: NSHostingView<TranslationView>
+    private let hosting: HostingView<TranslationView>
     private let toast = Toast()
     private let tone = GlowTone()
     private lazy var halo = GlowHalo(around: panel, kind: .panel, cornerRadius: TranslationView.cornerRadius, tone: tone)
@@ -26,17 +26,20 @@ final class TranslationController {
     private var opensUpward = false
     /// True while PasteClip itself places the panel, so only moves by the user are noticed.
     private var placing = false
+    /// Its height when last placed. SwiftUI may already have made the window taller by itself.
+    private var placedHeight: CGFloat = 0
     private var reading = false
     /// The image clip being translated, which Show on Image floats with the translation on it.
     private var imageItem: ClipItem?
     var onShowOnImage: (ClipItem, String) -> Void = { _, _ in }
+    var openSettings: () -> Void = {}
 
-    init(store: ClipStore, settings: AppSettings, keys: APIKeys) {
+    init(store: ClipStore, settings: AppSettings, keys: APIKeys, access: AIAccess) {
         self.store = store
         self.settings = settings
         self.keys = keys
-        model = TranslationModel(settings: settings, keys: keys)
-        hosting = NSHostingView(rootView: TranslationView(model: model, settings: settings, keys: keys, tone: tone))
+        model = TranslationModel(settings: settings, keys: keys, access: access)
+        hosting = HostingView(rootView: TranslationView(model: model, tuner: model.tuner, settings: settings, keys: keys, tone: tone))
         // Clipped to the glass's rounded corners, so nothing square shows behind them and the
         // window's shadow takes the same shape.
         hosting.wantsLayer = true
@@ -44,8 +47,13 @@ final class TranslationController {
         hosting.layer?.cornerCurve = .continuous
         hosting.layer?.masksToBounds = true
         panel.contentView = hosting
-        hosting.rootView.onCopy = { [weak self] in self?.copy() }
+        hosting.rootView.onCopy = { [weak self] in self?.copyAndClose() }
         hosting.rootView.onPaste = { [weak self] in self?.paste() }
+        hosting.rootView.onClose = { [weak self] in self?.hide() }
+        hosting.rootView.openSettings = { [weak self] in
+            self?.hide()
+            self?.openSettings()
+        }
         hosting.rootView.onShowOnImage = { [weak self] in self?.showOnImage() }
         hosting.rootView.onDownload = { [weak self] source, target in self?.download(source, target) }
         // Once dragged, the panel stays where it was put, growing downwards from there.
@@ -56,8 +64,9 @@ final class TranslationController {
                 self.anchor = self.panel.frame.maxY
             }
             .store(in: &subscriptions)
+        model.tuner.$open.sink { [weak self] open in if open { self?.growDown() } }.store(in: &subscriptions)
         // Fit the panel to its content after each change has been laid out.
-        model.objectWillChange.merge(with: keys.objectWillChange)
+        model.objectWillChange.merge(with: keys.objectWillChange, model.tuner.objectWillChange)
             .receive(on: DispatchQueue.main)
             .sink { [weak self] _ in self?.fit() }
             .store(in: &subscriptions)
@@ -68,40 +77,38 @@ final class TranslationController {
 
     /// For the shortcut: the text selected in the front app, or else the clipboard.
     func translateSelectionOrClipboard() {
-        guard !reading else { return }
-        if panel.isVisible { return hide() }
+        guard !reading, !SelectedText.isReading else { return }
+        // A pinned panel takes the next text, once the keys are back with the app that has it.
+        if panel.isVisible {
+            guard model.pinned else { return hide() }
+            letGo()
+        }
         guard settings.translateSelection, Paster.isTrusted, !NSApp.isActive else { return translateClipboard() }
-        let pasteboard = NSPasteboard.general
-        let saved = Self.contents(of: pasteboard)
-        let before = pasteboard.changeCount
-        reading = true
         // The panel shows at once, translating, while the selection is copied. Not when the clipboard
         // holds an image: if nothing is selected it goes to the floating translation, and a panel
         // shown and closed again first would flash.
+        reading = true
         if !clipboardHoldsImage { showWaiting() }
-        // The copy is only borrowed: it isn't saved, and the clipboard is put back afterwards.
-        store.captureSuspended = true
-        Paster.copyInFrontApp { [weak self] in
-            self?.waitForCopy(since: before, until: Date().addingTimeInterval(0.3)) { copied in
-                guard let self else { return }
-                let text = copied ? pasteboard.string(forType: .string) : nil
-                if copied { Self.restore(saved, to: pasteboard) }
-                self.store.captureSuspended = false
-                self.reading = false
-                if let text, !Self.isBlank(text) { self.show(text) } else { self.translateClipboard() }
-            }
+        SelectedText.read(suspending: store) { [weak self] text in
+            guard let self else { return }
+            self.reading = false
+            if let text { self.show(text) } else { self.translateClipboard() }
         }
     }
 
     /// `image` is the image clip the text was read from, if it was.
-    func show(_ text: String, target: String? = nil, image: ClipItem? = nil) {
+    func show(_ text: String, target: String? = nil, image: ClipItem? = nil, withAI: Bool = false) {
         imageItem = image
         model.fromImage = image != nil
         // Already up while the selection was read: it stays where it is.
         let placed = panel.isVisible
-        model.start(text, target: target)
+        model.start(text, target: target, withAI: withAI)
         if !placed { position() }
         panel.makeKeyAndOrderFront(nil)
+        // A window coming to the front gives its first field the cursor; here the keys pick
+        // languages until the user asks for the field.
+        panel.makeFirstResponder(nil)
+        DispatchQueue.main.async { [panel] in panel.makeFirstResponder(nil) }
         halo.syncVisibility()
         installMonitors()
         fit()
@@ -109,14 +116,14 @@ final class TranslationController {
 
     /// Translates clips, a line apart: their text, or the text in an image. Images not read yet
     /// are read first, with the panel already showing that it's working.
-    func show(_ items: [ClipItem], target: String? = nil) {
+    func show(_ items: [ClipItem], target: String? = nil, withAI: Bool = false) {
         // One image can also show its translation on the image itself.
         let image = items.count == 1 && items[0].isImage ? items[0] : nil
         let texts = items.map(\.translatableText)
         if !texts.contains(where: { $0 == nil }) {
             let text = texts.compactMap { $0 }.filter { !Self.isBlank($0) }.joined(separator: "\n")
             return Self.isBlank(text) ? showToast("Nothing to translate", symbol: "character.bubble")
-                : show(text, target: target, image: image)
+                : show(text, target: target, image: image, withAI: withAI)
         }
         showWaiting()
         var found = [String?](repeating: nil, count: items.count)
@@ -136,15 +143,16 @@ final class TranslationController {
                 return self.showToast(TextRecognizer.isFailing || items.count == 1 ? TextRecognizer.nothingFoundMessage : "No text found",
                                       symbol: "text.viewfinder")
             }
-            self.show(text, target: target, image: image)
+            self.show(text, target: target, image: image, withAI: withAI)
         }
     }
 
     /// Puts the panel up, translating, before there's text. It isn't made key, so the ⌘C that
     /// copies the selection still goes to the app in front.
     private func showWaiting() {
+        let placed = panel.isVisible
         model.wait()
-        position()
+        if !placed { position() }
         panel.orderFrontRegardless()
         halo.syncVisibility()
     }
@@ -167,7 +175,34 @@ final class TranslationController {
     func hide() {
         removeMonitors()
         model.stop()
+        model.pinned = false
+        model.showsKeys = false
         panel.orderOut(nil)
+        halo.syncVisibility()
+    }
+
+    /// The keys go back to the app in front. A pinned panel stays on screen.
+    private func letGo() {
+        guard model.pinned else { return hide() }
+        model.editing = false
+        panel.makeFirstResponder(nil)
+        panel.orderOut(nil)
+        panel.orderFrontRegardless()
+        halo.syncVisibility()
+    }
+
+    /// Puts the cursor in the field for AI. What it offers opens under it, so nothing above moves.
+    private func ask() {
+        guard model.shown != nil, model.tuner.access.canAsk else { return NSSound.beep() }
+        growDown()
+        model.tuner.focusRequest += 1
+    }
+
+    /// From here on the panel's top stays where it is.
+    private func growDown() {
+        guard opensUpward else { return }
+        opensUpward = false
+        anchor = panel.frame.maxY
     }
 
     /// What `translateClipboard` would translate is an image: no text on the clipboard, and the latest clip is one.
@@ -203,28 +238,6 @@ final class TranslationController {
         toast.show(message, symbol: symbol)
     }
 
-    private func waitForCopy(since changeCount: Int, until deadline: Date, _ completion: @escaping (Bool) -> Void) {
-        if NSPasteboard.general.changeCount != changeCount { return completion(true) }
-        if Date() > deadline { return completion(false) }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.02) { [weak self] in
-            self?.waitForCopy(since: changeCount, until: deadline, completion)
-        }
-    }
-
-    private static func contents(of pasteboard: NSPasteboard) -> [[(NSPasteboard.PasteboardType, Data)]] {
-        (pasteboard.pasteboardItems ?? []).map { item in item.types.compactMap { type in item.data(forType: type).map { (type, $0) } } }
-    }
-
-    private static func restore(_ contents: [[(NSPasteboard.PasteboardType, Data)]], to pasteboard: NSPasteboard) {
-        pasteboard.clearContents()
-        let items = contents.map { entry in
-            let item = NSPasteboardItem()
-            for (type, data) in entry { item.setData(data, forType: type) }
-            return item
-        }
-        if !items.isEmpty { pasteboard.writeObjects(items) }
-    }
-
     private static func isBlank(_ text: String) -> Bool {
         text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
@@ -233,7 +246,7 @@ final class TranslationController {
         guard panel.isVisible else { return }
         hosting.layoutSubtreeIfNeeded()
         let size = hosting.fittingSize
-        guard size != panel.frame.size else { return }
+        guard size != panel.frame.size || size.height != placedHeight else { return }
         place(frame(x: panel.frame.minX, size: size))
     }
 
@@ -241,18 +254,25 @@ final class TranslationController {
         placing = true
         panel.setFrame(frame, display: true)
         placing = false
+        placedHeight = frame.height
         // The shadow follows what's drawn; recomputed once the new size is on screen.
         DispatchQueue.main.async { [panel] in panel.invalidateShadow() }
     }
 
     private func frame(x: CGFloat, size: NSSize) -> NSRect {
-        NSRect(x: x, y: opensUpward ? anchor : anchor - size.height, width: size.width, height: size.height)
+        var y = opensUpward ? anchor : anchor - size.height
+        // Growing past the bottom of the screen, it moves up instead.
+        if !opensUpward, size.height > placedHeight, panel.isVisible, let room = panel.screen?.visibleFrame {
+            y = max(y, room.minY + 8)
+            anchor = y + size.height
+        }
+        return NSRect(x: x, y: y, width: size.width, height: size.height)
     }
 
     // MARK: - Actions
 
     private func copy() {
-        guard let text = model.translation else { return NSSound.beep() }
+        guard let text = model.shown else { return NSSound.beep() }
         // Copy and Paste both keep the translation in the clip list, from "Translation".
         if let item = store.addText(text, source: "Translation") {
             store.copyToPasteboard(item)
@@ -261,10 +281,16 @@ final class TranslationController {
         }
     }
 
-    private func paste() {
-        guard model.translation != nil else { return NSSound.beep() }
+    private func copyAndClose() {
+        guard model.shown != nil else { return NSSound.beep() }
         copy()
-        hide()
+        if !model.pinned { hide() }
+    }
+
+    private func paste() {
+        guard model.shown != nil else { return NSSound.beep() }
+        copy()
+        letGo()
         guard Paster.isTrusted else { return Paster.requestTrust() }
         Paster.pasteIntoFrontApp(after: 0.05)
     }
@@ -315,8 +341,12 @@ final class TranslationController {
 
     private func installMonitors() {
         removeMonitors()
-        keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+        keyMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .flagsChanged]) { [weak self] event in
             guard let self, self.panel.isKeyWindow else { return event }
+            if event.type == .flagsChanged {
+                self.model.showsKeys = event.modifierFlags.contains(.command)
+                return event
+            }
             return self.handle(event) ? nil : event
         }
         installClickMonitor()
@@ -325,6 +355,7 @@ final class TranslationController {
     private func installClickMonitor() {
         removeClickMonitor()
         clickMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] _ in
+            guard self?.model.pinned == false else { return }
             self?.hide()
         }
     }
@@ -348,6 +379,45 @@ final class TranslationController {
         let flags = event.modifierFlags.intersection([.command, .option, .control, .shift])
         let key = event.charactersIgnoringModifiers?.lowercased()
         let isReturn = event.keyCode == 36 || event.keyCode == 76
+        let tuner = model.tuner
+        let editor = (panel.firstResponder as? NSTextView).flatMap { $0.isEditable ? $0 : nil }
+        // Letters being put together (Vietnamese, Japanese…) keep every key.
+        if editor?.hasMarkedText() == true { return false }
+        if isReturn, model.asksConsent || tuner.asksConsent {
+            let shown = model.asksConsent ? model.consentShown : tuner.consentShown
+            // Not the Return that asked, nor one still held.
+            if !event.isARepeat, Date().timeIntervalSince(shown) > 0.6 { model.asksConsent ? model.agree() : tuner.agree() }
+            return true
+        }
+        if flags == .command, key == "p" { model.pinned.toggle(); return true }
+        // The field for AI has the keys.
+        let asking = editor != nil && !model.editing
+        if asking {
+            if event.keyCode == 53 {
+                if tuner.working {
+                    tuner.giveUp()
+                } else if tuner.field.isEmpty {
+                    panel.makeFirstResponder(nil)
+                    tuner.close()
+                } else {
+                    tuner.field = ""
+                }
+                return true
+            }
+            if isReturn {
+                if event.isARepeat { return true }
+                if flags == .command { paste() } else { tuner.submit() }
+                return true
+            }
+            if flags == .command, key == "c", editor?.selectedRange().length == 0 { copyAndClose(); return true }
+            if let n = Self.digitKeys.firstIndex(of: event.keyCode), flags == .command {
+                if settings.translationTargets.indices.contains(n) { model.choose(settings.translationTargets[n]) }
+                return true
+            }
+            if EditCommands.perform(event) { return true }
+            if flags == .command, key == "w" { hide(); return true }
+            return false
+        }
         // 1…9 pick a language, or ⌘1…9 while the text is being edited.
         if let n = Self.digitKeys.firstIndex(of: event.keyCode), flags == .command || (flags.isEmpty && !model.editing) {
             if settings.translationTargets.indices.contains(n) { model.choose(settings.translationTargets[n]) }
@@ -364,7 +434,9 @@ final class TranslationController {
             }
         }
         switch event.keyCode {
-        case 53: hide(); return true                                          // Esc
+        case 53:                                                              // Esc: first what AI said
+            if tuner.working { tuner.giveUp() } else if tuner.open { tuner.close() } else { hide() }
+            return true
         case 48 where flags.isEmpty: model.editing = true; return true        // Tab
         case 123 where flags.isEmpty: model.cycle(-1); return true            // ←
         case 124 where flags.isEmpty: model.cycle(1); return true             // →
@@ -373,19 +445,26 @@ final class TranslationController {
         default: break
         }
         if isReturn {
-            if flags.contains(.command) { paste() } else { copy(); hide() }
+            if event.isARepeat { return true }
+            if flags.contains(.command) { paste() } else { copyAndClose() }
             return true
         }
         if flags.isEmpty {
             switch key {
             case "e": model.editing = true; return true
             case "r": model.reverse(); return true
+            case "a": if settings.aiEnabled { ask() }; return true
             default: return false
             }
         }
         guard flags == .command else { return false }
         switch key {
-        case "c": copy(); hide(); return true
+        case "c":
+            // Words selected in the translation, or else all of it.
+            let before = NSPasteboard.general.changeCount
+            if NSApp.sendAction(#selector(NSText.copy(_:)), to: nil, from: nil), NSPasteboard.general.changeCount != before { return true }
+            copyAndClose()
+            return true
         case "o": model.showsOriginal.toggle(); return true
         case "w": hide(); return true
         case "i": showOnImage(); return true
@@ -431,6 +510,8 @@ final class TranslationModel: ObservableObject {
         case failed(String, retryable: Bool = true)
         /// Apple could translate this once both languages are downloaded.
         case needsDownload(source: String, target: String)
+        /// The first text for an AI service with the user's key waits for a yes.
+        case needsConsent
     }
 
     @Published private(set) var text = ""
@@ -451,6 +532,8 @@ final class TranslationModel: ObservableObject {
     }
     /// The text was longer than `Translator.maxLength` and only its start is translated.
     @Published private(set) var shortened = false
+    /// Something to know about the translation shown, such as a part that couldn't be translated.
+    @Published private(set) var note: String?
     /// The text was read from an image, which can show the translation in place.
     @Published var fromImage = false
     /// Language pairs ("ja>vi") whose download was asked for in this session. Asking macOS again
@@ -461,8 +544,19 @@ final class TranslationModel: ObservableObject {
     /// Set when Apple's service should translate; the view hands it to `.translationTask`.
     @Published private(set) var appleConfiguration: TranslationSession.Configuration?
 
+    /// Translated by AI, as asked for from the AI actions, rather than by the service in Settings.
+    @Published private(set) var usesAI = false
+    /// Stays on screen after pasting and when another app is clicked; the next text shows in it.
+    @Published var pinned = false
+    /// ⌘ is held: the buttons show their keys.
+    @Published var showsKeys = false
+    private(set) var consentShown = Date.distantPast
+    /// Other versions of the translation, and questions about it.
+    let tuner: TranslationTuner
+
     let settings: AppSettings
     private let keys: APIKeys
+    private let access: AIAccess
     private var task: Task<Void, Never>?
     /// The target was picked by hand, so it's kept even if the text turns out to be in it.
     private var picked = false
@@ -471,9 +565,11 @@ final class TranslationModel: ObservableObject {
     private var cache: [String: TranslationResult] = [:]
     private var editWork: DispatchWorkItem?
 
-    init(settings: AppSettings, keys: APIKeys) {
+    init(settings: AppSettings, keys: APIKeys, access: AIAccess) {
         self.settings = settings
         self.keys = keys
+        self.access = access
+        tuner = TranslationTuner(access: access)
     }
 
     var service: TranslationService { settings.translationService }
@@ -483,9 +579,44 @@ final class TranslationModel: ObservableObject {
         return nil
     }
 
+    /// The version on screen, which Copy and Paste take.
+    var shown: String? { translation == nil ? nil : tuner.current ?? translation }
+
+    /// Who translates, for the menu's label.
+    var serviceName: String {
+        if let maker = tuner.maker { return maker }
+        return usesAI ? (access.usesKey() ? access.provider() : "Apple Intelligence") : service == .apple ? "Apple" : service.title
+    }
+    /// Apple's model as a choice of the menu, when it's ready; a service with a key is there by its own name.
+    var aiName: String? { settings.aiEnabled && access.onDevice == .ready ? "Apple Intelligence" : nil }
+    /// Whether `service` made the translation, picked in Settings or as the AI with the user's key.
+    func isUsing(_ service: TranslationService) -> Bool {
+        usesAI ? access.usesKey() && access.keyService == service : self.service == service
+    }
+    var asksConsent: Bool { phase == .needsConsent }
+    var consentService: String { access.provider() }
+
+    func agree() {
+        access.allow()
+        run()
+    }
+
+    func useAppleAI() {
+        if access.usesKey() { access.choices.first { $0.id == "mac" }?.choose?() }
+        useAI()
+    }
+
+    func useAI() {
+        usesAI = true
+        run()
+    }
+
     var edited: Bool { text != original }
 
-    func start(_ text: String, target: String? = nil) {
+    func start(_ text: String, target: String? = nil, withAI: Bool = false) {
+        access.refresh()
+        usesAI = withAI
+        tuner.close()
         shortened = text.count > Translator.maxLength
         self.text = String(text.prefix(Translator.maxLength))
         original = self.text
@@ -494,7 +625,7 @@ final class TranslationModel: ObservableObject {
         previous = nil
         editWork?.cancel()
         showsOriginal = settings.translationShowsOriginal
-        source = Translator.detectLanguage(self.text)
+        source = Self.language(of: self.text)
         picked = target != nil
         self.target = target ?? Translator.target(for: source, priority: settings.translationTargets)
         run()
@@ -509,6 +640,7 @@ final class TranslationModel: ObservableObject {
         pending = false
         previous = nil
         source = nil
+        tuner.close()
         phase = .working
     }
 
@@ -534,7 +666,7 @@ final class TranslationModel: ObservableObject {
 
     /// Translates the translation back: it becomes the text, going into the language the text was in.
     func reverse() {
-        guard let translation else { return NSSound.beep() }
+        guard let translation = shown else { return NSSound.beep() }
         let from = source
         editWork?.cancel()
         text = translation
@@ -551,7 +683,7 @@ final class TranslationModel: ObservableObject {
 
     private func textChanged() {
         pending = false
-        source = Translator.detectLanguage(text)
+        source = Self.language(of: text)
         if !picked { target = Translator.target(for: source, priority: settings.translationTargets) }
         guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             stop()
@@ -585,6 +717,7 @@ final class TranslationModel: ObservableObject {
 
     func use(_ service: TranslationService) {
         settings.translationService = service
+        usesAI = false
         run()
     }
 
@@ -604,19 +737,31 @@ final class TranslationModel: ObservableObject {
     func stop() {
         editWork?.cancel()
         downloadWatch?.cancel()
+        tuner.cancel()
         task?.cancel()
         generation += 1
         appleConfiguration = nil
     }
 
-    private var cacheKey: String { "\(service.rawValue)|\(target)|\(text)" }
+    private static func language(of text: String) -> String? {
+        InterfaceTerms.language(of: text) ?? Translator.detectLanguage(text)
+    }
+
+    private var cacheKey: String { "\(usesAI ? "ai " + access.provider() : service.rawValue)|\(target)|\(text)" }
 
     private func run() {
-        if let translation { previous = translation }
+        if let shown { previous = shown }
+        tuner.begin(nil, original: text, target: target)
         downloadWatch?.cancel()
         task?.cancel()
         generation += 1
-        if let cached = cache[cacheKey] { return phase = .done(cached) }
+        note = nil
+        if let cached = cache[cacheKey] { return done(cached) }
+        if usesAI { return runAI() }
+        // A label on its own ("Billing", "On") says too little for a service to go by.
+        if !service.isAI, let term = InterfaceTerms.translation(of: text, to: target) {
+            return done(TranslationResult(text: term, source: source))
+        }
         phase = .working
         if service == .apple { return runApple() }
         appleConfiguration = nil
@@ -626,11 +771,37 @@ final class TranslationModel: ObservableObject {
         }
         let translator = WebTranslator(service: service, key: key, region: settings.microsoftRegion,
                                        model: settings.translationModels[service.rawValue] ?? "")
-        let generation = generation, text = text, target = target
+        // Lines broken only for their width are put back together, so sentences go whole.
+        let generation = generation, text = TextSegments(text).text, target = target
         task = Task { @MainActor [weak self] in
             do {
                 let result = try await translator.translate(text, to: target)
                 self?.finish(result, generation)
+            } catch is CancellationError {
+            } catch {
+                self?.fail(error, generation)
+            }
+        }
+    }
+
+    private func runAI() {
+        appleConfiguration = nil
+        guard !access.needsConsent(prefersKey: false) else {
+            consentShown = Date()
+            return phase = .needsConsent
+        }
+        let engine: AIConversation.Engine
+        switch access.engine() {
+        case .success(let ready): engine = ready
+        case .failure(let problem): return phase = .failed(problem.localizedDescription, retryable: false)
+        }
+        phase = .working
+        let generation = generation, target = target, source = source
+        let request = AIAction.translate.request(language: target, subject: .text), words = TextSegments(text).text
+        task = Task { @MainActor [weak self] in
+            do {
+                let text = try await AIConversation(engine: engine, instructions: AIPromptText.instructions(language: target)).ask(request, readyMade: true, texts: [words], language: target, known: [], update: { _ in })
+                self?.finish(TranslationResult(text: text, source: source), generation)
             } catch is CancellationError {
             } catch {
                 self?.fail(error, generation)
@@ -654,11 +825,10 @@ final class TranslationModel: ObservableObject {
                 return run()
             }
             // Already in this language: the text stays, with any pieces in other languages translated.
-            let text = text
-            task = Task { @MainActor [weak self] in
-                let mixed = await self?.translatingForeignRuns(in: text, to: target) ?? text
-                guard let self, generation == self.generation else { return }
-                self.phase = .done(TranslationResult(text: mixed, source: guess))
+            if #available(macOS 26.0, *) {
+                task = Task { @MainActor [weak self] in await self?.translateSegments(from: guess, to: target, generation) }
+            } else {
+                done(TranslationResult(text: text, source: guess))
             }
             return
         }
@@ -687,13 +857,59 @@ final class TranslationModel: ObservableObject {
                 return self.phase = .failed("Apple can't translate \(Translator.name(of: candidates[0])) into "
                                             + "\(Translator.name(of: target)). Try another service with ↑ or ↓.", retryable: false)
             }
-            if #available(macOS 26.0, *), let session = await AppleSessions.shared.session(from: source, to: target) {
-                guard generation == self.generation else { return }
-                return await self.translate(with: session)
+            if #available(macOS 26.0, *) {
+                return await self.translateSegments(from: source, to: target, generation)
             }
             // Before macOS 26, through the view's task, with both languages given so there's nothing to ask.
             self.appleConfiguration = TranslationSession.Configuration(source: Locale.Language(identifier: source),
                                                                        target: Locale.Language(identifier: target))
+        }
+    }
+
+    /// Translates each paragraph or line from the language it's in, all those of one language
+    /// together: a message with Japanese, English and Vietnamese lines comes out whole in `target`,
+    /// laid out as it was. Lines in a language that isn't downloaded stay, and a note says so.
+    @available(macOS 26.0, *)
+    @MainActor
+    private func translateSegments(from main: String, to target: String, _ generation: Int) async {
+        let plan = TextSegments(text)
+        let languages = plan.languages(main: main, allowed: settings.translationTargets + settings.textLanguages.compactMap(Translator.normalized))
+        var results = plan.segments.map(\.text)
+        var groups: [String: [Int]] = [:]
+        for (i, language) in languages.enumerated() {
+            guard let language else { continue }
+            if let term = InterfaceTerms.translation(of: results[i], to: target) {
+                results[i] = term
+            } else if Translator.base(of: language) == Translator.base(of: target) {
+                results[i] = await translatingForeignRuns(in: results[i], to: target)
+            } else {
+                groups[language, default: []].append(i)
+            }
+        }
+        do {
+            var missing: [String] = []
+            for (language, indices) in groups {
+                guard let session = await AppleSessions.shared.session(from: language, to: target) else {
+                    missing.append(language)
+                    continue
+                }
+                let requests = indices.map { TranslationSession.Request(sourceText: results[$0], clientIdentifier: "\($0)") }
+                for response in try await session.translations(from: requests) {
+                    guard let i = response.clientIdentifier.flatMap(Int.init), results.indices.contains(i) else { continue }
+                    results[i] = response.targetText.trimmingCharacters(in: .whitespacesAndNewlines)
+                }
+                guard generation == self.generation else { return }
+            }
+            guard generation == self.generation else { return }
+            finish(TranslationResult(text: plan.joined(results), source: main), generation)
+            if !missing.isEmpty, case .done = phase {
+                note = "\(missing.map(Translator.name(of:)).sorted().joined(separator: " and ")) isn't downloaded for Apple's service, so that part stays as it is."
+                // Not kept: the language may be downloaded by the next time.
+                cache[cacheKey] = nil
+            }
+        } catch is CancellationError {
+        } catch {
+            fail(error, generation)
         }
     }
 
@@ -735,7 +951,7 @@ final class TranslationModel: ObservableObject {
     /// Translates with Apple's service, through a kept session or the view's translation task.
     @MainActor
     func translate(with session: TranslationSession) async {
-        let generation = generation, text = text
+        let generation = generation, text = TextSegments(text).text
         do {
             var parts: [String] = []
             var source: String?
@@ -768,17 +984,22 @@ final class TranslationModel: ObservableObject {
         }
         cache[cacheKey] = result
         if cache.count > 50 { cache.removeAll() }
+        done(result)
+    }
+
+    private func done(_ result: TranslationResult) {
+        tuner.begin(result.text, original: text, target: target)
         phase = .done(result)
     }
 
     private func fail(_ error: Error, _ generation: Int) {
         guard generation == self.generation else { return }
         var message = error.localizedDescription
-        if service == .apple, #available(macOS 26.0, *) {
+        if !usesAI, service == .apple, #available(macOS 26.0, *) {
             // A session that failed may stay broken; Try Again starts afresh.
             Task { @MainActor in AppleSessions.shared.removeAll() }
         }
-        if service == .apple {
+        if !usesAI, service == .apple {
             message += " You can download languages in System Settings → General → Language & Region → Translation Languages."
         }
         phase = .failed(message)
@@ -808,15 +1029,37 @@ final class AppleSessions {
     }
 }
 
-/// Moves its window when dragged, for a panel without a title bar.
-private struct WindowDragArea: NSViewRepresentable {
+/// Moves its window when dragged, for a panel without a title bar. With `clicked`, a press that
+/// doesn't become a drag is a click.
+struct WindowDragArea: NSViewRepresentable {
+    var clicked: (() -> Void)?
+
     final class DragView: NSView {
-        override var mouseDownCanMoveWindow: Bool { true }
-        override func mouseDown(with event: NSEvent) { window?.performDrag(with: event) }
+        var clicked: (() -> Void)?
+        private var press: NSEvent?
+
+        override var mouseDownCanMoveWindow: Bool { clicked == nil }
+        /// Dragged at once while another app is in front, without a click to wake the window first.
+        override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+        override func mouseDown(with event: NSEvent) {
+            if clicked == nil { window?.performDrag(with: event) } else { press = event }
+        }
+
+        override func mouseDragged(with event: NSEvent) {
+            guard let press, abs(event.locationInWindow.x - press.locationInWindow.x) + abs(event.locationInWindow.y - press.locationInWindow.y) > 3 else { return }
+            self.press = nil
+            window?.performDrag(with: press)
+        }
+
+        override func mouseUp(with event: NSEvent) {
+            if press != nil { clicked?() }
+            press = nil
+        }
     }
 
-    func makeNSView(context: Context) -> NSView { DragView() }
-    func updateNSView(_ view: NSView, context: Context) {}
+    func makeNSView(context: Context) -> DragView { DragView() }
+    func updateNSView(_ view: DragView, context: Context) { view.clicked = clicked }
 }
 
 /// Asks macOS to download two languages for Apple's translation, in an ordinary window where
@@ -873,94 +1116,99 @@ private struct AppleLanguageDownload: View {
 
 struct TranslationView: View {
     static let width: CGFloat = 552
-    static let cornerRadius: CGFloat = 16
+    static let cornerRadius: CGFloat = 24
     /// The tallest the translation and the text get; longer text scrolls inside them.
     static let maxTranslationHeight: CGFloat = 240
     static let maxOriginalHeight: CGFloat = 130
     /// The tallest the panel gets.
     static let maxHeight: CGFloat = 540
     private static let padding: CGFloat = 14
-    /// Room at the right of the text for its key hint.
-    private static let hintColumn: CGFloat = 26
+    /// Where text starts inside the panel's padding.
+    private static let indent: CGFloat = 8
 
     @ObservedObject var model: TranslationModel
+    @ObservedObject var tuner: TranslationTuner
     @ObservedObject var settings: AppSettings
     @ObservedObject var keys: APIKeys
     @ObservedObject var tone: GlowTone
     var onCopy: () -> Void = {}
     var onPaste: () -> Void = {}
+    var onClose: () -> Void = {}
+    var openSettings: () -> Void = {}
     var onShowOnImage: () -> Void = {}
     var onDownload: (String, String) -> Void = { _, _ in }
     @StateObject private var hoveringText = ViewState(false)
+    @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: 0) {
             languages
-            if model.editing || (model.showsOriginal && !model.original.isEmpty) { source }
-            content
-            footer
+            if model.editing || (model.showsOriginal && !model.original.isEmpty) {
+                source.padding(.top, 8)
+                Rectangle().fill(Color.primary.opacity(0.09)).frame(height: 1)
+                    .padding(.horizontal, Self.indent).padding(.top, 8)
+            }
+            content.padding(.top, 11)
+            engine.padding(.top, 5)
+            footer.padding(.top, 10)
+            if tuner.open {
+                TranslationTunerView(tuner: tuner, dismiss: tuner.dismissNote).padding(.top, 10)
+            }
         }
         .padding(Self.padding)
         .frame(width: Self.width)
-        // Empty space anywhere in the panel moves it, and the grip at the top shows that it can be moved.
-        .overlay(alignment: .top) {
-            ZStack {
-                WindowDragArea()
-                Capsule().fill(Color.secondary.opacity(0.45)).frame(width: 36, height: 4).allowsHitTesting(false)
-            }
-            .frame(height: 12)
-            .help("Drag to move")
-        }
+        // Empty space anywhere in the panel moves it.
         .background(WindowDragArea())
+        // Made for reading, over any window: much less see-through than the shelf.
+        .background(Color(nsColor: .windowBackgroundColor).opacity(Self.backing(colorScheme)))
         .lightRim(cornerRadius: Self.cornerRadius, tone: tone)
         .background(GlassBackground(cornerRadius: Self.cornerRadius))
+        // Only while AI is at work, not a translation service.
+        .aiWorking(tuner.working || (model.usesAI && model.phase == .working), cornerRadius: Self.cornerRadius)
         .translationTask(model.appleConfiguration) { session in
             await model.translate(with: session)
         }
     }
 
+    /// How solid the panels for reading are behind their text.
+    static func backing(_ scheme: ColorScheme) -> Double { scheme == .dark ? 0.9 : 0.88 }
+
     // MARK: Languages
 
-    /// The text's language, the reverse button, and the target languages numbered for their keys.
+    /// The text's language, the reverse button, and the target languages; their keys show while ⌘ is held.
     private var languages: some View {
-        HStack(spacing: 6) {
+        HStack(spacing: 3) {
+            QuietButton(symbol: "xmark", help: "Close (Esc)", action: onClose)
             Text(sourceName)
-                .font(.system(size: 12, weight: .medium))
+                .font(.system(size: 12.5, weight: .medium))
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
                 .frame(maxWidth: 120, alignment: .leading)
                 .fixedSize()
-                .help("The language of the text, as detected")
-            Button(action: model.reverse) {
-                Image(systemName: "arrow.left.arrow.right")
-                    .font(.system(size: 10, weight: .semibold))
-                    .frame(width: 24, height: 24)
-                    .background(CapsuleFill())
-                    .contentShape(Circle())
+                .allowsHitTesting(false)
+                .padding(.leading, 5)
+            QuietButton(symbol: "arrow.left.arrow.right", help: "Translate the translation back (R)", action: model.reverse)
+                .disabled(model.shown == nil)
+            // Scrolls only when there are too many: a scroll view takes all the room there is, and the
+            // empty part of it couldn't be dragged.
+            ViewThatFits(in: .horizontal) {
+                targets
+                ScrollView(.horizontal) { targets }.scrollIndicators(.never)
             }
-            .buttonStyle(.plain)
-            .foregroundStyle(.secondary)
-            .disabled(model.translation == nil)
-            .help(model.editing ? "Translate the translation back" : "Translate the translation back (R)")
-            ScrollView(.horizontal) {
-                HStack(spacing: 5) {
-                    ForEach(Array(settings.translationTargets.enumerated()), id: \.element) { i, language in
-                        LanguageChip(code: Self.shortName(of: language),
-                                     key: i < 9 ? (model.editing ? "⌘\(i + 1)" : "\(i + 1)") : nil,
-                                     selected: language == model.target) { model.choose(language) }
-                            .help(Translator.name(of: language))
-                    }
-                }
+            Spacer(minLength: 0)
+            QuietButton(symbol: model.pinned ? "pin.fill" : "pin", help: model.pinned ? "Unpin (⌘P)" : "Keep on screen (⌘P)", on: model.pinned) {
+                model.pinned.toggle()
             }
-            .scrollIndicators(.never)
-            if model.edited {
-                Button(action: model.revert) {
-                    Label("Revert", systemImage: "arrow.uturn.backward").font(.system(size: 11, weight: .medium))
-                }
-                .buttonStyle(.plain)
-                .foregroundStyle(.secondary)
-                .fixedSize()
-                .help("Back to the text as it came")
+        }
+        .frame(height: 28)
+    }
+
+    private var targets: some View {
+        HStack(spacing: 3) {
+            ForEach(Array(settings.translationTargets.enumerated()), id: \.element) { i, language in
+                LanguageChip(code: Self.shortName(of: language), key: i < 9 && model.showsKeys ? "\(i + 1)" : nil,
+                             selected: language == model.target) { model.choose(language) }
+                    .help(Translator.name(of: language) + (i < 9 ? " (\(i + 1))" : ""))
             }
         }
     }
@@ -977,39 +1225,52 @@ struct TranslationView: View {
 
     // MARK: Text
 
-    /// The text being translated, quiet while it's read and edited in place after a click, E or Tab.
+    /// The text being translated: one quiet line while it's read, all of it in place while it's
+    /// edited, after a click, E or Tab.
+    @ViewBuilder
     private var source: some View {
-        let width = Self.width - Self.padding * 2 - Self.hintColumn
-        let height = min(max(SourceEditor.height(of: model.text, width: width), 30), Self.maxOriginalHeight)
-        return SourceEditor(text: model.text, editing: model.editing,
-                            onChange: { model.edit($0) }, onBegin: { model.editing = true })
-            .frame(height: height)
-            .overlay(alignment: .topLeading) {
-                if model.text.isEmpty {
-                    Text("Type to translate")
-                        .font(.system(size: 12.5))
-                        .foregroundStyle(.tertiary)
-                        .padding(EdgeInsets(top: SourceEditor.inset.height, leading: SourceEditor.inset.width, bottom: 0, trailing: 0))
-                        .allowsHitTesting(false)
+        if model.editing {
+            let width = Self.width - Self.padding * 2
+            let height = min(max(SourceEditor.height(of: model.text, width: width), 30), Self.maxOriginalHeight)
+            VStack(alignment: .trailing, spacing: 0) {
+                SourceEditor(text: model.text, editing: true, onChange: { model.edit($0) })
+                    .frame(height: height)
+                    .overlay(alignment: .topLeading) {
+                        if model.text.isEmpty {
+                            Text("Type to translate")
+                                .font(.system(size: 12.5))
+                                .foregroundStyle(.tertiary)
+                                .padding(EdgeInsets(top: SourceEditor.inset.height, leading: SourceEditor.inset.width, bottom: 0, trailing: 0))
+                                .allowsHitTesting(false)
+                        }
+                    }
+                if model.edited {
+                    Button(action: model.revert) {
+                        Label("Revert", systemImage: "arrow.uturn.backward").font(.system(size: 11, weight: .medium))
+                            .foregroundStyle(.secondary).padding(.horizontal, 10).frame(height: 22).contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain).focusable(false).help("Back to the text as it came").padding(.bottom, 3)
                 }
             }
-            .padding(.trailing, Self.hintColumn)
-            .overlay(alignment: .topTrailing) {
-                KeyHint(keys: model.editing ? "esc" : "E")
-                    .padding(.top, 7)
-                    .padding(.trailing, 6)
-                    .opacity(model.editing || hoveringText.value ? 1 : 0)
-                    .help(model.editing ? "Done editing (Esc)" : "Edit the text (E)")
-                    .allowsHitTesting(false)
-            }
-            // Brighter while editing, the sheet text is written on elsewhere in the app.
-            .background(RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .fill(model.editing ? Color(nsColor: .textBackgroundColor).opacity(0.72)
-                      : Color.black.opacity(tone.light ? (hoveringText.value ? 0.075 : 0.05) : (hoveringText.value ? 0.24 : 0.18))))
-            .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .strokeBorder(Color.accentColor.opacity(model.editing ? 0.85 : 0), lineWidth: 1.5))
-            .onHover { inside in withAnimation(.easeOut(duration: 0.12)) { hoveringText.value = inside } }
-            .animation(.easeOut(duration: 0.15), value: model.editing)
+            .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Color.primary.opacity(0.05)))
+            .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Color.accentColor.opacity(0.7), lineWidth: 1.5))
+        } else {
+            Text(model.text.prefix(400).split(whereSeparator: \.isWhitespace).joined(separator: " "))
+                .font(.system(size: 12.5))
+                .foregroundStyle(hoveringText.value ? .primary : .secondary)
+                .lineLimit(1)
+                .truncationMode(.tail)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, Self.indent)
+                .frame(height: 24)
+                .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Color.primary.opacity(hoveringText.value ? 0.05 : 0)))
+                .allowsHitTesting(false)
+                // A click opens it; a drag moves the panel, as from anywhere else.
+                .overlay(WindowDragArea { model.editing = true })
+                .onHover { inside in withAnimation(.easeOut(duration: 0.12)) { hoveringText.value = inside } }
+                .help("See or edit the text (E)")
+                .accessibilityAddTraits(.isButton)
+        }
     }
 
     // MARK: Translation
@@ -1036,12 +1297,15 @@ struct TranslationView: View {
             }
         case .done(let result):
             VStack(alignment: .leading, spacing: 6) {
-                Self.fitting(maxHeight: Self.maxTranslationHeight) { translation(result.text) }
-                    .opacity(model.pending ? 0.45 : 1)
-                    .animation(.easeOut(duration: 0.12), value: model.pending)
+                Self.fitting(maxHeight: Self.maxTranslationHeight) { translation(model.shown ?? result.text) }
+                    .opacity(model.pending || tuner.working ? 0.45 : 1)
+                    .animation(.easeOut(duration: 0.12), value: model.pending || tuner.working)
                 if model.shortened {
                     Text("Only the first \(Translator.maxLength.formatted()) characters were translated.")
                         .font(.caption).foregroundStyle(.secondary)
+                }
+                if let note = model.note {
+                    Text(note).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 }
             }
         case .failed(let message, let retryable):
@@ -1053,6 +1317,8 @@ struct TranslationView: View {
                 if retryable { CapsuleButton(title: "Try Again", action: model.retry) }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
+        case .needsConsent:
+            ConsentRow(noun: "this text", service: model.consentService, agree: model.agree, decline: onClose)
         case .needsDownload(let source, let target):
             VStack(alignment: .leading, spacing: 10) {
                 Label("To translate \(Translator.name(of: source)) into \(Translator.name(of: target)) on this Mac, "
@@ -1076,7 +1342,7 @@ struct TranslationView: View {
 
     /// `content` at its own height when it fits in `maxHeight`, so short text gives a short panel;
     /// past that, it stays `maxHeight` tall and scrolls, faded at the edges instead of a scroll bar.
-    private static func fitting<Content: View>(maxHeight: CGFloat, @ViewBuilder _ content: () -> Content) -> some View {
+    static func fitting<Content: View>(maxHeight: CGFloat, @ViewBuilder _ content: () -> Content) -> some View {
         let content = content()
         return ViewThatFits(in: .vertical) {
             content
@@ -1088,8 +1354,10 @@ struct TranslationView: View {
 
     private func translation(_ text: String) -> some View {
         Text(text)
-            .font(.system(size: 15))
+            .font(.system(size: 16))
+            .lineSpacing(3)
             .textSelection(.enabled)
+            .padding(.horizontal, Self.indent)
             .frame(maxWidth: .infinity, alignment: .leading)
             .fixedSize(horizontal: false, vertical: true)
     }
@@ -1098,53 +1366,187 @@ struct TranslationView: View {
 
     private var footer: some View {
         HStack(spacing: 6) {
-            Menu {
-                ForEach(keys.available) { service in
-                    Toggle(service.title, isOn: Binding(get: { model.service == service }, set: { if $0 { model.use(service) } }))
+            if settings.aiEnabled {
+                if tuner.access.canAsk {
+                    TranslationAskField(tuner: tuner) { model.editing = false }.disabled(model.shown == nil)
+                } else {
+                    PanelBarButton(title: "Set Up AI…", symbol: "sparkles", help: "AI can change a translation or explain it", action: openSettings)
+                    Spacer(minLength: 0)
                 }
-            } label: {
-                Text(model.service == .apple ? "Apple" : model.service.title).lineLimit(1)
+            } else {
+                Spacer(minLength: 0)
             }
-            .menuStyle(.borderlessButton)
-            .fixedSize()
-            .font(.system(size: 11.5))
-            .foregroundStyle(.secondary)
-            .help("Translation service (↑ ↓)")
-            Spacer(minLength: 4)
             if model.fromImage {
-                CapsuleButton(title: "Show on Image", symbol: "photo", key: "⌘I",
-                              help: "Float the image with the translation where its text is (⌘I)", action: onShowOnImage)
+                PanelBarButton(symbol: "photo", key: model.showsKeys ? "I" : nil,
+                               help: "Show on Image: float it with the translation where its text is (⌘I)", action: onShowOnImage)
             }
             Group {
-                CapsuleButton(title: "Copy", key: model.editing ? nil : "↩", help: "Copy the translation (Return)", action: onCopy)
-                CapsuleButton(title: "Paste", key: "⌘↩", prominent: true, help: "Paste into the app (⌘Return)", action: onPaste)
+                PanelBarButton(title: "Copy", key: model.showsKeys ? "C" : nil,
+                               help: "Copy the translation and keep it as a clip (⌘C or Return)", action: onCopy)
+                PanelBarButton(title: "Paste", key: "⌘↩", prominent: true, help: "Paste into the app (⌘Return)", action: onPaste)
             }
-            .disabled(model.translation == nil)
+            .disabled(model.shown == nil || tuner.working)
         }
+    }
+
+    /// Who made what's shown, a menu for everything about that, and the versions.
+    private var engine: some View {
+        HStack(spacing: 6) {
+            Menu {
+                Section("Translate with") {
+                    ForEach(keys.available) { service in
+                        Toggle(service.title, isOn: Binding(get: { model.isUsing(service) }, set: { _ in model.use(service) }))
+                    }
+                    if let ai = model.aiName {
+                        Toggle(ai, isOn: Binding(get: { model.usesAI && !tuner.access.usesKey() }, set: { _ in model.useAppleAI() }))
+                    }
+                }
+                if settings.aiEnabled {
+                    Section("Ask AI") {
+                        ForEach(tuner.access.choices) { choice in
+                            Toggle(choice.title, isOn: Binding(get: { choice.on }, set: { _ in
+                                choice.choose?()
+                                if model.usesAI { model.useAI() }
+                            }))
+                            .disabled(choice.choose == nil)
+                        }
+                    }
+                }
+                Divider()
+                Button("Models and Keys…", action: openSettings)
+            } label: {
+                HStack(spacing: 4) {
+                    Text(model.serviceName).font(.system(size: 11.5)).lineLimit(1)
+                    Image(systemName: "chevron.down").font(.system(size: 7.5, weight: .bold))
+                }
+                .foregroundStyle(.secondary)
+                .frame(height: 22)
+                .contentShape(Rectangle())
+            }
+            .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize().focusable(false)
+            .help("Who translates (↑ ↓), and which AI is asked")
+            Spacer(minLength: 0)
+            if tuner.versions.count > 1 { versions }
+        }
+        .padding(.leading, Self.indent)
+        .frame(height: 22)
+    }
+
+    /// Steps through the versions AI made; the first is the service's own.
+    private var versions: some View {
+        HStack(spacing: 3) {
+            step("chevron.left", "Previous version", -1)
+            Text("\(tuner.index + 1)/\(tuner.versions.count)").font(.system(size: 11.5, weight: .medium)).monospacedDigit()
+                .foregroundStyle(.secondary)
+            step("chevron.right", "Next version", 1)
+        }
+        .disabled(tuner.working)
+    }
+
+    private func step(_ symbol: String, _ help: String, _ delta: Int) -> some View {
+        let can = tuner.versions.indices.contains(tuner.index + delta)
+        return Button { tuner.step(delta) } label: {
+            Image(systemName: symbol).font(.system(size: 9, weight: .bold)).foregroundStyle(.secondary)
+                .frame(width: 22, height: 22).contentShape(Circle())
+        }
+        .buttonStyle(.plain).focusable(false).disabled(!can).opacity(can ? 1 : 0.35).help(help).accessibilityLabel(help)
     }
 }
 
-/// A target language: its short name, with the key that picks it.
+/// A target language: its short name, with the key that picks it while ⌘ is held.
 private struct LanguageChip: View {
     let code: String
     let key: String?
     let selected: Bool
     let action: () -> Void
+    @StateObject private var hovering = ViewState(false)
 
     var body: some View {
         Button(action: action) {
-            HStack(spacing: 4) {
-                if let key { Text(key).font(.system(size: 9.5, weight: .semibold, design: .rounded)).opacity(0.55) }
-                Text(code).font(.system(size: 11.5, weight: .semibold, design: .rounded))
-            }
-            .foregroundStyle(selected ? Color.white : Color.primary)
-            .padding(.horizontal, 9)
-            .frame(height: 24)
-            .background(CapsuleFill(prominent: selected))
-            .contentShape(Capsule())
+            Text(code).font(.system(size: 12.5, weight: .semibold))
+                .foregroundStyle(selected ? Color.primary : Color.secondary)
+                .padding(.horizontal, 11)
+                .frame(height: 26)
+                .background(Capsule().fill(Color.primary.opacity(selected ? 0.11 : hovering.value ? 0.06 : 0)))
+                // Over the name rather than beside it, so nothing shifts when ⌘ is pressed.
+                .overlay(alignment: .topTrailing) { KeyBadge(key: key).offset(x: 3) }
+                .contentShape(Capsule())
         }
         .buttonStyle(.plain)
         .focusable(false)
+        .onHover { inside in withAnimation(.easeOut(duration: 0.12)) { hovering.value = inside } }
+        .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+}
+
+/// A key in the corner of what it presses.
+private struct KeyBadge: View {
+    let key: String?
+
+    var body: some View {
+        if let key {
+            Text(key).font(.system(size: 9, weight: .semibold, design: .rounded)).foregroundStyle(Color.primary)
+                .frame(minWidth: 14, minHeight: 14)
+                .background(RoundedRectangle(cornerRadius: 4, style: .continuous).fill(Color(nsColor: .controlBackgroundColor)))
+                .overlay(RoundedRectangle(cornerRadius: 4, style: .continuous).strokeBorder(Color.primary.opacity(0.15), lineWidth: 0.5))
+                .allowsHitTesting(false)
+        }
+    }
+}
+
+/// A round button that is only its symbol until it's pointed at.
+struct QuietButton: View {
+    let symbol: String
+    let help: String
+    var on = false
+    let action: () -> Void
+    @StateObject private var hovering = ViewState(false)
+    @Environment(\.isEnabled) private var isEnabled
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: symbol).font(.system(size: 10.5, weight: .semibold))
+                .foregroundStyle(on ? Color.white : Color.secondary)
+                .frame(width: 26, height: 26)
+                .background(Circle().fill(on ? Color.accentColor : Color.primary.opacity(hovering.value && isEnabled ? 0.09 : 0)))
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain).focusable(false).opacity(isEnabled ? 1 : 0.4)
+        .onHover { inside in withAnimation(.easeOut(duration: 0.12)) { hovering.value = inside } }
+        .help(help).accessibilityLabel(help)
+        .accessibilityAddTraits(on ? .isSelected : [])
+    }
+}
+
+/// A button of the bottom bar: words alone, or the one filled button.
+struct PanelBarButton: View {
+    var title: String?
+    var symbol: String?
+    var key: String?
+    var prominent = false
+    let help: String
+    let action: () -> Void
+    @StateObject private var hovering = ViewState(false)
+    @Environment(\.isEnabled) private var isEnabled
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 6) {
+                if symbol == AIColors.symbol { AISymbol() } else if let symbol { Image(systemName: symbol).font(.system(size: 12, weight: .medium)) }
+                if let title { Text(title).font(.system(size: 13, weight: .semibold)) }
+                if prominent, let key { Text(key).font(.system(size: 11, weight: .medium)).opacity(0.7) }
+            }
+            .foregroundStyle(prominent ? Color.white : Color.primary)
+            .padding(.horizontal, title == nil ? 10 : 14)
+            .frame(height: 34)
+            .background(Capsule().fill(prominent ? Color.accentColor.opacity(hovering.value && isEnabled ? 0.88 : 1)
+                                       : Color.primary.opacity(hovering.value && isEnabled ? 0.09 : 0)))
+            .overlay(alignment: .topTrailing) { if !prominent { KeyBadge(key: key) } }
+            .contentShape(Capsule())
+        }
+        .buttonStyle(.plain).focusable(false).fixedSize().opacity(isEnabled ? 1 : 0.4)
+        .onHover { inside in withAnimation(.easeOut(duration: 0.12)) { hovering.value = inside } }
+        .help(help).accessibilityLabel(title ?? help)
     }
 }
 
@@ -1172,15 +1574,13 @@ private struct FadingScroll<Content: View>: View {
     }
 }
 
-/// The text being translated. Read only until a click (or E) starts editing it in place;
-/// no scroll bar, as the panel fits it up to `TranslationView.maxOriginalHeight`.
+/// The text being translated, while it's edited in place; no scroll bar, as the panel fits it up to `TranslationView.maxOriginalHeight`.
 private struct SourceEditor: NSViewRepresentable {
     static let font = NSFont.systemFont(ofSize: 12.5)
     static let inset = NSSize(width: 10, height: 7)
     let text: String
     let editing: Bool
     let onChange: (String) -> Void
-    let onBegin: () -> Void
 
     /// The height `text` takes laid out `width` wide, as the editor shows it.
     static func height(of text: String, width: CGFloat) -> CGFloat {
@@ -1198,7 +1598,7 @@ private struct SourceEditor: NSViewRepresentable {
         scroll.hasVerticalScroller = true
         scroll.autohidesScrollers = true
         scroll.hasHorizontalScroller = false
-        let view = SourceTextView(frame: .zero)
+        let view = NSTextView(frame: .zero)
         view.font = Self.font
         view.textContainerInset = Self.inset
         view.textContainer?.lineFragmentPadding = 0
@@ -1220,9 +1620,8 @@ private struct SourceEditor: NSViewRepresentable {
     }
 
     func updateNSView(_ scroll: NSScrollView, context: Context) {
-        guard let view = scroll.documentView as? SourceTextView else { return }
+        guard let view = scroll.documentView as? NSTextView else { return }
         context.coordinator.onChange = onChange
-        view.onBegin = onBegin
         // Text set from outside (revert, reverse); typing already matches, and a word still being
         // composed by an input method isn't interrupted.
         if view.string != text, !view.hasMarkedText() { view.string = text }
@@ -1253,15 +1652,5 @@ private struct SourceEditor: NSViewRepresentable {
             guard let view = notification.object as? NSTextView else { return }
             onChange(view.string)
         }
-    }
-}
-
-/// Starts editing when clicked while read only; the click then places the caret.
-private final class SourceTextView: NSTextView {
-    var onBegin: () -> Void = {}
-
-    override func mouseDown(with event: NSEvent) {
-        if !isEditable { onBegin() }
-        super.mouseDown(with: event)
     }
 }

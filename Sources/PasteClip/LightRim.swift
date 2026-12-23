@@ -21,7 +21,7 @@ final class GlowTone: ObservableObject {
 
 /// A window that stays where it's put: macOS would push one that reaches above the menu bar back
 /// down, and the halo of a window dragged to the top of the screen would slide off it.
-private final class HaloWindow: NSWindow {
+final class HaloWindow: NSWindow {
     override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect { frameRect }
 }
 
