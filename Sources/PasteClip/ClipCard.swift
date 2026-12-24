@@ -146,7 +146,7 @@ struct ClipCard: View, Equatable {
         .frame(height: 22)
         .background(Capsule().fill(tinted ? board!.color : Color(nsColor: .windowBackgroundColor).opacity(renaming ? 1 : 0.86)))
         .help(board.map { "On \($0.name)" } ?? "")
-        .overlay(Capsule().strokeBorder(renaming ? Color.accentColor : Color.primary.opacity(0.06), lineWidth: renaming ? 1.5 : 0.5))
+        .overlay(Capsule().strokeBorder(renaming ? Color.accentColor : Color.primary.opacity(0.06), lineWidth: renaming ? 1.05 : 0.5))
         .shadow(color: .black.opacity(0.08), radius: 1.5, y: 0.5)
         // As wide as what it says, up to clear of the kind mark.
         .frame(maxWidth: Self.size.width - 50, alignment: .leading)
@@ -594,7 +594,7 @@ struct PinboardEditor: View {
                 .padding(.horizontal, 12)
                 .frame(width: 236, height: 30)
                 .background(Capsule().fill(Color(nsColor: .textBackgroundColor).opacity(0.7)))
-                .overlay(Capsule().strokeBorder(Color.accentColor.opacity(0.8), lineWidth: 1.5))
+                .overlay(Capsule().strokeBorder(Color.accentColor.opacity(0.8), lineWidth: 1.05))
                 .focused($nameFocused)
                 .onSubmit(save)
             HStack(spacing: 8) {

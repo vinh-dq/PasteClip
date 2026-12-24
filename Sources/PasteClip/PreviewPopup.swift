@@ -231,7 +231,7 @@ private struct PreviewCard: View {
                 .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
                 .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous)
                     .strokeBorder(state.editing ? Color.accentColor : Color.primary.opacity(0.07),
-                                  lineWidth: state.editing ? 2 : 0.5))
+                                  lineWidth: state.editing ? 1.4 : 0.5))
                 .shadow(color: .black.opacity(0.08), radius: 6, y: 2)
                 .padding(.horizontal, 10)
                 .padding(.bottom, files.count > 1 ? 8 : 10)
@@ -428,7 +428,7 @@ private struct PreviewCard: View {
         .layoutPriority(1)
         .background(Capsule().fill(Color(nsColor: .windowBackgroundColor).opacity(focus == .title ? 1 : 0.7)))
         .overlay(Capsule().strokeBorder(focus == .title ? Color.accentColor : Color.primary.opacity(0.06),
-                                        lineWidth: focus == .title ? 1.5 : 0.5))
+                                        lineWidth: focus == .title ? 1.05 : 0.5))
     }
 
     // MARK: Content

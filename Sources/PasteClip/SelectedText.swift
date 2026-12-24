@@ -2,7 +2,7 @@ import AppKit
 import PasteClipCore
 import PasteClipSystem
 
-/// The text selected in the front app, read by copying it: the clipboard is put back afterwards
+/// The text selected in the front app, as the app tells it, or else by copying it: the clipboard is put back afterwards
 /// and nothing is added to the history.
 enum SelectedText {
     /// A read is going on, for either feature that uses it. The clipboard is borrowed meanwhile.
@@ -10,23 +10,37 @@ enum SelectedText {
 
     /// Calls back with the text, or nil if nothing is selected, PasteClip itself is in front or
     /// it may not send keys. Check `isReading` first: a second read can't start and wouldn't call back.
-    static func read(suspending store: ClipStore, _ completion: @escaping (String?) -> Void) {
+    /// An app may be slow to copy: after nil, `late` gets the text if it still comes. Without that it
+    /// was taken for no selection, and the text ended up on the clipboard and in the history.
+    static func read(suspending store: ClipStore, late: ((String) -> Void)? = nil, _ completion: @escaping (String?) -> Void) {
         guard !isReading else { return }
         guard Paster.isTrusted, !NSApp.isActive else { return completion(nil) }
+        if let text = said(Paster.selectedText()) { return completion(text) }
         let pasteboard = NSPasteboard.general
         let saved = contents(of: pasteboard)
         let before = pasteboard.changeCount
         isReading = true
         store.captureSuspended = true
         Paster.copyInFrontApp {
-            waitForCopy(since: before, until: Date().addingTimeInterval(0.3)) { copied in
+            func finish(_ copied: Bool) -> String? {
                 let text = copied ? pasteboard.string(forType: .string) : nil
                 if copied { restore(saved, to: pasteboard) }
                 store.captureSuspended = false
                 isReading = false
-                completion(text.flatMap { $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : $0 })
+                return said(text)
+            }
+            waitForCopy(since: before, until: Date().addingTimeInterval(0.3)) { copied in
+                guard !copied, let late else { return completion(finish(copied)) }
+                completion(nil)
+                waitForCopy(since: before, until: Date().addingTimeInterval(1.2)) { copied in
+                    if let text = finish(copied) { late(text) }
+                }
             }
         }
+    }
+
+    private static func said(_ text: String?) -> String? {
+        text.flatMap { $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : $0 }
     }
 
     private static func waitForCopy(since changeCount: Int, until deadline: Date, _ completion: @escaping (Bool) -> Void) {

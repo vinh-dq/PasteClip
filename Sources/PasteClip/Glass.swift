@@ -88,6 +88,8 @@ struct CapsuleButton: View {
     var symbol: String?
     var key: String?
     var prominent = false
+    /// The fill of a prominent one, where it isn't the accent.
+    var tint = Color.accentColor
     /// Takes the width it's given, as in a row of equal choices.
     var expands = false
     var help: String?
@@ -109,7 +111,7 @@ struct CapsuleButton: View {
             .foregroundStyle(prominent ? Color.white : Color.primary)
             .padding(.horizontal, title == nil ? 8 : 11)
             .frame(maxWidth: expands ? .infinity : nil, minHeight: 28, maxHeight: 28)
-            .background(CapsuleFill(prominent: prominent, hovering: hovering.value && isEnabled))
+            .background(CapsuleFill(prominent: prominent, hovering: hovering.value && isEnabled, tint: tint))
             .contentShape(Capsule())
         }
         .buttonStyle(.plain)

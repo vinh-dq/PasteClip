@@ -262,7 +262,7 @@ These work with the pointer over the image, without clicking it first.
 | ⌥← ⌥→ (in a preview of several files) | Previous / next file of the clip |
 | ⌘-click | Add a card to the selection, or take it out |
 | ⌘A | Select every card (when the search is empty; otherwise the search text) |
-| Return / double-click | Paste into the app you were using (hold ⇧ for plain text). With several cards selected, Return pastes them together, a line apart |
+| Return / double-click | Paste into the app you were using (hold ⇧ for plain text). With several cards selected, Return pastes them together, a line apart; pictures go in one after another |
 | ⌘R / double-click a card's label | Name the clip; the name shows on the card instead of the time (Return or Esc saves, ⌥Esc cancels, empty removes it) |
 | ⌘1…⌘9 | Paste a card quickly (hold ⌘ to see the numbers; hold it a moment longer to see the shelf's keys) |
 | Space / ⌘Y | Preview in a popup above the card; ← → move it to the next clip (Space works when the search field is empty) |
@@ -321,7 +321,8 @@ Sources/
     AnswerHistory.swift   The chats, and keeping them on disk
     AnswerAttachments.swift  Pictures, files and clips sent along with a question
     TranslationTuner.swift  What AI makes of a translation: other versions, answers about it
-    AIColors.swift        The colours that mark AI: symbol, edges, and the moving edge while it answers
+    Brand.swift           The orange of AI and of the surfaces it's asked on
+    AIColors.swift        The colour that marks AI: symbol, edges, and the moving edge while it answers
     AIAccess.swift        Who can answer, what's kept ready, and the menu to choose
     SelectedText.swift    Reads the text selected in the front app, leaving the clipboard as it was
     CardDrag.swift        Dragging cards out of the shelf, one or several picked (native drag: files by reference, pictures as file promises)

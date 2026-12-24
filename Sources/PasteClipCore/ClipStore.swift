@@ -436,6 +436,17 @@ public final class ClipStore: ObservableObject {
 
     /// Puts the clip back on the pasteboard without re-recording it, and moves it to the top.
     public func copyToPasteboard(_ item: ClipItem, plainText: Bool = false) {
+        put(item, plainText: plainText)
+        guard let i = index(of: item.id) else { return }
+        var changed = items
+        var moved = changed.remove(at: i)
+        moved.date = Date()
+        changed.insert(moved, at: 0)
+        items = changed
+        save()
+    }
+
+    private func put(_ item: ClipItem, plainText: Bool) {
         pasteboard.clearContents()
         switch item.kind {
         case .text, .link, .color:
@@ -474,13 +485,26 @@ public final class ClipStore: ObservableObject {
             }
         }
         lastChangeCount = pasteboard.changeCount
-        guard let i = index(of: item.id) else { return }
-        var changed = items
-        var moved = changed.remove(at: i)
-        moved.date = Date()
-        changed.insert(moved, at: 0)
-        items = changed
-        save()
+    }
+
+    /// Several clips as pasted one after another, for apps that take one picture at a time: each
+    /// picture by itself, and what stands between them (texts, files) together as usual. A single
+    /// step when they go in one.
+    public static func pasteSteps(_ items: [ClipItem], plainText: Bool = false) -> [[ClipItem]] {
+        var steps: [[ClipItem]] = [], last: ClipKind?
+        for item in items {
+            // Plain text turns a picture into the text in it, and a file into its path.
+            let words = item.isTextual || (plainText && (item.kind == .file || item.ocrText != nil))
+            let kind: ClipKind = words ? .text : item.isImage ? .image : .file
+            if kind != .image, kind == last { steps[steps.count - 1].append(item) } else { steps.append([item]) }
+            last = kind
+        }
+        return steps
+    }
+
+    /// Puts one of `pasteSteps` on the pasteboard. The clips stay where they are in the history.
+    public func putOnPasteboard(_ step: [ClipItem], plainText: Bool = false) {
+        if step.count == 1 { put(step[0], plainText: plainText) } else { put(step, plainText: plainText) }
     }
 
     /// Puts several clips on the pasteboard to paste together, in the order given. Text goes as
@@ -492,6 +516,21 @@ public final class ClipStore: ObservableObject {
             if let item = items.first { copyToPasteboard(item, plainText: plainText) }
             return
         }
+        put(items, plainText: plainText)
+        let now = Date()
+        var changed = self.items
+        for (n, item) in items.enumerated().reversed() {
+            guard let i = changed.firstIndex(where: { $0.id == item.id }) else { continue }
+            var moved = changed.remove(at: i)
+            // A moment apart, so sorting by date keeps them in this order.
+            moved.date = now.addingTimeInterval(-Double(n) / 1000)
+            changed.insert(moved, at: 0)
+        }
+        self.items = changed
+        save()
+    }
+
+    private func put(_ items: [ClipItem], plainText: Bool) {
         pasteboard.clearContents()
         let texts = items.map { item -> String? in
             switch item.kind {
@@ -531,17 +570,6 @@ public final class ClipStore: ObservableObject {
             })
         }
         lastChangeCount = pasteboard.changeCount
-        let now = Date()
-        var changed = self.items
-        for (n, item) in items.enumerated().reversed() {
-            guard let i = changed.firstIndex(where: { $0.id == item.id }) else { continue }
-            var moved = changed.remove(at: i)
-            // A moment apart, so sorting by date keeps them in this order.
-            moved.date = now.addingTimeInterval(-Double(n) / 1000)
-            changed.insert(moved, at: 0)
-        }
-        self.items = changed
-        save()
     }
 
     /// A picture for the pasteboard: its PNG as it is on disk, and a TIFF made only if an app asks

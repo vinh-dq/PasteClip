@@ -666,13 +666,20 @@ final class TranslationModel: ObservableObject {
         original = self.text
         editing = false
         pending = false
-        previous = nil
+        forgetTranslation()
         editWork?.cancel()
         showsOriginal = settings.translationShowsOriginal
         source = Self.language(of: self.text)
         picked = target != nil
         self.target = target ?? Translator.target(for: source, priority: settings.translationTargets)
         run()
+    }
+
+    /// For another text. The phase goes too: `run` keeps what is shown, faded, for the wait, which is
+    /// right for the same text in another language, but here it was the translation of the last one.
+    private func forgetTranslation() {
+        previous = nil
+        phase = .working
     }
 
     /// Translating, before the text has arrived.
@@ -717,7 +724,7 @@ final class TranslationModel: ObservableObject {
         original = translation
         shortened = false
         pending = false
-        previous = nil
+        forgetTranslation()
         source = Translator.detectLanguage(translation) ?? target
         picked = true
         let back = from.flatMap { from in settings.translationTargets.first { Translator.base(of: $0) == Translator.base(of: from) } }
@@ -1237,6 +1244,7 @@ struct TranslationView: View {
         .translationTask(model.appleConfiguration) { session in
             await model.translate(with: session)
         }
+        .tint(.brand)
     }
 
     /// How solid the panels for reading are behind their text.
@@ -1322,7 +1330,7 @@ struct TranslationView: View {
                 }
             }
             .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Color.primary.opacity(0.05)))
-            .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Color.accentColor.opacity(0.7), lineWidth: 1.5))
+            .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Color.brand.opacity(0.7), lineWidth: 1.05))
         } else {
             Text(model.text.prefix(400).split(whereSeparator: \.isWhitespace).joined(separator: " "))
                 .font(.system(size: 12.5))
@@ -1588,7 +1596,7 @@ struct QuietButton: View {
             Image(systemName: symbol).font(.system(size: 10.5, weight: .semibold))
                 .foregroundStyle(on ? Color.white : Color.secondary)
                 .frame(width: 26, height: 26)
-                .background(Circle().fill(on ? Color.accentColor : Color.primary.opacity(hovering.value && isEnabled ? 0.09 : 0)))
+                .background(Circle().fill(on ? Color.brandFill : Color.primary.opacity(hovering.value && isEnabled ? 0.09 : 0)))
                 .contentShape(Circle())
         }
         .buttonStyle(.plain).focusable(false).opacity(isEnabled ? 1 : 0.4)
@@ -1619,7 +1627,7 @@ struct PanelBarButton: View {
             .foregroundStyle(prominent ? Color.white : Color.primary)
             .padding(.horizontal, title == nil ? 10 : 14)
             .frame(height: 34)
-            .background(Capsule().fill(prominent ? Color.accentColor.opacity(hovering.value && isEnabled ? 0.88 : 1)
+            .background(Capsule().fill(prominent ? Color.brandFill.opacity(hovering.value && isEnabled ? 0.88 : 1)
                                        : Color.primary.opacity(hovering.value && isEnabled ? 0.09 : 0)))
             .overlay(alignment: .topTrailing) { if !prominent { KeyBadge(key: key) } }
             .contentShape(Capsule())
@@ -1707,7 +1715,7 @@ private struct SourceEditor: NSViewRepresentable {
         if view.string != text, !view.hasMarkedText() { view.string = text }
         view.isEditable = editing
         view.textColor = editing ? .labelColor : .secondaryLabelColor
-        view.insertionPointColor = .controlAccentColor
+        view.insertionPointColor = .brand
         if editing, view.window?.firstResponder !== view {
             // Started with a key rather than a click: the caret goes to the end.
             DispatchQueue.main.async {

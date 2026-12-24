@@ -154,6 +154,8 @@ final class ShelfState: ObservableObject {
     @Published private(set) var sourceApps: [SourceApp] = []
 
     let cardFrame = CardFrameTracker()
+    /// Sends true each time the shelf comes on screen. Kept for views made only after the first time.
+    let opened = CurrentValueSubject<Bool, Never>(false)
     let heldKeys = HeldKeys()
     let reorder = ReorderModel()
     let selectionModel = SelectionModel()
@@ -490,7 +492,7 @@ struct ShelfView: View {
         state.pinboardFormOpen = newBoardShown.value || editingBoard.value != nil || deletingBoard.value != nil
     }
 
-    /// The AI window: a new chat, and the earlier ones. First in the bar and named, in the colours of
+    /// The AI window: a new chat, and the earlier ones. First in the bar and named, in the colour of
     /// AI: small among the quiet buttons at the other end it was missed.
     private var chatsButton: some View {
         Button { state.onOpenChats(state.chosenItems) } label: {
@@ -502,8 +504,9 @@ struct ShelfView: View {
             .padding(.horizontal, 12)
             .frame(height: 32)
             .contentShape(Capsule())
-            .aiRim(Capsule(), width: dropTarget.value == "ai" ? 2.5 : 1.5, tint: dropTarget.value == "ai" ? 0.4 : 0.14)
+            .aiRim(Capsule(), width: dropTarget.value == "ai" ? 2.5 : 0, glow: 0.38, tint: dropTarget.value == "ai" ? 0.3 : 0.14)
             .glassCapsule()
+            .aiFlow(opened: state.opened)
         }
         .buttonStyle(.plain)
         .scaleEffect(dropTarget.value == "ai" ? 1.08 : 1)
@@ -749,7 +752,7 @@ struct ComposeView: View {
                 .focused($focused)
                 .background(Color(nsColor: .textBackgroundColor).opacity(0.72))
                 .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(Color.accentColor, lineWidth: 2))
+                .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(Color.accentColor, lineWidth: 1.4))
             VStack(alignment: .leading, spacing: 10) {
                 TextField("Name this clip", text: $title.value)
                     .textFieldStyle(.plain)
