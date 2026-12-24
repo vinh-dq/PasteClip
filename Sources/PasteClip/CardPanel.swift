@@ -20,7 +20,7 @@ final class CardPanelController {
     init(access: AIAccess) {
         settings = access.settings
         model = CardPanelModel(access: access)
-        let hosting = HostingView(rootView: CardPanelView(model: model, settings: settings, tone: tone).tint(.brand))
+        let hosting = HostingView(rootView: CardPanelView(model: model, settings: settings, tone: tone))
         // The panel's size is set when it opens; what it shows never resizes it.
         hosting.sizingOptions = []
         panel.contentView = hosting
@@ -259,7 +259,7 @@ struct CardPanelView: View {
         .padding(10)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         // Read over whatever is behind it, cards most of the time: less see-through than the shelf.
-        .background(Color(nsColor: .windowBackgroundColor).opacity(TranslationView.backing(colorScheme)))
+        .background(PanelBacking())
         .lightRim(cornerRadius: Self.cornerRadius, tone: tone)
         .background(GlassBackground(cornerRadius: Self.cornerRadius))
         .clipShape(RoundedRectangle(cornerRadius: Self.cornerRadius, style: .continuous))
@@ -300,7 +300,7 @@ struct CardPanelView: View {
             }
         }
         .padding(8)
-        .aiRim(RoundedRectangle(cornerRadius: 16, style: .continuous), glow: focus == .first ? 0.38 : 0.16, tint: 0.12)
+        .aiRim(RoundedRectangle(cornerRadius: 16, style: .continuous), glow: focus == .first ? 0.38 : 0.16)
         .animation(.easeOut(duration: 0.18), value: focus)
     }
 
@@ -351,7 +351,7 @@ struct CardPanelView: View {
                 .textFieldStyle(.plain).font(.system(size: 13)).lineLimit(5...8).focused($focus, equals: .second)
                 .onSubmit { model.submit() }
                 .padding(12).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-                .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Color.primary.opacity(0.06)))
+                .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Color.field))
             finish("Save Prompt", ready: !isBlank(model.field) && !isBlank(model.secondField))
         }
     }
@@ -379,7 +379,7 @@ struct CardPanelView: View {
             if back {
                 Button { model.back() } label: {
                     Image(systemName: "chevron.left").font(.system(size: 10.5, weight: .bold))
-                        .frame(width: 24, height: 24).background(Circle().fill(Color.primary.opacity(0.07))).contentShape(Circle())
+                        .frame(width: 24, height: 24).background(RaisedFill(shape: Circle())).contentShape(Circle())
                 }
                 .buttonStyle(.plain).focusable(false).help("Back (Esc)").accessibilityLabel("Back")
             } else {
@@ -399,7 +399,7 @@ struct CardPanelView: View {
     private func askField(_ prompt: String, raised: Bool = false) -> some View {
         HStack(spacing: 8) {
             AISymbol()
-            TextField(prompt, text: $model.field).textFieldStyle(.plain).font(.system(size: 13))
+            TextField(prompt, text: $model.field).textFieldStyle(.plain).tint(.brand).font(.system(size: 13))
                 .focused($focus, equals: .first)
                 .onAppear { if model.takeFocus() { DispatchQueue.main.async { focus = .first } } }
             if isBlank(model.field) {
@@ -414,7 +414,7 @@ struct CardPanelView: View {
         }
         .padding(.leading, 12).padding(.trailing, 6)
         .frame(height: 32)
-        .background(Capsule().fill(raised ? Color(nsColor: .textBackgroundColor).opacity(0.85) : Color.primary.opacity(0.06)))
+        .background(Capsule().fill(raised && colorScheme == .dark ? Color(nsColor: .textBackgroundColor).opacity(0.85) : .field))
         // On the first screen the box around it wears the colour.
         .aiRim(Capsule(), width: raised ? 0 : 1.05, glow: !raised && focus == .first ? 0.38 : 0)
         .contentShape(Capsule())
@@ -424,8 +424,8 @@ struct CardPanelView: View {
     private func plainField(_ prompt: String, text: Binding<String>, field: Field) -> some View {
         TextField(prompt, text: text).textFieldStyle(.plain).font(.system(size: 13)).focused($focus, equals: field)
             .padding(.horizontal, 14).frame(height: 34)
-            .background(Capsule().fill(Color.primary.opacity(0.06)))
-            .overlay(Capsule().strokeBorder(Color.brand.opacity(focus == field ? 0.7 : 0), lineWidth: 1.05))
+            .background(Capsule().fill(Color.field))
+            .overlay(Capsule().strokeBorder(Color.accentColor.opacity(focus == field ? 0.7 : 0), lineWidth: 1.05))
             .onAppear { DispatchQueue.main.async { focus = field } }
     }
 
@@ -471,7 +471,8 @@ struct PanelButtonBody<Label: View, S: InsettableShape>: View {
     let button: PanelButton
     @ObservedObject var focus: PanelFocus
     let shape: S
-    var fill = Color.primary.opacity(0.07)
+    /// Nil for the plain look of a button here (`RaisedFill`).
+    var fill: Color?
     var hoverFill = Color.primary.opacity(0.13)
     @ViewBuilder let label: (Bool) -> Label
     @StateObject private var hovering = ViewState(false)
@@ -479,8 +480,10 @@ struct PanelButtonBody<Label: View, S: InsettableShape>: View {
     var body: some View {
         Button(action: button.perform) {
             label(hovering.value)
-                .background(shape.fill(hovering.value ? hoverFill : fill))
-                .overlay(shape.strokeBorder(Color.brand, lineWidth: focus.highlighted == button.id ? 2 : 0))
+                .background {
+                    if let fill { shape.fill(hovering.value ? hoverFill : fill) } else { RaisedFill(shape: shape, hovering: hovering.value) }
+                }
+                .overlay(shape.strokeBorder(Color.accentColor, lineWidth: focus.highlighted == button.id ? 2 : 0))
                 .overlay(alignment: .topTrailing) {
                     if focus.showsKeys, let key = button.key {
                         KeyCap(key, size: 16).offset(x: 3, y: -3).allowsHitTesting(false).transition(.opacity)
@@ -504,13 +507,12 @@ struct PanelTile: View {
 
     var body: some View {
         PanelButtonBody(button: button, focus: focus, shape: RoundedRectangle(cornerRadius: 14, style: .continuous),
-                        fill: prominent ? .brandFill : .primary.opacity(0.07),
-                        hoverFill: prominent ? .brandFill.opacity(0.88) : .primary.opacity(0.13)) { _ in
+                        fill: prominent ? .ink : nil, hoverFill: .ink.opacity(0.85)) { _ in
             VStack(spacing: 5) {
                 Image(systemName: button.symbol ?? "").font(.system(size: 15, weight: .medium)).frame(height: 18)
                 Text(button.title).font(.system(size: 11.5, weight: .semibold)).lineLimit(1).minimumScaleFactor(0.8)
             }
-            .foregroundStyle(prominent ? Color.white : Color.primary)
+            .foregroundStyle(prominent ? Color.onInk : Color.primary)
             .frame(maxWidth: .infinity).frame(height: 58)
         }
     }
@@ -573,7 +575,7 @@ struct PanelMore: View {
     let focus: PanelFocus
 
     var body: some View {
-        PanelButtonBody(button: button, focus: focus, shape: Circle(), hoverFill: AIColors.accent.opacity(0.18)) { _ in
+        PanelButtonBody(button: button, focus: focus, shape: Circle()) { _ in
             Image(systemName: button.symbol ?? "ellipsis").font(.system(size: 11, weight: .semibold)).foregroundStyle(.secondary)
                 .frame(width: 24, height: 24)
         }
@@ -585,15 +587,15 @@ struct PanelPill: View {
     let focus: PanelFocus
 
     var body: some View {
-        PanelButtonBody(button: button, focus: focus, shape: Capsule(), fill: button.on ? button.color ?? .brandFill : .primary.opacity(0.07),
-                        hoverFill: button.on ? (button.color ?? .brandFill).opacity(0.85) : .primary.opacity(0.13)) { _ in
+        PanelButtonBody(button: button, focus: focus, shape: Capsule(), fill: button.on ? button.color ?? .ink : nil,
+                        hoverFill: (button.color ?? .ink).opacity(0.85)) { _ in
             HStack(spacing: 5) {
                 if let symbol = button.symbol { Image(systemName: symbol).font(.system(size: 10, weight: .semibold)) }
                 if let color = button.color { Circle().fill(button.on ? Color.white : color).frame(width: 7, height: 7) }
                 if !button.title.isEmpty { Text(button.title).lineLimit(1).fixedSize() }
             }
             .font(.system(size: 12, weight: .medium))
-            .foregroundStyle(button.on ? Color.white : Color.primary)
+            .foregroundStyle(button.on ? button.color == nil ? Color.onInk : .white : .primary)
             .padding(.horizontal, 10).frame(height: 26)
         }
     }
@@ -611,7 +613,7 @@ struct PanelTool: View {
                 Image(systemName: button.symbol ?? "").font(.system(size: 13, weight: .medium)).frame(height: 16)
                 Text(button.title).font(.system(size: 10.5, weight: .medium)).lineLimit(1)
             }
-            .foregroundStyle(hovering && button.color != nil ? Color.white : button.on ? Color.brand : hovering ? .primary : .secondary)
+            .foregroundStyle(hovering && button.color != nil ? Color.white : button.on || hovering ? .primary : .secondary)
             .frame(maxWidth: .infinity).frame(height: 44)
         }
     }
@@ -642,9 +644,9 @@ struct PanelEnding: View {
     let focus: PanelFocus
 
     var body: some View {
-        PanelButtonBody(button: button, focus: focus, shape: Capsule(), fill: prominent ? .brandFill : .primary.opacity(0.07),
-                        hoverFill: prominent ? .brandFill.opacity(0.88) : .primary.opacity(0.13)) { _ in
-            Text(button.title).font(.system(size: 12.5, weight: .semibold)).foregroundStyle(prominent ? Color.white : Color.primary)
+        PanelButtonBody(button: button, focus: focus, shape: Capsule(), fill: prominent ? .ink : nil,
+                        hoverFill: .ink.opacity(0.85)) { _ in
+            Text(button.title).font(.system(size: 12.5, weight: .semibold)).foregroundStyle(prominent ? Color.onInk : Color.primary)
                 .padding(.horizontal, 15).frame(maxWidth: .infinity).frame(height: height)
         }
     }

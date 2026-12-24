@@ -404,12 +404,11 @@ final class PermissionCard {
 private struct PermissionGlass: ViewModifier {
     let radius: CGFloat
     let tone: GlowTone
-    @Environment(\.colorScheme) private var colorScheme
 
     func body(content: Content) -> some View {
         content
             .background(WindowDragArea())
-            .background(Color(nsColor: .windowBackgroundColor).opacity(TranslationView.backing(colorScheme)))
+            .background(PanelBacking())
             .lightRim(cornerRadius: radius, tone: tone)
             .background(GlassBackground(cornerRadius: radius))
             .clipShape(RoundedRectangle(cornerRadius: radius, style: .continuous))
@@ -452,7 +451,7 @@ struct WelcomeView: View {
             Group {
                 if symbol == AIColors.symbol { AISymbol(size: 15) } else { Image(systemName: symbol).font(.system(size: 14, weight: .medium)) }
             }
-            .frame(width: 34, height: 34).background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Color.primary.opacity(0.06)))
+            .frame(width: 34, height: 34).background(RaisedFill(shape: RoundedRectangle(cornerRadius: 10, style: .continuous), dark: 0.06))
             VStack(alignment: .leading, spacing: 1) {
                 Text(title).font(.system(size: 13.5, weight: .semibold))
                 Text(words).font(.system(size: 12)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)

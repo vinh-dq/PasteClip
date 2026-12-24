@@ -255,7 +255,7 @@ final class AnswerWindow {
     init(_ model: AnswerModel, history: AnswerHistory, access: AIAccess) {
         self.access = access
         desk = AnswerDesk(model, history: history)
-        let hosting = HostingView(rootView: AnswerDeskView(desk: desk, access: access, tone: tone, reader: reader).tint(.brand))
+        let hosting = HostingView(rootView: AnswerDeskView(desk: desk, access: access, tone: tone, reader: reader))
         hosting.sizingOptions = []
         panel.contentView = hosting
         desk.close = { [weak self] in self?.close() }
@@ -500,7 +500,6 @@ struct AnswerDeskView: View {
     let access: AIAccess
     let tone: GlowTone
     let reader: AnswerReader
-    @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
         HStack(spacing: 0) {
@@ -513,7 +512,7 @@ struct AnswerDeskView: View {
         // Moved by any empty space, as the translation panel is.
         .background(WindowDragArea())
         // Made for reading, over any window: less see-through than the shelf.
-        .background(Color(nsColor: .windowBackgroundColor).opacity(TranslationView.backing(colorScheme)))
+        .background(PanelBacking())
         .lightRim(cornerRadius: AnswerView.cornerRadius, tone: tone)
         .background(GlassBackground(cornerRadius: AnswerView.cornerRadius))
         .clipShape(RoundedRectangle(cornerRadius: AnswerView.cornerRadius, style: .continuous))
@@ -609,7 +608,7 @@ private struct AnswerList: View {
             .buttonStyle(.plain).focusable(false).help("End search (Esc)").accessibilityLabel("End search")
         }
         .padding(.leading, 10).padding(.trailing, 4).frame(height: 28)
-        .background(Capsule().fill(Color.primary.opacity(0.07)))
+        .background(Capsule().fill(Color.field))
         .onAppear { DispatchQueue.main.async { typing = true } }
         .onChange(of: typing) { _, now in desk.typesQuery = now }
         .onDisappear { desk.typesQuery = false }
@@ -641,7 +640,10 @@ private struct AnswerRow: View {
                 if model.isPinned, !hovering.value { Image(systemName: "pin.fill").font(.system(size: 9)).foregroundStyle(.secondary) }
             }
             .padding(.leading, 9).padding(.trailing, hovering.value ? (model.isNew ? 28 : 52) : 9).frame(height: line == nil ? 30 : 42)
-            .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Color.primary.opacity(on ? 0.09 : hovering.value ? 0.05 : 0)))
+            .background {
+                let shape = RoundedRectangle(cornerRadius: 10, style: .continuous)
+                if on { RaisedFill(shape: shape, dark: 0.09) } else { shape.fill(Color.primary.opacity(hovering.value ? 0.05 : 0)) }
+            }
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain).focusable(false).help(name)
@@ -700,8 +702,8 @@ struct AnswerView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .overlay {
             if dropping.value {
-                RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(Color.brand, lineWidth: 2)
-                    .background(RoundedRectangle(cornerRadius: 16, style: .continuous).fill(Color.brandFill.opacity(0.08)))
+                RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(Color.accentColor, lineWidth: 2)
+                    .background(RoundedRectangle(cornerRadius: 16, style: .continuous).fill(Color.accentColor.opacity(0.08)))
                     .padding(8).allowsHitTesting(false).transition(.opacity)
             }
         }
@@ -813,7 +815,7 @@ struct AnswerView: View {
             line
         }
         .padding(.leading, 7).padding(.trailing, 5)
-        .background(shape.fill(Color.primary.opacity(0.06)))
+        .background(shape.fill(Color.field))
         .aiRim(shape, glow: typing ? 0.38 : 0)
         .animation(.easeOut(duration: 0.18), value: typing)
         .contentShape(shape)
@@ -824,7 +826,7 @@ struct AnswerView: View {
         HStack(alignment: .bottom, spacing: 6) {
             AttachMenu(model: model, store: access.store, prompts: settings.aiPrompts, returned: desk.focusField).frame(height: 34).disabled(!access.canAsk)
             TextField(prompt, text: $model.field, axis: .vertical)
-                .textFieldStyle(.plain).font(.system(size: 13)).lineLimit(1...5).focused($typing)
+                .textFieldStyle(.plain).tint(.brand).font(.system(size: 13)).lineLimit(1...5).focused($typing)
                 .disabled(!access.canAsk)
                 // In a low window the answer gives way, not the lines being typed.
                 .fixedSize(horizontal: false, vertical: true)
@@ -832,10 +834,11 @@ struct AnswerView: View {
             // One place for both, so nothing moves: stops an answer, sends what's typed.
             let stops = model.working && isBlank
             Button { stops ? model.stop() : model.submit() } label: {
-                Image(systemName: stops ? "stop.fill" : "arrow.up").font(.system(size: stops ? 9 : 11, weight: .bold)).foregroundStyle(.white)
-                    .frame(width: 24, height: 24).background(Circle().fill(Color.brandFill))
+                Image(systemName: stops ? "stop.fill" : "arrow.up").font(.system(size: stops ? 9 : 11, weight: .bold)).foregroundStyle(!stops && isBlank ? Color.brandFill : .white)
+                    .frame(width: 24, height: 24).background(Circle().fill(Color.brandFill.opacity(!stops && isBlank ? 0.2 : 1)))
             }
-            .buttonStyle(.plain).focusable(false).disabled(!stops && isBlank).opacity(!stops && isBlank ? 0.35 : 1)
+            // With nothing to send the arrow is orange on a wash: white, it was lost on a white field.
+            .buttonStyle(.plain).focusable(false).disabled(!stops && isBlank)
             .help(stops ? "Stop (Esc)" : model.working ? "Ask after this answer (Return)" : "Ask (Return, ⇧Return for a new line)")
             .accessibilityLabel(stops ? "Stop" : "Ask")
             .frame(height: 34)
@@ -1100,8 +1103,8 @@ private struct AnswerThread: View {
             if let question = turn.question {
                 Text(question).font(.system(size: 12.5, weight: .medium)).textSelection(.enabled)
                     .padding(.horizontal, 13).padding(.vertical, 6)
-                    // A wash: filled, it drew the eye from the answer and from Paste.
-                    .background(RoundedRectangle(cornerRadius: 15, style: .continuous).fill(Color.brand.opacity(0.2)))
+                    // Quiet and without colour: only the field wears AI's.
+                    .background(RoundedRectangle(cornerRadius: 15, style: .continuous).fill(Color.primary.opacity(0.08)))
                     .frame(maxWidth: 380, alignment: .trailing)
             }
         }

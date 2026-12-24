@@ -1214,7 +1214,6 @@ struct TranslationView: View {
     var onShowOnImage: () -> Void = {}
     var onDownload: (String, String) -> Void = { _, _ in }
     @StateObject private var hoveringText = ViewState(false)
-    @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -1236,7 +1235,7 @@ struct TranslationView: View {
         // Empty space anywhere in the panel moves it.
         .background(WindowDragArea())
         // Made for reading, over any window: much less see-through than the shelf.
-        .background(Color(nsColor: .windowBackgroundColor).opacity(Self.backing(colorScheme)))
+        .background(PanelBacking())
         .lightRim(cornerRadius: Self.cornerRadius, tone: tone)
         .background(GlassBackground(cornerRadius: Self.cornerRadius))
         // Only while AI is at work, not a translation service.
@@ -1244,11 +1243,7 @@ struct TranslationView: View {
         .translationTask(model.appleConfiguration) { session in
             await model.translate(with: session)
         }
-        .tint(.brand)
     }
-
-    /// How solid the panels for reading are behind their text.
-    static func backing(_ scheme: ColorScheme) -> Double { scheme == .dark ? 0.9 : 0.88 }
 
     // MARK: Languages
 
@@ -1329,8 +1324,8 @@ struct TranslationView: View {
                     .buttonStyle(.plain).focusable(false).help("Back to the text as it came").padding(.bottom, 3)
                 }
             }
-            .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Color.primary.opacity(0.05)))
-            .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Color.brand.opacity(0.7), lineWidth: 1.05))
+            .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Color.field))
+            .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Color.accentColor.opacity(0.7), lineWidth: 1.05))
         } else {
             Text(model.text.prefix(400).split(whereSeparator: \.isWhitespace).joined(separator: " "))
                 .font(.system(size: 12.5))
@@ -1555,7 +1550,7 @@ private struct LanguageChip: View {
                 .foregroundStyle(selected ? Color.primary : Color.secondary)
                 .padding(.horizontal, 11)
                 .frame(height: 26)
-                .background(Capsule().fill(Color.primary.opacity(selected ? 0.11 : hovering.value ? 0.06 : 0)))
+                .background { if selected { RaisedFill(shape: Capsule(), dark: 0.11) } else { Capsule().fill(Color.primary.opacity(hovering.value ? 0.06 : 0)) } }
                 // Over the name rather than beside it, so nothing shifts when ⌘ is pressed.
                 .overlay(alignment: .topTrailing) { KeyBadge(key: key).offset(x: 3) }
                 .contentShape(Capsule())
@@ -1594,9 +1589,9 @@ struct QuietButton: View {
     var body: some View {
         Button(action: action) {
             Image(systemName: symbol).font(.system(size: 10.5, weight: .semibold))
-                .foregroundStyle(on ? Color.white : Color.secondary)
+                .foregroundStyle(on ? Color.onInk : Color.secondary)
                 .frame(width: 26, height: 26)
-                .background(Circle().fill(on ? Color.brandFill : Color.primary.opacity(hovering.value && isEnabled ? 0.09 : 0)))
+                .background(Circle().fill(on ? Color.ink : Color.primary.opacity(hovering.value && isEnabled ? 0.09 : 0)))
                 .contentShape(Circle())
         }
         .buttonStyle(.plain).focusable(false).opacity(isEnabled ? 1 : 0.4)
@@ -1624,10 +1619,10 @@ struct PanelBarButton: View {
                 if let title { Text(title).font(.system(size: 13, weight: .semibold)) }
                 if prominent, let key { Text(key).font(.system(size: 11, weight: .medium)).opacity(0.7) }
             }
-            .foregroundStyle(prominent ? Color.white : Color.primary)
+            .foregroundStyle(prominent ? Color.onInk : Color.primary)
             .padding(.horizontal, title == nil ? 10 : 14)
             .frame(height: 34)
-            .background(Capsule().fill(prominent ? Color.brandFill.opacity(hovering.value && isEnabled ? 0.88 : 1)
+            .background(Capsule().fill(prominent ? Color.ink.opacity(hovering.value && isEnabled ? 0.85 : 1)
                                        : Color.primary.opacity(hovering.value && isEnabled ? 0.09 : 0)))
             .overlay(alignment: .topTrailing) { if !prominent { KeyBadge(key: key) } }
             .contentShape(Capsule())
@@ -1715,7 +1710,7 @@ private struct SourceEditor: NSViewRepresentable {
         if view.string != text, !view.hasMarkedText() { view.string = text }
         view.isEditable = editing
         view.textColor = editing ? .labelColor : .secondaryLabelColor
-        view.insertionPointColor = .brand
+        view.insertionPointColor = .controlAccentColor
         if editing, view.window?.firstResponder !== view {
             // Started with a key rather than a click: the caret goes to the end.
             DispatchQueue.main.async {

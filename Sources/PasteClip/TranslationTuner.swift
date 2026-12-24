@@ -201,7 +201,7 @@ struct TranslationAskField: View {
         HStack(spacing: 8) {
             AISymbol()
             TextField("Change it, or ask about it…", text: $tuner.field)
-                .textFieldStyle(.plain).font(.system(size: 13)).focused($typing)
+                .textFieldStyle(.plain).tint(.brand).font(.system(size: 13)).focused($typing)
             if !tuner.field.isEmpty {
                 Button { tuner.submit() } label: {
                     Image(systemName: "arrow.up").font(.system(size: 11, weight: .bold)).foregroundStyle(.white)
@@ -212,7 +212,7 @@ struct TranslationAskField: View {
         }
         .padding(.leading, 12).padding(.trailing, 5)
         .frame(height: 34)
-        .background(Capsule().fill(Color.primary.opacity(0.065)))
+        .background(Capsule().fill(Color.field))
         .aiRim(Capsule(), glow: typing ? 0.38 : 0)
         .animation(.easeOut(duration: 0.18), value: typing)
         .opacity(isEnabled ? 1 : 0.5)
@@ -287,8 +287,9 @@ struct TranslationTunerView: View {
     }
 }
 
-/// A suggestion under the field: an outline, quieter than the buttons above it.
+/// A suggestion under the field: white on a light panel, an outline on a dark one, quieter than the buttons above it.
 struct SuggestionChip: View {
+    @Environment(\.colorScheme) private var colorScheme
     let title: String
     let action: () -> Void
     @StateObject private var hovering = ViewState(false)
@@ -298,8 +299,14 @@ struct SuggestionChip: View {
         Button(action: action) {
             Text(title).font(.system(size: 12.5, weight: .medium))
                 .padding(.horizontal, 12).frame(height: 28)
-                .background(Capsule().fill(Color.primary.opacity(hovering.value && isEnabled ? 0.08 : 0)))
-                .overlay(Capsule().strokeBorder(Color.primary.opacity(0.14), lineWidth: 1))
+                .background {
+                    if colorScheme == .dark {
+                        Capsule().fill(Color.primary.opacity(hovering.value && isEnabled ? 0.08 : 0))
+                            .overlay(Capsule().strokeBorder(Color.primary.opacity(0.14), lineWidth: 1))
+                    } else {
+                        RaisedFill(shape: Capsule(), hovering: hovering.value && isEnabled)
+                    }
+                }
                 .contentShape(Capsule())
         }
         .buttonStyle(.plain).focusable(false).opacity(isEnabled ? 1 : 0.4)
@@ -323,7 +330,7 @@ struct ConsentRow: View {
             }
             Spacer(minLength: 4)
             CapsuleButton(title: "Not Now", action: decline)
-            CapsuleButton(title: "Send", prominent: true, tint: .brandFill, action: agree)
+            CapsuleButton(title: "Send", prominent: true, action: agree)
         }
         .padding(.leading, 10)
     }

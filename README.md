@@ -321,7 +321,7 @@ Sources/
     AnswerHistory.swift   The chats, and keeping them on disk
     AnswerAttachments.swift  Pictures, files and clips sent along with a question
     TranslationTuner.swift  What AI makes of a translation: other versions, answers about it
-    Brand.swift           The orange of AI and of the surfaces it's asked on
+    Brand.swift           The orange of the fields where AI is asked
     AIColors.swift        The colour that marks AI: symbol, edges, and the moving edge while it answers
     AIAccess.swift        Who can answer, what's kept ready, and the menu to choose
     SelectedText.swift    Reads the text selected in the front app, leaving the clipboard as it was

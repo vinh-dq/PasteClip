@@ -88,8 +88,6 @@ struct CapsuleButton: View {
     var symbol: String?
     var key: String?
     var prominent = false
-    /// The fill of a prominent one, where it isn't the accent.
-    var tint = Color.accentColor
     /// Takes the width it's given, as in a row of equal choices.
     var expands = false
     var help: String?
@@ -108,10 +106,10 @@ struct CapsuleButton: View {
                     Text(key).font(.system(size: 10, weight: .semibold, design: .rounded)).opacity(0.55).fixedSize()
                 }
             }
-            .foregroundStyle(prominent ? Color.white : Color.primary)
+            .foregroundStyle(prominent ? Color.onInk : Color.primary)
             .padding(.horizontal, title == nil ? 8 : 11)
             .frame(maxWidth: expands ? .infinity : nil, minHeight: 28, maxHeight: 28)
-            .background(CapsuleFill(prominent: prominent, hovering: hovering.value && isEnabled, tint: tint))
+            .background(CapsuleFill(prominent: prominent, hovering: hovering.value && isEnabled, tint: .ink, glow: .black.opacity(0.18)))
             .contentShape(Capsule())
         }
         .buttonStyle(.plain)
@@ -124,19 +122,21 @@ struct CapsuleButton: View {
 }
 
 /// The fill of a capsule button or chip, lit like the panels: on a light screen a frosted white
-/// pill with a faint shadow, on a dark one a soft light fill. A prominent one is the accent colour
-/// with a glow of it, like a lit key.
+/// pill with a faint shadow, on a dark one a soft light fill. A prominent one is `tint` with a glow of it,
+/// like a lit key: the accent for what is picked, `Color.ink` for a button.
 struct CapsuleFill: View {
     var prominent = false
     var hovering = false
     /// The colour of a prominent one, such as a pinboard's.
     var tint = Color.accentColor
+    /// Its shadow, when not a glow of the same colour.
+    var glow: Color?
     @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
         if prominent {
             Capsule().fill(tint.opacity(hovering ? 0.88 : 1))
-                .shadow(color: tint.opacity(0.35), radius: 4, y: 2)
+                .shadow(color: glow ?? tint.opacity(0.35), radius: 4, y: 2)
         } else if colorScheme == .dark {
             Capsule().fill(Color.white.opacity(hovering ? 0.14 : 0.08))
                 // A line of light along the top, as on the panels.
@@ -373,4 +373,46 @@ final class FileThumbnails {
             DispatchQueue.main.async { self?.slot(for: path).image = image }
         }
     }
+}
+
+// MARK: - Panels for reading
+
+/// Behind the words of a panel for reading (chat, a card's panel, translation, permissions). Nearly solid:
+/// with an eighth of what's behind showing through, a light panel over a dark window came out grey.
+struct PanelBacking: View {
+    @Environment(\.colorScheme) private var colorScheme
+
+    var body: some View {
+        if colorScheme == .dark {
+            Color(nsColor: .windowBackgroundColor).opacity(0.9)
+        } else {
+            // A touch under white, so that what is white on it stands out.
+            Color(nsColor: .hex(0xF6F6F8)).opacity(0.96)
+        }
+    }
+}
+
+/// What can be pressed, or is picked, on such a panel: white with a hair of shadow, as the rows of
+/// Settings. Grey on grey looked dull. On a dark panel a faint light fill, as before.
+struct RaisedFill<S: InsettableShape>: View {
+    let shape: S
+    var hovering = false
+    /// How light it is on a dark panel.
+    var dark = 0.07
+    @Environment(\.colorScheme) private var colorScheme
+
+    var body: some View {
+        if colorScheme == .dark {
+            shape.fill(Color.primary.opacity(hovering ? max(0.13, dark) : dark))
+        } else {
+            shape.fill(Color(white: hovering ? 0.955 : 1))
+                .shadow(color: Color(red: 0.08, green: 0.08, blue: 0.16).opacity(0.1), radius: 1.25, y: 1)
+                .overlay(shape.strokeBorder(Color.black.opacity(0.06), lineWidth: 0.5))
+        }
+    }
+}
+
+extension Color {
+    /// Inside a field to type in, on such a panel.
+    static let field = Color(nsColor: NSColor(name: nil) { $0.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua ? NSColor(white: 1, alpha: 0.06) : .white })
 }
