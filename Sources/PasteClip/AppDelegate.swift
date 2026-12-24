@@ -126,7 +126,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             self.toast.sharingType = self.settings.hideDuringScreenSharing ? .none : .readOnly
             self.toast.show(words, symbol: "doc.on.clipboard")
         }
-        Permission.review = { [weak self] in self?.welcome.show() }
         openFromArguments()
     }
 
@@ -372,11 +371,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         translation.translateSelectionOrClipboard()
     }
 
-    /// The shortcut: about the clip picked in the shelf, else the text selected in the app in front, else
+    /// The shortcut: a chat about the cards chosen in the shelf, else the text selected in the app in front, else
     /// a chat. Pressed again it closes what it opened.
     @objc private func askAI() {
         if let window = answers.active { return window.close() }
-        if shelf.isVisible { return shelf.toggleCardPanel() }
+        if shelf.isVisible { return shelf.askAI() }
         if textPanel.isVisible { return textPanel.hide() }
         guard !SelectedText.isReading else { return }
         SelectedText.read(suspending: store) { [weak self] text in
@@ -509,7 +508,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     @objc private func togglePause() { store.paused.toggle() }
 
-    @objc private func showPermissions() { welcome.show() }
+    @objc private func showPermissions() { settingsWindow.show(.general) }
 
     @objc private func clearHistory() {
         let alert = NSAlert()

@@ -32,8 +32,8 @@ public struct KeyCombo: Codable, Equatable {
     public static let nextPinboard = KeyCombo(keyCode: 124, modifiers: command, keyName: "→")
     public static let previousPinboard = KeyCombo(keyCode: 123, modifiers: command, keyName: "←")
     // 2 = 19. ⇧⌘3, 4 and 5 are the system's screenshot shortcuts. ⇧⌘2 translates an area of the
-    // screen; copying its text is ⌥Space (Space = 49).
-    public static let captureText = KeyCombo(keyCode: 49, modifiers: option, keyName: "Space")
+    // screen; copying its text is ⌥` (` = 50), beside ⌥Space for AI, which it was until 2.1.
+    public static let captureText = KeyCombo(keyCode: 50, modifiers: option, keyName: "`")
     public static let translateScreen = KeyCombo(keyCode: 19, modifiers: command | shift, keyName: "2")
     // Space = 49.
     public static let translate = KeyCombo(keyCode: 49, modifiers: control, keyName: "Space")
@@ -41,10 +41,12 @@ public struct KeyCombo: Codable, Equatable {
     public static let captureArea = KeyCombo(keyCode: 18, modifiers: command | shift, keyName: "1")
     // F = 3. Floats the latest image, or the ones selected in the shelf. It was ⌥⌘P before.
     public static let floatImage = KeyCombo(keyCode: 3, modifiers: control, keyName: "F")
-    // Notes: N = 45, A = 0, L = 37.
-    public static let askAI = KeyCombo(keyCode: 0, modifiers: control | shift, keyName: "A")
+    // Two keys, like ⌃V and ⌃Space, as it's used often. It was ⌃⇧A.
+    public static let askAI = KeyCombo(keyCode: 49, modifiers: option, keyName: "Space")
+    static let firstAskAI = KeyCombo(keyCode: 0, modifiers: control | shift, keyName: "A")
     // T = 17
     public static let newTimer = KeyCombo(keyCode: 17, modifiers: option | command, keyName: "T")
+    // Notes: N = 45, A = 0, L = 37.
     public static let newNote = KeyCombo(keyCode: 45, modifiers: option | command, keyName: "N")
     public static let allNotes = KeyCombo(keyCode: 0, modifiers: option | command, keyName: "A")
     public static let archivedNotes = KeyCombo(keyCode: 37, modifiers: option | command, keyName: "L")
@@ -466,6 +468,22 @@ public final class AppSettings: ObservableObject {
         if defaults.data(forKey: "translateScreenHotKey") == nil, captureTextHotKey == .translateScreen {
             captureTextHotKey = .captureText
             store(captureTextHotKey, "captureTextHotKey")
+        }
+        // AI was ⌃⇧A, and ⌥Space copied text from the screen: each moves to its new default once, unless the
+        // user chose otherwise.
+        if !defaults.bool(forKey: "aiKeyMovedToOptionSpace") {
+            let others = [shelfHotKey, stackHotKey, pasteNextHotKey, screenshotHotKey, translateScreenHotKey, translateHotKey, floatImageKey,
+                          newTimerHotKey, newNoteHotKey, allNotesHotKey, archivedNotesHotKey]
+            if defaults.data(forKey: "aiHotKey") == nil || aiHotKey == .firstAskAI {
+                aiHotKey = others.contains(.askAI) ? .firstAskAI : .askAI
+                store(aiHotKey, "aiHotKey")
+            }
+            if captureTextHotKey == .askAI || defaults.data(forKey: "captureTextHotKey") == nil {
+                // Free when AI has a key of the user's own.
+                captureTextHotKey = aiHotKey == .askAI || others.contains(.askAI) ? .captureText : .askAI
+                store(captureTextHotKey, "captureTextHotKey")
+            }
+            defaults.set(true, forKey: "aiKeyMovedToOptionSpace")
         }
         // Floating an image was ⇧⌘P, VS Code's Command Palette, at first; a key kept as it was moves
         // to the new default once.

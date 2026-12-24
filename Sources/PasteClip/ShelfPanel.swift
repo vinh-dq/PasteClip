@@ -300,10 +300,8 @@ final class ShelfController {
 
     func showCardPanel() { openCardPanel() }
 
-    /// For the AI shortcut: opens the panel, or closes it.
-    func toggleCardPanel() {
-        if cardPanel.isVisible { cardPanel.hide() } else { openCardPanel() }
-    }
+    /// The AI shortcut, as the Ask AI button: a chat about the cards chosen, if any.
+    func askAI() { state.onOpenChats(state.chosenItems) }
 
     func show() {
         hides += 1
@@ -771,9 +769,6 @@ final class ShelfController {
             return true
         case "f":
             state.focusToken = UUID()
-            return true
-        case "j" where settings.aiEnabled:                          // ⌘J: the AI window
-            state.onOpenChats(state.chosenItems)
             return true
         case "i":
             state.toggleImagesOnly()

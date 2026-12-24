@@ -217,8 +217,8 @@ private struct GeneralPage: View {
             SettingRow("Appearance") {
                 PillPicker(label: "Appearance", values: AppAppearance.allCases, selection: $settings.appearance, title: \.shortTitle)
             }
-            SettingRow("Permissions", "What macOS allows PasteClip to do.") { Button("Review…") { Permission.review() } }
         }
+        PermissionsGroup(settings: settings)
         SettingsGroup("History", footer: "Clips on a pinboard are always kept.") {
             SettingRow("Keep clips for") { RetentionSlider(name: "Keep clips for", days: $settings.retentionDays) }
             SettingRow("Keep at most") {
@@ -1253,7 +1253,7 @@ private struct ShortcutsPage: View {
             row("Copy text from the screen", $settings.captureTextHotKey)
             row("Translate a screen area", $settings.translateScreenHotKey)
             row("Translate selection or clipboard", $settings.translateHotKey)
-            if settings.aiEnabled { row("Ask AI about selected text", $settings.aiHotKey) }
+            if settings.aiEnabled { row("Ask AI", $settings.aiHotKey) }
             row("Float latest image", $settings.floatImageKey)
             row("New timer", $settings.newTimerHotKey)
             row("New note", $settings.newNoteHotKey)
