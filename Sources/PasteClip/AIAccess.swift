@@ -198,7 +198,7 @@ struct AIChooser: View {
             }
             .foregroundStyle(.secondary)
             .padding(.horizontal, 10).frame(height: 26)
-            .background(Capsule().fill(Color.primary.opacity(0.07)))
+            .background(RaisedFill(shape: Capsule()))
             .contentShape(Capsule())
         }
         .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize().focusable(false)

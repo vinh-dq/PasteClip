@@ -111,7 +111,7 @@ private extension View {
     /// The panels for reading: nearly solid.
     func demoPaper(radius: CGFloat) -> some View {
         let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
-        return background(shape.fill(Color(nsColor: .windowBackgroundColor).opacity(0.95))
+        return background(PanelBacking().clipShape(shape)
             .shadow(color: Color(red: 0.2, green: 0.14, blue: 0.43).opacity(0.28), radius: 10, y: 6)
             .overlay(shape.strokeBorder(LinearGradient(colors: [.white.opacity(0.6), .clear], startPoint: .top, endPoint: .center), lineWidth: 1)))
     }
@@ -456,10 +456,10 @@ private struct DemoAnswerBar: View {
                 Text(hint).font(.system(size: 8.5)).foregroundStyle(.tertiary).lineLimit(1)
                 Spacer(minLength: 0)
             }
-            .padding(.horizontal, 8).frame(height: 21).background(Capsule().fill(Color.primary.opacity(0.07))).aiRim(Capsule(), width: 1)
+            .padding(.horizontal, 8).frame(height: 21).background(Capsule().fill(Color.field)).aiRim(Capsule(), width: 1)
             Text("Copy").font(.system(size: 9, weight: .semibold))
-            Text("Paste").font(.system(size: 9, weight: .semibold)).foregroundStyle(.white)
-                .padding(.horizontal, 10).frame(height: 21).background(Capsule().fill(Color.brandFill))
+            Text("Paste").font(.system(size: 9, weight: .semibold)).foregroundStyle(.onInk)
+                .padding(.horizontal, 10).frame(height: 21).background(Capsule().fill(Color.ink))
                 .scaleEffect(1 - 0.08 * pressed)
         }
     }
@@ -470,13 +470,14 @@ private struct DemoCode: View {
     let text: String
     var on = false
     var outlined = false
+    @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
         Text(text).font(.system(size: 8.5, weight: .semibold)).lineLimit(1).fixedSize()
             .foregroundStyle(on || outlined ? Color.primary : Color.secondary)
             .padding(.horizontal, 7).frame(height: 17)
-            .background(Capsule().fill(Color.primary.opacity(on ? 0.12 : 0)))
-            .overlay(Capsule().strokeBorder(Color.primary.opacity(outlined ? 0.15 : 0), lineWidth: 0.75))
+            .background { if on || outlined { RaisedFill(shape: Capsule(), dark: on ? 0.12 : 0) } }
+            .overlay(Capsule().strokeBorder(Color.primary.opacity(outlined && colorScheme == .dark ? 0.15 : 0), lineWidth: 0.75))
     }
 }
 
@@ -517,11 +518,11 @@ struct AIPreview: View {
                         ForEach(["Summarize", "Translate", "Rewrite"], id: \.self) { name in
                             Text(name).font(.system(size: 8.5, weight: .semibold))
                                 .frame(maxWidth: .infinity).frame(height: 18)
-                                .background(Capsule().fill(AIColors.accent.opacity(name == "Rewrite" ? 0.22 * ramp(t, 0.25, 0.28) : 0)))
+                                .background(Capsule().fill(Color.primary.opacity(name == "Rewrite" ? 0.1 * ramp(t, 0.25, 0.28) : 0)))
                         }
                     }
                 }
-                .padding(6).aiRim(RoundedRectangle(cornerRadius: 9, style: .continuous), width: 1, tint: 0.12)
+                .padding(6).aiRim(RoundedRectangle(cornerRadius: 9, style: .continuous), width: 1)
             }
             .padding(8).frame(width: 214).demoPaper(radius: 14)
             .offset(x: 108, y: 8).opacity(shown(t, 0.11, 0.33))
@@ -531,7 +532,7 @@ struct AIPreview: View {
                     Text("Rewrite").font(.system(size: 10.5, weight: .semibold))
                     Spacer(minLength: 0)
                     Text(provider).font(.system(size: 8, weight: .medium)).foregroundStyle(.secondary)
-                        .padding(.horizontal, 7).frame(height: 15).background(Capsule().fill(Color.primary.opacity(0.07)))
+                        .padding(.horizontal, 7).frame(height: 15).background(RaisedFill(shape: Capsule()))
                     Image(systemName: "pin").font(.system(size: 8, weight: .semibold)).foregroundStyle(.secondary)
                 }
                 Text(DemoClip.all[1].text).font(.system(size: 9)).foregroundStyle(.secondary).padding(.top, 6)
@@ -556,7 +557,7 @@ struct AIPreview: View {
                     .foregroundStyle(.secondary).padding(.leading, 5).padding(.bottom, 2)
                     ForEach(["Rewrite", "Summarize", "Explain"], id: \.self) { name in
                         Text(name).padding(.horizontal, 5).frame(maxWidth: .infinity, alignment: .leading).frame(height: 15)
-                            .background(RoundedRectangle(cornerRadius: 5, style: .continuous).fill(Color.primary.opacity(name == "Rewrite" ? 0.08 : 0)))
+                            .background(RoundedRectangle(cornerRadius: 5, style: .continuous).fill(name == "Rewrite" ? Color.field : .clear))
                     }
                 }
                 .font(.system(size: 8, weight: .medium)).padding(.horizontal, 5).padding(.top, 13).frame(width: 58, height: 172, alignment: .top)
@@ -578,9 +579,9 @@ struct AIPreview: View {
             Image(systemName: symbol).font(.system(size: 9, weight: .medium)).frame(height: 11)
             Text(name).font(.system(size: 6.5, weight: .semibold)).lineLimit(1).fixedSize()
         }
-        .foregroundStyle(on ? Color.white : Color.primary)
+        .foregroundStyle(on ? Color.onInk : Color.primary)
         .frame(maxWidth: .infinity).frame(height: 30)
-        .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(on ? Color.brandFill : Color.primary.opacity(0.06)))
+        .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(on ? Color.ink : Color.field))
     }
 }
 

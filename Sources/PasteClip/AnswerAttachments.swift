@@ -294,7 +294,7 @@ private struct StartClip: View {
                 Text(AttachMenu.name(item, length: 40)).font(.system(size: 12)).lineLimit(1)
             }
             .padding(.horizontal, 10).frame(maxWidth: 170).frame(height: 36)
-            .background(RoundedRectangle(cornerRadius: 11, style: .continuous).fill(Color.primary.opacity(hovering.value ? 0.1 : 0.055)))
+            .background(RaisedFill(shape: RoundedRectangle(cornerRadius: 11, style: .continuous), hovering: hovering.value, dark: 0.055))
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain).focusable(false).help("Ask about this clip")

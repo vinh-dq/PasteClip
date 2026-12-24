@@ -10,7 +10,7 @@ import html
 import os
 
 OUT = os.path.join(os.path.dirname(__file__), "../../docs/media")
-INK, SOFT, FAINT, BLUE, ORANGE = "#1d1b26", "#6b6779", "#a29eb0", "#3478f6", "#e5673a"
+INK, SOFT, FAINT, BLUE = "#1d1b26", "#6b6779", "#a29eb0", "#3478f6"
 FONT = "-apple-system,BlinkMacSystemFont,'SF Pro Text','Segoe UI','Helvetica Neue',Arial,sans-serif"
 
 
@@ -129,7 +129,7 @@ def glass(x, y, w, h, r=20):
 
 def paper(x, y, w, h, r=24):
     """Glass for reading, nearly solid: chats and translations."""
-    return f'<g filter="url(#soft)">{box(x, y, w, h, r, "#ece9ef")}</g>' + rim(x, y, w, h, r)
+    return f'<g filter="url(#soft)">{box(x, y, w, h, r, "#f6f6f8")}</g>' + rim(x, y, w, h, r)
 
 def window(x, y, w, h, title=""):
     dots = "".join(f'<circle cx="{x + 15 + i * 13}" cy="{y + 14}" r="4" fill="{c}"/>' for i, c in enumerate(("#ec5f57", "#f4bf4f", "#61c554")))
@@ -160,11 +160,13 @@ def white(x, y, w, h=24):
     return f'<g filter="url(#low)">{box(x, y, w, h, h / 2, "#f8f2fc")}</g>'
 
 def filled(x, y, w, h, words, key=""):
-    return box(x, y, w, h, h / 2, ORANGE) + text(x + 13, y + h / 2 + 4.500, words, 13, "#fff", 650) + (text(x + w - 12, y + h / 2 + 4, key, 11, "#fff", 500, "end", 'fill-opacity=".7"') if key else "")
+    return box(x, y, w, h, h / 2, "#4a4a50") + text(x + 13, y + h / 2 + 4.500, words, 13, "#fff", 650) + (text(x + w - 12, y + h / 2 + 4, key, 11, "#fff", 500, "end", 'fill-opacity=".7"') if key else "")
 
-def outlined(x, y, words, w, h=28): return box(x, y, w, h, h / 2, "none", f'stroke="{INK}" stroke-opacity=".17"') + text(x + w / 2, y + h / 2 + 4.300, words, 12, INK, 600, "middle")
+def raised(x, y, w, h, r): return f'<g filter="url(#low)">{box(x, y, w, h, r, "#fff")}</g>'
 
-def field(x, y, w, h, r=None): return box(x, y, w, h, r or h / 2, "#dedbe3", 'stroke="#eb7449" stroke-width="1.600"')
+def outlined(x, y, words, w, h=28): return raised(x, y, w, h, h / 2) + text(x + w / 2, y + h / 2 + 4.300, words, 12, INK, 600, "middle")
+
+def field(x, y, w, h, r=None): return box(x, y, w, h, r or h / 2, "#fff", 'stroke="#eb7449" stroke-width="1.600"')
 
 def poster(x, y, s=1):
     return (f'<g transform="translate({x} {y}) scale({s})">' + box(0, 0, 240, 150, 6, "url(#sale)") + '<circle cx="196" cy="52" r="26" fill="#f4d262"/>'
@@ -251,8 +253,8 @@ def ask_ai():
     win += icon("close", 23, 28, 10, SOFT, 1.6) + text(40, 32, "Chats", 11.5, SOFT, 650) + icon("search", 151, 28, 12, SOFT) + icon("new", 178, 28, 12, SOFT)
     win += text(19, 59, "Pinned", 10.5, FAINT, 500) + text(19, 84, "Packing list", 12.5) + icon("pin", 180, 80, 9, SOFT, 1.2)
     win += s.show(0, 5.0, text(19, 115, "Today", 10.5, FAINT, 500) + text(19, 140, "A birthday poem", 12.5), .1)
-    win += s.show(5.1, 14.5, text(19, 115, "Today", 10.5, FAINT, 500) + shade(10, 121, 180, 30, 10, .09) + text(19, 140, "Which day was slow…", 12.5, INK, 650) + text(19, 172, "A birthday poem", 12.5), .1)
-    win += shade(645, 15, 88, 26, 13, .075) + text(682, 32, "Gemini", 11.5, SOFT, 600, "middle") + icon("down", 716, 28.5, 9, SOFT) + icon("pin", 753, 28, 13, SOFT)
+    win += s.show(5.1, 14.5, text(19, 115, "Today", 10.5, FAINT, 500) + raised(10, 121, 180, 30, 10) + text(19, 140, "Which day was slow…", 12.5, INK, 650) + text(19, 172, "A birthday poem", 12.5), .1)
+    win += raised(645, 15, 88, 26, 13) + text(682, 32, "Gemini", 11.5, SOFT, 600, "middle") + icon("down", 716, 28.5, 9, SOFT) + icon("pin", 753, 28, 13, SOFT)
     title = lambda words: text(223, 33, words, 14, INK, 650)
     ask = "Which day was slow, and what next?"
     start = title("New chat") + star(490, 128, 24) + text(490, 172, "Ask anything", 15.5, INK, 650, "middle") + text(490, 192, "Paste a picture or text with ⌘V, drop a file, or start from a recent clip.", 12, SOFT, 400, "middle")
@@ -261,7 +263,7 @@ def ask_ai():
     start += text(638, 433, "Copy", 13, INK, 650, "middle", 'fill-opacity=".25"') + shade(675, 412, 91, 34, 17, .1) + text(704, 433.5, "Paste", 13, "#fff", 650, "middle")
     start += s.show(0, 3.0, text(252, 433, "Ask about it, or press Return", 13, FAINT), .1) + s.typed(3.1, 4.8, 252, 433, ask, 13, width=232)
     win += s.show(0, 5.0, start, .1)
-    talk = title("Which day was slow, and what next?") + sales(607, 54, 1.0) + box(520, 160, 237, 27, 13.5, "#eb7449", 'fill-opacity=".2"') + text(638.5, 178, ask, 12.5, INK, 550, "middle")
+    talk = title("Which day was slow, and what next?") + sales(607, 54, 1.0) + box(520, 160, 237, 27, 13.5, INK, 'fill-opacity=".08"') + text(638.5, 178, ask, 12.5, INK, 550, "middle")
     talk += field(215, 412, 386, 33) + icon("plus", 234, 428.5, 12, SOFT) + text(252, 433, "Ask a follow-up…", 13, FAINT) + f'<circle cx="585" cy="428.5" r="12" fill="#eb7449" fill-opacity=".3"/>' + icon("up", 585, 428.5, 11, "#fff", 1.7)
     talk += text(638, 433, "Copy", 13, INK, 650, "middle") + filled(675, 411, 91, 34, "Paste", "⌘↩")
     for i, wide in enumerate((330, 270, 190)): talk += s.show(5.4, 6.8, box(223, 206 + i * 19, wide, 10, 5, "#eb7449", 'fill-opacity=".3"'), .15)
@@ -286,7 +288,7 @@ def translate():
     s.add(s.show(0, 9.0, text(104, 122, jp, 16)), s.show(9.2, 11.7, text(104, 122, vi, 16)))
     # The panel in its own points, 552 × 236.
     p = paper(0, 0, 552, 236, 24) + icon("close", 27, 28, 10, SOFT, 1.6) + text(48, 32.5, "Japanese", 12.5, SOFT, 500) + icon("swap", 122, 28, 13, SOFT)
-    p += s.show(0, 5.2, shade(137, 15, 40, 26, 13, .11), .12) + s.show(5.2, 11, shade(178, 15, 38, 26, 13, .11), .12)
+    p += s.show(0, 5.2, raised(137, 15, 40, 26, 13), .12) + s.show(5.2, 11, raised(178, 15, 38, 26, 13), .12)
     for i, (x, code) in enumerate(((157, "EN"), (197, "VI"), (236, "JA"), (278, "ZH"))): p += text(x, 32.5, code, 12.5, SOFT, 600, "middle")
     p += s.show(0, 5.2, text(157, 32.5, "EN", 12.5, INK, 650, "middle"), .12) + s.show(5.2, 11, text(197, 32.5, "VI", 12.5, INK, 650, "middle"), .12)
     p += icon("pin", 525, 28, 13, SOFT) + text(22, 67, jp, 12.5, SOFT) + f'<path d="M22 82h508" stroke="{INK}" stroke-opacity=".1"/>'
@@ -359,7 +361,7 @@ def capture():
     edit += glass(14, 493, 124, 29, 14.5) + icon("undo", 34, 507.5, 13, SOFT) + icon("redo", 64, 507.5, 13, FAINT) + text(106, 512, "Fit", 12, INK, 600, "middle")
     edit += glass(532, 490, 314, 36, 18)
     for at, wide, word, key in ((536, 100, "Discard", "⌥esc"), (640, 74, "Copy", "⌘C"), (718, 52, "Float", "")): edit += white(at, 494, wide, 28) + text(at + 12, 512.500, word, 12, INK, 600) + text(at + wide - 11, 512, key, 9.5, SOFT, 500, "end")
-    edit += box(773, 494, 69, 28, 14, BLUE) + text(785, 512.500, "Done", 12, "#fff", 600) + text(831, 512, "↩", 10, "#fff", 500, "end")
+    edit += box(773, 494, 69, 28, 14, "#4a4a50") + text(785, 512.500, "Done", 12, "#fff", 600) + text(831, 512, "↩", 10, "#fff", 500, "end")
     ox, oy, k = 118, 66, 2.6
     edit += f'<g filter="url(#soft)">{poster(ox, oy, k)}</g>'
     for a, b, i in ((6.9, 8.3, 0), (8.4, 9.6, 3), (9.7, 13.6, 9)): edit += s.show(a, b, tool(*tools[i], on=True), .08)
