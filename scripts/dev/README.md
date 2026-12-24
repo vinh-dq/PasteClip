@@ -22,9 +22,14 @@ Run a build on its own history and in either look without touching your own sett
 open -n build/PasteClip.app --args --store $TMPDIR/pc-test/store --appearance dark
 ```
 
-## Recording the README demos
+## The README's animations
 
-The pictures in `docs/media` come from the real app on sample content, never your own clipboard.
+They are drawn, not recorded: `python3 scripts/dev/readme-media.py` writes the SVGs in `docs/media`
+(`notes.svg` is made by hand). Change the scene there when a feature or a shortcut changes.
+
+## Recording the app
+
+For a picture of the real app, use sample content, never your own clipboard.
 
 ```sh
 # A clean set: a soft wallpaper over every window and the Dock, PasteClip on a copy of a sample
