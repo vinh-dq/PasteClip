@@ -34,6 +34,8 @@ struct CardPanelActions {
     /// Opens the answer window; the panel's work is done.
     var answer: (AnswerRequest) -> Void = { _ in }
     var openSettings: () -> Void = {}
+    /// The AI window, for something else than this.
+    var openChats: () -> Void = {}
     var close: () -> Void = {}
 }
 

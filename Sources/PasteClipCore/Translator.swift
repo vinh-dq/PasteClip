@@ -48,6 +48,18 @@ public enum TranslationService: String, CaseIterable, Identifiable, Codable {
         }
     }
 
+    /// The one for hard questions, when the user hasn't named one.
+    public var thoroughModel: String? {
+        switch self {
+        case .openAI: return "gpt-5-mini"
+        case .claude: return "claude-sonnet-5-5"
+        case .gemini: return "gemini-flash-latest"
+        case .deepSeek: return "deepseek-reasoner"
+        case .grok: return "grok-4"
+        default: return nil
+        }
+    }
+
     public var needsKey: Bool { ![.apple, .google, .bing].contains(self) }
 
     /// Models offered in Settings, the default first. Any other name the provider knows works too.
@@ -127,7 +139,7 @@ public enum Translator {
     }
 
     /// The language's name for a model's instructions, telling the two forms of Chinese apart.
-    static func fullName(of language: String) -> String {
+    public static func fullName(of language: String) -> String {
         switch language {
         case "zh-Hans": return "Simplified Chinese"
         case "zh-Hant": return "Traditional Chinese"
@@ -249,6 +261,7 @@ public struct WebTranslator {
     /// Tests answer requests themselves; otherwise the shared session, or Bing's own.
     var session: URLSession?
     var bing = BingSession.shared
+    var standIns = StandIns.shared
     /// The model for an AI service; empty for its default.
     public var model: String
     /// The text is what an image says, a line for each part of it, which an AI service is told.
@@ -294,7 +307,11 @@ public struct WebTranslator {
     private func translateChunk(_ chunk: String, to target: String, using session: URLSession) async throws -> TranslationResult {
         if chunk.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return TranslationResult(text: chunk, source: nil) }
         if service == .bing { return try await translateWithBing(chunk, to: target, using: session) }
-        let (data, response) = try await Self.load(request(for: chunk, to: target), using: session)
+        let request = request(for: chunk, to: target)
+        var (data, response) = try await Self.load(request, using: session)
+        if service.isAI, let plain = AIClient.withoutThinking(request, status: (response as? HTTPURLResponse)?.statusCode ?? 0, data) {
+            (data, response) = try await Self.load(plain, using: session)
+        }
         try check(response as? HTTPURLResponse, data, target: target)
         return try parse(data)
     }

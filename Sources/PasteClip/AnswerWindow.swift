@@ -3,29 +3,216 @@ import Combine
 import PasteClipCore
 import PasteClipSystem
 import SwiftUI
+import UniformTypeIdentifiers
 
 /// The windows answers open in: one that each new answer takes over, and any the user has pinned.
+/// All of them list the same conversations.
 final class AnswerWindows {
     private let access: AIAccess
+    private let history: AnswerHistory
+    /// The chat not started yet: there's only one, and what's typed in it waits there.
+    private var blank: AnswerModel?
     private var windows: [AnswerWindow] = []
+    private var aiOff: AnyCancellable?
     var paste: (String) -> Void = { _ in }
     var openSettings: () -> Void = {}
 
-    init(access: AIAccess) { self.access = access }
+    init(access: AIAccess) {
+        self.access = access
+        history = AnswerHistory(access: access)
+        history.isShown = { [weak self] model in self?.windows.contains { $0.desk.current === model } == true }
+        // Turned off, nothing is sent any more, from an open window either.
+        aiOff = access.settings.$aiEnabled.dropFirst().filter { !$0 }.receive(on: DispatchQueue.main).sink { [weak self] _ in
+            self?.windows.forEach { $0.close() }
+        }
+    }
 
+    /// The window the keys go to, if they go to one.
+    var active: AnswerWindow? { windows.first(where: \.isKey) }
+
+    /// Conversations are written now. Call before quitting.
+    func flush() { history.flush() }
+
+    /// Asks, or goes back to the conversation if the same was asked before and answered by the same model.
     func show(_ request: AnswerRequest) {
         access.refresh()
-        if let window = windows.first(where: { !$0.model.pinned }) { return window.show(request) }
-        let window = AnswerWindow(request, access: access)
-        window.model.paste = { [weak self, weak window] text in
+        if let known = history.all.first(where: { !$0.isFromBefore && $0.request.key == request.key && ($0.source == access.provider() || request.action == .readText) && ($0.working || !$0.answer.isEmpty) }) {
+            return open(known)
+        }
+        let model = AnswerModel(request, access: access, history: history)
+        history.use(model)
+        model.start()
+        open(model)
+    }
+
+    /// The window as it is, if there's one; else a new chat, with the earlier ones beside it.
+    func open() {
+        access.refresh()
+        history.prune()
+        if let window = windows.last { window.show(window.desk.current) } else { open(newChat()) }
+        access.prepare(for: [])
+    }
+
+    /// A new chat with a picture waiting over the field.
+    func ask(about image: CGImage, name: String?) {
+        access.refresh()
+        let model = newChat()
+        model.offer {
+            [MarkupRenderer.pngData(image).flatMap { AnswerAttachment.picture($0, name: name ?? "Picture") }.map { .success($0) } ?? .failure(.picture)]
+        }
+        open(model)
+        access.prepare(for: [])
+    }
+
+    func ask(about item: ClipItem) {
+        access.refresh()
+        let model = newChat()
+        model.offer([item])
+        open(model)
+        access.prepare(for: [])
+    }
+
+    /// Opened from the shelf: about the clips chosen there, if any can be asked about.
+    func open(about items: [ClipItem]) {
+        let items = Array(items.filter(AttachMenu.canAttach).prefix(10))
+        guard !items.isEmpty else { return open() }
+        access.refresh()
+        let model = newChat()
+        model.offer(items)
+        open(model)
+        access.prepare(for: [])
+    }
+
+    private func newChat() -> AnswerModel {
+        if let blank, blank.isNew { return blank }
+        let model = AnswerModel(.chat, access: access, history: history)
+        blank = model
+        return model
+    }
+
+    /// Forgets the conversations, and closes their windows.
+    func clear() {
+        windows.forEach { $0.close() }
+        history.clear()
+        blank = nil
+    }
+
+    private func open(_ model: AnswerModel) {
+        if let window = windows.first(where: { $0.desk.current === model }) ?? windows.first(where: { !$0.desk.pinned }) { return window.show(model) }
+        let window = AnswerWindow(model, history: history, access: access)
+        window.desk.paste = { [weak self, weak window] text in
             window?.letGo()
             self?.paste(text)
         }
-        window.model.openSettings = { [weak self] in self?.openSettings() }
-        window.onClose = { [weak self, weak window] in self?.windows.removeAll { $0 === window } }
+        window.desk.fresh = { [weak self] in self?.newChat() }
+        window.desk.openSettings = { [weak self] in self?.openSettings() }
+        window.onClose = { [weak self, weak window] in
+            guard let self else { return }
+            let shown = window?.desk.current
+            self.windows.removeAll { $0 === window }
+            // Closed, nothing more goes out or is paid for: only what another window shows goes on.
+            // One not in the list yet may have a question waiting for its picture.
+            for model in self.history.all + [shown, self.blank].compactMap({ $0 }) where !self.windows.contains(where: { $0.desk.current === model }) { model.stop() }
+        }
         // Clear of the pinned ones already there.
         window.open(offset: CGFloat(windows.count) * 28)
         windows.append(window)
+    }
+}
+
+/// What one window has on screen: a conversation, picked from the list beside it.
+final class AnswerDesk: ObservableObject {
+    @Published private(set) var current: AnswerModel
+    @Published var pinned = false
+    let history: AnswerHistory
+    var paste: (String) -> Void = { _ in }
+    var close: () -> Void = {}
+    var openSettings: () -> Void = {}
+    /// The chat not started yet.
+    var fresh: () -> AnswerModel? = { nil }
+    /// Asks for the cursor in the field.
+    var focusField: () -> Void = {}
+
+    init(_ model: AnswerModel, history: AnswerHistory) {
+        current = model
+        self.history = history
+    }
+
+    func pick(_ model: AnswerModel) {
+        if current !== model { current = model }
+    }
+
+    func newChat() {
+        if let model = fresh() { pick(model) }
+        focusField()
+    }
+
+    /// Takes a conversation off the list; the next one takes its place on screen.
+    func remove(_ model: AnswerModel) {
+        let index = found.firstIndex { $0 === model } ?? 0
+        history.removeWithUndo(model)
+        if model.isNew { model.forget() }
+        guard model === current else { return }
+        let left = found
+        guard let next = left.isEmpty ? history.all.first : left[min(index, left.count - 1)] else { return newChat() }
+        current = next
+    }
+
+    func togglePin(_ model: AnswerModel) {
+        // Nothing in it to keep yet.
+        guard !model.isNew else { return NSSound.beep() }
+        history.togglePin(model)
+    }
+
+    func undoRemove() -> Bool {
+        guard let model = history.undo() else { return false }
+        pick(model)
+        return true
+    }
+
+    // MARK: Searching
+
+    @Published var isSearching = false { didSet { if !isSearching, !query.isEmpty { query = "" } } }
+    @Published var query = ""
+    /// The cursor is in the search field.
+    var typesQuery = false
+
+    private var queryWords: [String] { AnswerModel.folded(query).split(whereSeparator: \.isWhitespace).map(String.init) }
+    /// Those listed, in the order they are on screen.
+    var found: [AnswerModel] {
+        let words = queryWords
+        let list = words.isEmpty ? history.all : history.all.filter { $0.find(words) }
+        return list.filter(\.isPinned) + list.filter { !$0.isPinned }
+    }
+    func foundLine(in model: AnswerModel) -> String? { queryWords.lazy.compactMap(model.line(with:)).first }
+
+    /// The next or previous one of those listed.
+    func step(_ by: Int) {
+        let list = found
+        guard !list.isEmpty else { return }
+        let i = list.firstIndex { $0 === current }
+        pick(list[min(max(i.map { $0 + by } ?? 0, 0), list.count - 1)])
+    }
+
+    func endSearch() {
+        isSearching = false
+        focusField()
+    }
+
+    /// Not sent: with nothing answered there's nothing to keep.
+    func decline() {
+        if !current.decline() { remove(current) }
+    }
+
+    func pasteAnswer() {
+        guard current.canUse else { return NSSound.beep() }
+        paste(current.plainAnswer)
+    }
+
+    func copyAnswer() {
+        guard current.canUse else { return NSSound.beep() }
+        current.copy(current.plainAnswer)
+        if !pinned { close() }
     }
 }
 
@@ -48,11 +235,13 @@ private final class AnswerPanel: NSPanel {
 }
 
 final class AnswerWindow {
-    static let defaultSize = NSSize(width: 600, height: 430)
-    static let minSize = NSSize(width: 440, height: 290)
+    static let defaultSize = NSSize(width: 780, height: 460)
+    static let minSize = NSSize(width: 620, height: 340)
 
-    let model: AnswerModel
+    let desk: AnswerDesk
+    private var model: AnswerModel { desk.current }
     var onClose: () -> Void = {}
+    var isKey: Bool { panel.isKeyWindow }
     private let panel = AnswerPanel()
     private let access: AIAccess
     private let tone = GlowTone()
@@ -63,13 +252,17 @@ final class AnswerWindow {
     /// While the app places the window itself, that isn't remembered as the user's choice.
     private var placing = false
 
-    init(_ request: AnswerRequest, access: AIAccess) {
+    init(_ model: AnswerModel, history: AnswerHistory, access: AIAccess) {
         self.access = access
-        model = AnswerModel(request, access: access)
-        let hosting = HostingView(rootView: AnswerView(model: model, access: access, settings: access.settings, tone: tone, reader: reader))
+        desk = AnswerDesk(model, history: history)
+        let hosting = HostingView(rootView: AnswerDeskView(desk: desk, access: access, tone: tone, reader: reader))
         hosting.sizingOptions = []
         panel.contentView = hosting
-        model.close = { [weak self] in self?.close() }
+        desk.close = { [weak self] in self?.close() }
+        desk.focusField = { [weak self] in
+            self?.panel.makeKey()
+            self?.reader.focusRequest += 1
+        }
         for name in [NSWindow.didMoveNotification, NSWindow.didResizeNotification] {
             NotificationCenter.default.publisher(for: name, object: panel)
                 .debounce(for: .milliseconds(300), scheduler: DispatchQueue.main)
@@ -86,7 +279,6 @@ final class AnswerWindow {
         panel.setFrame(frame, display: true)
         panel.sharingType = access.settings.hideDuringScreenSharing ? .none : .readOnly
         panel.alphaValue = 0
-        model.start()
         panel.makeKeyAndOrderFront(nil)
         halo.syncVisibility()
         NSAnimationContext.runAnimationGroup { context in
@@ -105,9 +297,9 @@ final class AnswerWindow {
         }
     }
 
-    /// Another answer, in the same place.
-    func show(_ request: AnswerRequest) {
-        model.show(request)
+    /// Another conversation, in the same place.
+    func show(_ model: AnswerModel) {
+        desk.pick(model)
         panel.sharingType = access.settings.hideDuringScreenSharing ? .none : .readOnly
         panel.makeKeyAndOrderFront(nil)
         reader.focusRequest += 1
@@ -117,15 +309,32 @@ final class AnswerWindow {
         guard panel.isVisible else { return }
         if let keyMonitor { NSEvent.removeMonitor(keyMonitor) }
         keyMonitor = nil
-        model.stop()
         panel.orderOut(nil)
         halo.syncVisibility()
         onClose()
     }
 
+    func regainKeys() { panel.makeKey() }
+
+    /// Takes what's on the clipboard, as ⌘V in it does: for clips picked in the shelf while it was in use.
+    func takeClipboard() {
+        panel.makeKeyAndOrderFront(nil)
+        halo.syncVisibility()
+        pasteIn()
+    }
+
+    /// Pictures, files and long texts go along with the question; other text goes into it.
+    private func pasteIn() {
+        if let load = AnswerAttachment.pasted(.general) {
+            return model.attach(load)
+        }
+        if !(panel.firstResponder is NSTextView), let field = Self.field(in: panel.contentView) { panel.makeFirstResponder(field) }
+        NSApp.sendAction(#selector(NSTextView.pasteAsPlainText(_:)), to: panel.firstResponder, from: nil)
+    }
+
     /// Before pasting: the keys go back to the app in front. A pinned window stays on screen.
     func letGo() {
-        guard model.pinned else { return close() }
+        guard desk.pinned else { return close() }
         panel.orderOut(nil)
         panel.orderFrontRegardless()
         halo.syncVisibility()
@@ -168,28 +377,63 @@ final class AnswerWindow {
         // A held Return would go on to press what the first one brought up: Send, or Paste.
         if isReturn, event.isARepeat { return true }
 
+        if flags == [.command, .shift], chars == "p" {
+            desk.togglePin(model)
+            return true
+        }
+        // The chat just removed, while Undo is offered and nothing was typed since.
+        if flags == .command, chars == "z", desk.history.removed != nil, !model.hasQuestion || desk.typesQuery, desk.undoRemove() { return true }
+        if desk.isSearching, desk.typesQuery {
+            switch event.keyCode {
+            case 53: desk.endSearch(); return true
+            case 36, 76:
+                if !desk.found.contains(where: { $0 === desk.current }) { desk.step(0) }
+                desk.endSearch()
+                return true
+            case 125: desk.step(1); return true
+            case 126: desk.step(-1); return true
+            default: break
+            }
+            guard flags == .command, ["n", "p", "w", "f"].contains(chars) else { return EditCommands.perform(event) }
+        }
+        if let prompts = model.prompts, flags.isEmpty {
+            switch event.keyCode {
+            case 53: model.field = ""; return true
+            case 125 where !prompts.isEmpty: model.promptIndex = min(model.promptIndex + 1, prompts.count - 1); return true
+            case 126 where !prompts.isEmpty: model.promptIndex = max(model.promptIndex - 1, 0); return true
+            case 36, 76, 48:
+                if prompts.isEmpty { desk.openSettings() } else { model.insert(prompts[min(model.promptIndex, prompts.count - 1)]) }
+                return true
+            default: break
+            }
+        }
         if event.keyCode == 53 {
-            // A question being typed is only cleared by the first one.
-            if model.asksConsent { model.decline() } else if !model.field.isEmpty { model.field = "" } else if !model.giveUp() { close() }
+            // One step at a time: stop the answer, then clear a question being typed, then close.
+            if model.asksConsent { desk.decline() } else if model.working { model.stop() } else if !model.clearQuestion() { close() }
             return true
         }
         if isReturn {
             if model.asksConsent {
                 if Date().timeIntervalSince(model.consentShown) > 0.6 { model.agree() }
             } else if flags == .command {
-                model.pasteAnswer()
-            } else if model.field.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                model.copyAnswer()
+                desk.pasteAnswer()
+            } else if flags == .shift || flags == .option, let editor {
+                editor.insertNewlineIgnoringFieldEditor(nil)
+            } else if !model.hasQuestion {
+                // While an answer is coming there's nothing to copy yet, and nothing was typed.
+                if !model.working, !model.isNew { desk.copyAnswer() }
             } else {
                 model.submit()
             }
             return true
         }
+        // In a question of several lines the arrows move the cursor.
+        let isTall = (editor?.bounds.height ?? 0) > 30
         switch event.keyCode {
         case 121: reader.turnPage(1); return true
         case 116: reader.turnPage(-1); return true
-        case 125 where flags.isEmpty: reader.turnPage(0.25); return true
-        case 126 where flags.isEmpty: reader.turnPage(-0.25); return true
+        case 125 where flags.isEmpty && !isTall: reader.turnPage(0.25); return true
+        case 126 where flags.isEmpty && !isTall: reader.turnPage(-0.25); return true
         case 49 where editor == nil: reader.turnPage(flags == .shift ? -1 : 1); return true
         default: break
         }
@@ -199,10 +443,22 @@ final class AnswerWindow {
                 // Part of the answer when some of it is selected, else all of it.
                 let before = NSPasteboard.general.changeCount
                 if editor == nil, NSApp.sendAction(#selector(NSText.copy(_:)), to: nil, from: nil), NSPasteboard.general.changeCount != before { return true }
-                model.copyAnswer()
+                desk.copyAnswer()
+                return true
+            case "v":
+                pasteIn()
+                return true
+            case "f":
+                if desk.isSearching { desk.endSearch() } else { desk.isSearching = true }
+                return true
+            // With nothing typed to take back, the chat just removed.
+            case "z" where !model.hasQuestion && desk.undoRemove(): return true
+            case "n":
+                desk.isSearching = false
+                desk.newChat()
                 return true
             case "p":
-                model.pinned.toggle()
+                desk.pinned.toggle()
                 return true
             case "w":
                 close()
@@ -222,7 +478,8 @@ final class AnswerWindow {
     private static func field(in view: NSView?) -> NSTextField? {
         guard let view else { return nil }
         if let field = view as? NSTextField, field.isEditable { return field }
-        return view.subviews.lazy.compactMap(field(in:)).first
+        // The last one: the search field, when it's there, comes before it.
+        return view.subviews.reversed().lazy.compactMap(field(in:)).first
     }
 }
 
@@ -237,56 +494,243 @@ final class AnswerReader: ObservableObject {
 
 // MARK: - View
 
+/// The window: the conversations on the left, the picked one beside them.
+struct AnswerDeskView: View {
+    @ObservedObject var desk: AnswerDesk
+    let access: AIAccess
+    let tone: GlowTone
+    let reader: AnswerReader
+    @Environment(\.colorScheme) private var colorScheme
+
+    var body: some View {
+        HStack(spacing: 0) {
+            AnswerList(desk: desk, history: desk.history).frame(width: 200)
+            Rectangle().fill(Color.primary.opacity(0.09)).frame(width: 1)
+            // Each has its own place in its text.
+            AnswerView(desk: desk, model: desk.current, access: access, settings: access.settings, reader: reader).id(desk.current.id)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        // Moved by any empty space, as the translation panel is.
+        .background(WindowDragArea())
+        // Made for reading, over any window: less see-through than the shelf.
+        .background(Color(nsColor: .windowBackgroundColor).opacity(TranslationView.backing(colorScheme)))
+        .lightRim(cornerRadius: AnswerView.cornerRadius, tone: tone)
+        .background(GlassBackground(cornerRadius: AnswerView.cornerRadius))
+        .clipShape(RoundedRectangle(cornerRadius: AnswerView.cornerRadius, style: .continuous))
+        .glassEdge(cornerRadius: AnswerView.cornerRadius)
+        .overlay { AnswerRim(model: desk.current) }
+        .overlay { ResizeEdges() }
+    }
+}
+
+private struct AnswerRim: View {
+    @ObservedObject var model: AnswerModel
+
+    var body: some View { Color.clear.aiWorking(model.working, cornerRadius: AnswerView.cornerRadius).allowsHitTesting(false) }
+}
+
+private struct AnswerList: View {
+    @ObservedObject var desk: AnswerDesk
+    @ObservedObject var history: AnswerHistory
+
+    @FocusState private var typing: Bool
+
+    private var days: [(name: String, chats: [AnswerModel])] {
+        let calendar = Calendar.current, today = calendar.startOfDay(for: Date())
+        let groups = Dictionary(grouping: desk.found) { model in
+            if model.isPinned { return "Pinned" }
+            let days = calendar.dateComponents([.day], from: calendar.startOfDay(for: model.used), to: today).day ?? 0
+            return days <= 0 ? "Today" : days == 1 ? "Yesterday" : days < 7 ? "Last 7 days" : "Older"
+        }
+        return ["Pinned", "Today", "Yesterday", "Last 7 days", "Older"].compactMap { name in groups[name].map { (name, $0) } }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 0) {
+                if desk.isSearching {
+                    search
+                } else {
+                    Text("Chats").font(.system(size: 11.5, weight: .semibold)).foregroundStyle(.secondary).padding(.leading, 9).allowsHitTesting(false)
+                    Spacer(minLength: 0)
+                    if !history.all.isEmpty { QuietButton(symbol: "magnifyingglass", help: "Search chats (⌘F)") { desk.isSearching = true } }
+                    QuietButton(symbol: "square.and.pencil", help: "New chat (⌘N)") { desk.newChat() }
+                }
+            }
+            .frame(height: 28)
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 2) {
+                    let days = days
+                    if days.isEmpty, desk.isSearching {
+                        Text("No chats found").font(.system(size: 12)).foregroundStyle(.secondary).padding(.leading, 9).padding(.top, 4)
+                    }
+                    ForEach(days, id: \.name) { day in
+                        Text(day.name).font(.system(size: 10.5, weight: .medium)).foregroundStyle(.tertiary)
+                            .padding(.leading, 9).padding(.top, day.name == days.first?.name ? 0 : 8).frame(height: day.name == days.first?.name ? 16 : 24)
+                        ForEach(day.chats) { model in
+                            AnswerRow(model: model, on: model === desk.current, line: desk.query.isEmpty ? nil : desk.foundLine(in: model),
+                                      pick: { desk.pick(model) }, pin: { desk.togglePin(model) }, remove: { desk.remove(model) })
+                        }
+                    }
+                }
+            }
+            .scrollIndicators(.never)
+        }
+        .padding(.horizontal, 10).padding(.vertical, 14)
+        // Over the list, so nothing in it moves.
+        .overlay(alignment: .bottom) {
+            ZStack {
+                if history.removed != nil {
+                    HStack(spacing: 8) {
+                        Text("Chat removed").font(.system(size: 12)).foregroundStyle(.secondary)
+                        Button("Undo") { _ = desk.undoRemove() }.buttonStyle(.plain).focusable(false)
+                            .font(.system(size: 12, weight: .semibold)).foregroundStyle(Color.accentColor).help("Undo (⌘Z)")
+                    }
+                    .padding(.horizontal, 13).frame(height: 30)
+                    .background(Capsule().fill(Color(nsColor: .windowBackgroundColor)))
+                    .overlay(Capsule().strokeBorder(Color.primary.opacity(0.12), lineWidth: 1))
+                    .transition(.opacity)
+                }
+            }
+            .animation(.easeOut(duration: 0.18), value: history.removed == nil)
+            .padding(.bottom, 14)
+        }
+    }
+
+    private var search: some View {
+        HStack(spacing: 6) {
+            Image(systemName: "magnifyingglass").font(.system(size: 10.5, weight: .semibold)).foregroundStyle(.secondary)
+            TextField("Search chats", text: $desk.query).textFieldStyle(.plain).font(.system(size: 12.5)).focused($typing)
+            Button { desk.endSearch() } label: {
+                Image(systemName: "xmark").font(.system(size: 8.5, weight: .bold)).foregroundStyle(.secondary).frame(width: 20, height: 26).contentShape(Rectangle())
+            }
+            .buttonStyle(.plain).focusable(false).help("Close (Esc)").accessibilityLabel("Close search")
+        }
+        .padding(.leading, 10).padding(.trailing, 4).frame(height: 28)
+        .background(Capsule().fill(Color.primary.opacity(0.07)))
+        .onAppear { DispatchQueue.main.async { typing = true } }
+        .onChange(of: typing) { _, now in desk.typesQuery = now }
+        .onDisappear { desk.typesQuery = false }
+    }
+}
+
+private struct AnswerRow: View {
+    @ObservedObject var model: AnswerModel
+    let on: Bool
+    /// Where a searched word is, when not in the title.
+    var line: String?
+    let pick: () -> Void
+    let pin: () -> Void
+    let remove: () -> Void
+    @StateObject private var hovering = ViewState(false)
+
+    private var name: String { [model.title, model.subjectLine].filter { !$0.isEmpty }.joined(separator: " · ") }
+
+    var body: some View {
+        Button(action: pick) {
+            HStack(spacing: 6) {
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(name).font(.system(size: 12.5, weight: on ? .semibold : .regular)).lineLimit(1).truncationMode(.tail)
+                    if let line { Text(line).font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(1).truncationMode(.tail) }
+                }
+                Spacer(minLength: 0)
+                // Another one still being answered.
+                if model.working, !on, !hovering.value { AISymbol(size: 10) }
+                if model.isPinned, !hovering.value { Image(systemName: "pin.fill").font(.system(size: 9)).foregroundStyle(.secondary) }
+            }
+            .padding(.leading, 9).padding(.trailing, hovering.value ? (model.isNew ? 28 : 52) : 9).frame(height: line == nil ? 30 : 42)
+            .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Color.primary.opacity(on ? 0.09 : hovering.value ? 0.05 : 0)))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain).focusable(false).help(name)
+        .accessibilityAddTraits(on ? .isSelected : [])
+        .overlay(alignment: .trailing) {
+            if hovering.value {
+                HStack(spacing: 0) {
+                    if !model.isNew {
+                        Button(action: pin) {
+                            Image(systemName: model.isPinned ? "pin.fill" : "pin").font(.system(size: 10, weight: .medium)).foregroundStyle(.secondary)
+                                .frame(width: 24, height: 30).contentShape(Rectangle())
+                        }
+                        .help(model.isPinned ? "Unpin (⇧⌘P)" : "Pin: kept, first in the list (⇧⌘P)").accessibilityLabel(model.isPinned ? "Unpin" : "Pin")
+                    }
+                    Button(action: remove) {
+                        Image(systemName: "xmark").font(.system(size: 8.5, weight: .bold)).foregroundStyle(.secondary)
+                            .frame(width: 26, height: 30).contentShape(Rectangle())
+                    }
+                    .help("Remove from the list").accessibilityLabel("Remove")
+                }
+                .buttonStyle(.plain).focusable(false)
+            }
+        }
+        .contextMenu {
+            if !model.isNew { Button(model.isPinned ? "Unpin" : "Pin", action: pin) }
+            Button("Remove", action: remove)
+        }
+        .onHover { hovering.value = $0 }
+    }
+}
+
+/// One conversation.
 struct AnswerView: View {
+    let desk: AnswerDesk
     @ObservedObject var model: AnswerModel
     let access: AIAccess
     @ObservedObject var settings: AppSettings
-    let tone: GlowTone
     @ObservedObject var reader: AnswerReader
     @FocusState private var typing: Bool
-    @Environment(\.colorScheme) private var colorScheme
+    @StateObject private var dropping = ViewState(false)
 
     static let cornerRadius: CGFloat = 24
 
     var body: some View {
         VStack(spacing: 8) {
-            header
-            AnswerSource(request: model.request, store: access.store).allowsHitTesting(false)
+            AnswerHeader(desk: desk, model: model, access: access, settings: settings)
+            if !model.isChat { AnswerSource(request: model.request, line: model.subjectLine, store: access.store).allowsHitTesting(false) }
             if model.asksConsent {
                 consent
             } else {
-                AnswerThread(model: model, reader: reader)
+                if model.isNew { AnswerStart(model: model, access: access) { desk.openSettings() } } else { AnswerThread(model: model, reader: reader) }
                 footer
             }
         }
         .padding(14)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-        // Moved by any empty space, as the translation panel is.
-        .background(WindowDragArea())
-        // Made for reading, over any window: less see-through than the shelf.
-        .background(Color(nsColor: .windowBackgroundColor).opacity(TranslationView.backing(colorScheme)))
-        .lightRim(cornerRadius: Self.cornerRadius, tone: tone)
-        .background(GlassBackground(cornerRadius: Self.cornerRadius))
-        .clipShape(RoundedRectangle(cornerRadius: Self.cornerRadius, style: .continuous))
-        .glassEdge(cornerRadius: Self.cornerRadius)
-        .aiWorking(model.working, cornerRadius: Self.cornerRadius)
-        .overlay { ResizeEdges() }
-        .onAppear { DispatchQueue.main.async { typing = true } }
+        .overlay {
+            if dropping.value {
+                RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(Color.accentColor, lineWidth: 2)
+                    .background(RoundedRectangle(cornerRadius: 16, style: .continuous).fill(Color.accentColor.opacity(0.08)))
+                    .padding(8).allowsHitTesting(false).transition(.opacity)
+            }
+        }
+        .animation(.easeOut(duration: 0.15), value: dropping.value)
+        .onDrop(of: [ClipDrag.type, .fileURL, .image, .plainText], isTargeted: $dropping.value, perform: take)
+        // Walking through the chats found, the cursor stays with the search.
+        .onAppear { if !desk.isSearching { DispatchQueue.main.async { typing = true } } }
         .onChange(of: reader.focusRequest) { typing = true }
     }
 
-    private var header: some View {
-        HStack(spacing: 6) {
-            QuietButton(symbol: "xmark", help: "Close (Esc)") { model.close() }
-            Text(model.title).font(.system(size: 14, weight: .semibold)).lineLimit(1).allowsHitTesting(false)
-            Spacer(minLength: 8)
-            AIChooser(access: access, settings: settings, title: model.source, askAgain: model.canUse ? { model.askAgain() } : nil,
-                      changed: { model.providerChanged() }, openSettings: { model.openSettings() })
-            QuietButton(symbol: model.pinned ? "pin.fill" : "pin", help: model.pinned ? "Unpin (⌘P)" : "Keep on screen after pasting (⌘P)", on: model.pinned) {
-                model.pinned.toggle()
+    /// Clips dragged from the shelf, files, and pictures or text from other apps.
+    private func take(_ providers: [NSItemProvider]) -> Bool {
+        guard access.canAsk else { return false }
+        for provider in providers {
+            if ClipDrag.receive([provider], { id in if let item = access.store.item(withID: id) { model.attach(item) } }) { continue }
+            if provider.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) {
+                _ = provider.loadObject(ofClass: URL.self) { url, _ in
+                    if let url { DispatchQueue.main.async { model.attach(files: [url]) } }
+                }
+            } else if provider.hasItemConformingToTypeIdentifier(UTType.image.identifier) {
+                _ = provider.loadDataRepresentation(forTypeIdentifier: UTType.image.identifier) { data, _ in
+                    DispatchQueue.main.async { model.attach { [data.flatMap { AnswerAttachment.picture($0) }.map { .success($0) } ?? .failure(.picture)] } }
+                }
+            } else {
+                _ = provider.loadObject(ofClass: String.self) { text, _ in
+                    if let text, !text.isEmpty { DispatchQueue.main.async { model.attach { [.success(.text(text))] } } }
+                }
             }
         }
-        .frame(height: 28)
+        typing = true
+        return true
     }
 
     private var consent: some View {
@@ -299,7 +743,7 @@ struct AnswerView: View {
                 .fixedSize(horizontal: false, vertical: true).frame(maxWidth: 340)
             HStack(spacing: 6) {
                 PanelEnding(button: PanelButton(id: "agree", title: "Send") { model.agree() }, prominent: true, focus: reader.focus).fixedSize()
-                PanelEnding(button: PanelButton(id: "decline", title: "Not Now") { model.decline() }, prominent: false, focus: reader.focus).fixedSize()
+                PanelEnding(button: PanelButton(id: "decline", title: "Not Now") { desk.decline() }, prominent: false, focus: reader.focus).fixedSize()
             }
             .padding(.top, 8)
             Spacer()
@@ -308,40 +752,112 @@ struct AnswerView: View {
 
     private var footer: some View {
         VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 6) {
-                ForEach(AIRefinement.allCases) { change in
-                    SuggestionChip(title: change.title) { model.change(change.title, change.request) }
+            if let refusal = model.refusal {
+                Label(refusal, systemImage: "exclamationmark.circle").font(.system(size: 12)).foregroundStyle(.secondary).padding(.leading, 8)
+            } else if !model.isNew || model.attachments.contains(where: { $0.jpeg != nil }) {
+                // In a narrow window the last ones give way.
+                ViewThatFits(in: .horizontal) {
+                    suggestions(model.suggestions)
+                    suggestions(model.suggestions.dropLast())
                 }
+                .disabled(!model.canSuggest)
             }
-            .disabled(!model.canChange)
-            HStack(spacing: 6) {
+            // The buttons stay on the last line as the field grows upwards.
+            HStack(alignment: .bottom, spacing: 6) {
                 field
-                AnswerButtons(model: model, focus: reader.focus)
+                    .overlay(alignment: .top) {
+                        // Its bottom edge just over the field.
+                        ZStack {
+                            if let prompts = model.prompts { PromptList(model: model, prompts: prompts) { desk.openSettings() }.transition(.opacity) }
+                        }
+                        .fixedSize(horizontal: false, vertical: true)
+                        .alignmentGuide(.top) { $0[.bottom] + 8 }
+                    }
+                    .animation(.easeOut(duration: 0.12), value: model.prompts == nil)
+                    .onChange(of: model.field) { if model.promptIndex != 0, model.field.count < 2 || model.prompts.map({ model.promptIndex >= $0.count }) == true { model.promptIndex = 0 } }
+                AnswerButtons(desk: desk, model: model, focus: reader.focus)
             }
         }
     }
 
+    private func suggestions(_ all: [AISuggestion]) -> some View {
+        HStack(spacing: 6) {
+            ForEach(all, id: \.title) { suggestion in SuggestionChip(title: suggestion.title) { model.ask(suggestion) } }
+        }
+        .fixedSize()
+    }
+
+    private var isBlank: Bool { !model.hasQuestion }
+
+    private var prompt: String {
+        guard access.canAsk else { return "Set up AI in Settings to ask" }
+        if !model.attachments.isEmpty { return "Ask about it, or just press Return…" }
+        return model.isNew ? settings.aiPrompts.isEmpty ? "Ask anything…" : "Ask anything, or / for your prompts…" : model.isChat ? "Ask a follow-up…" : "Ask anything about \(model.noun)…"
+    }
+
     private var field: some View {
-        HStack(spacing: 8) {
-            AISymbol()
-            TextField(access.canAsk ? "Ask for a change, or anything else…" : "Set up AI in Settings to ask for changes", text: $model.field)
-                .textFieldStyle(.plain).font(.system(size: 13)).focused($typing)
-                .disabled(!access.canAsk)
-            if !model.field.isEmpty {
-                Button { model.submit() } label: {
-                    Image(systemName: "arrow.up").font(.system(size: 11, weight: .bold)).foregroundStyle(Color.accentColor)
-                        .frame(width: 25, height: 25).background(Circle().fill(Color.accentColor.opacity(0.16)))
+        let shape = RoundedRectangle(cornerRadius: 17, style: .continuous)
+        return VStack(alignment: .leading, spacing: 0) {
+            if !model.attachments.isEmpty || model.attaching > 0 {
+                ScrollView(.horizontal) {
+                    HStack(spacing: 8) {
+                        ForEach(model.attachments) { item in AttachmentTile(attachment: item) { model.detach(item) } }
+                        if model.attaching > 0 { ProgressView().controlSize(.small).frame(width: 48, height: 48) }
+                    }
+                        .padding(.top, 8).padding(.trailing, 8)
                 }
-                .buttonStyle(.plain).focusable(false).disabled(model.working).accessibilityLabel("Ask")
+                .scrollIndicators(.never).frame(height: 56).padding(.leading, 3)
+            }
+            line
+        }
+        .padding(.leading, 7).padding(.trailing, 5)
+        .background(shape.fill(Color.primary.opacity(0.06)))
+        .aiRim(shape, glow: typing ? 0.6 : 0)
+        .animation(.easeOut(duration: 0.18), value: typing)
+        .contentShape(shape)
+        .onTapGesture { typing = true }
+    }
+
+    private var line: some View {
+        HStack(alignment: .bottom, spacing: 6) {
+            AttachMenu(model: model, store: access.store, prompts: settings.aiPrompts, returned: desk.focusField).frame(height: 34).disabled(!access.canAsk)
+            TextField(prompt, text: $model.field, axis: .vertical)
+                .textFieldStyle(.plain).font(.system(size: 13)).lineLimit(1...5).focused($typing)
+                .disabled(!access.canAsk)
+                // In a low window the answer gives way, not the lines being typed.
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.vertical, 9)
+            // One place for both, so nothing moves: stops an answer, sends what's typed.
+            let stops = model.working && isBlank
+            Button { stops ? model.stop() : model.submit() } label: {
+                Image(systemName: stops ? "stop.fill" : "arrow.up").font(.system(size: stops ? 9 : 11, weight: .bold)).foregroundStyle(.white)
+                    .frame(width: 24, height: 24).background(Circle().fill(Color.accentColor))
+            }
+            .buttonStyle(.plain).focusable(false).disabled(!stops && isBlank).opacity(!stops && isBlank ? 0.35 : 1)
+            .help(stops ? "Stop (Esc)" : model.working ? "Ask after this answer (Return)" : "Ask (Return, ⇧Return for a new line)")
+            .accessibilityLabel(stops ? "Stop" : "Ask")
+            .frame(height: 34)
+        }
+    }
+}
+
+private struct AnswerHeader: View {
+    @ObservedObject var desk: AnswerDesk
+    @ObservedObject var model: AnswerModel
+    let access: AIAccess
+    let settings: AppSettings
+
+    var body: some View {
+        HStack(spacing: 6) {
+            QuietButton(symbol: "xmark", help: "Close (Esc)") { desk.close() }
+            Text(model.title).font(.system(size: 14, weight: .semibold)).lineLimit(1).allowsHitTesting(false)
+            Spacer(minLength: 8)
+            AIChooser(access: access, settings: settings, title: model.source, changed: { model.providerChanged() }, openSettings: { desk.openSettings() })
+            QuietButton(symbol: desk.pinned ? "pin.fill" : "pin", help: desk.pinned ? "Unpin (⌘P)" : "Keep on screen after pasting (⌘P)", on: desk.pinned) {
+                desk.pinned.toggle()
             }
         }
-        .padding(.leading, 12).padding(.trailing, 5)
-        .frame(height: 34)
-        .background(Capsule().fill(Color.primary.opacity(0.06)))
-        .aiRim(Capsule(), glow: typing ? 0.6 : 0)
-        .animation(.easeOut(duration: 0.18), value: typing)
-        .contentShape(Capsule())
-        .onTapGesture { typing = true }
+        .frame(height: 28)
     }
 }
 
@@ -441,13 +957,14 @@ private struct ResizeEdges: NSViewRepresentable {
 }
 
 private struct AnswerButtons: View {
+    let desk: AnswerDesk
     @ObservedObject var model: AnswerModel
     @ObservedObject var focus: PanelFocus
 
     var body: some View {
         Group {
-            PanelBarButton(title: "Copy", key: focus.showsKeys ? "C" : nil, help: "Copy the answer and keep it as a clip (⌘C)") { model.copyAnswer() }
-            PanelBarButton(title: "Paste", key: "⌘↩", prominent: true, help: "Paste into the app (⌘Return)") { model.pasteAnswer() }
+            PanelBarButton(title: "Copy", key: focus.showsKeys ? "C" : nil, help: "Copy the answer and keep it as a clip (⌘C)") { desk.copyAnswer() }
+            PanelBarButton(title: "Paste", key: "⌘↩", prominent: true, help: "Paste into the app (⌘Return)") { desk.pasteAnswer() }
         }
         .disabled(!model.canUse)
     }
@@ -456,6 +973,7 @@ private struct AnswerButtons: View {
 /// What the answer is about, on one line.
 private struct AnswerSource: View {
     let request: AnswerRequest
+    let line: String
     let store: ClipStore
 
     var body: some View {
@@ -476,22 +994,13 @@ private struct AnswerSource: View {
            let picture = FileThumbnails.image(at: url.path, maxPixels: 120) {
             Image(nsImage: picture).resizable().aspectRatio(contentMode: .fill).frame(width: 30, height: 22)
                 .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
+        } else if request.items.count == 1, request.items[0].isImage {
+            Image(systemName: "photo").font(.system(size: 11, weight: .medium))
         } else if request.items.count == 1, let item = request.items.first, let icon = AppTint.icon(for: item) {
             Image(nsImage: icon).resizable().frame(width: 16, height: 16)
         } else {
             Image(systemName: request.items.count > 1 ? "square.stack" : "text.quote").font(.system(size: 11, weight: .medium))
         }
-    }
-
-    private var line: String {
-        if let text = request.text { return Self.oneLine(text) }
-        if request.items.count > 1 { return "\(request.items.count) clips" }
-        guard let item = request.items.first else { return "" }
-        return item.title ?? (item.isImage ? "Picture" : Self.oneLine(item.text ?? ""))
-    }
-
-    private static func oneLine(_ text: String) -> String {
-        text.prefix(300).split(whereSeparator: \.isWhitespace).joined(separator: " ")
     }
 }
 
@@ -518,6 +1027,8 @@ private struct AnswerThread: View {
                 ForEach(model.turns) { turn in
                     row(turn, last: turn.id == model.turns.last?.id)
                 }
+                // Typed meanwhile: they go out one by one.
+                ForEach(model.queued) { bubble($0).opacity(0.45) }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, 8).padding(.vertical, 6)
@@ -549,6 +1060,7 @@ private struct AnswerThread: View {
             let y = min(max(here.offset + here.page * 0.85 * pages, 0), max(here.height - here.page, 0))
             withAnimation(.easeOut(duration: 0.18)) { position.value.scrollTo(y: y) }
         }
+        .onAppear { following.value = model.turns.count > 1 }
         .onChange(of: model.turns.last?.id) {
             following.value = model.turns.count > 1
             if following.value { follow() } else { position.value.scrollTo(edge: .top) }
@@ -556,33 +1068,40 @@ private struct AnswerThread: View {
     }
 
     @ViewBuilder private func row(_ turn: AnswerModel.Turn, last: Bool) -> some View {
-        if let question = turn.question {
-            Text(question).font(.system(size: 12.5, weight: .medium)).foregroundStyle(.white)
-                .padding(.horizontal, 13).padding(.vertical, 6)
-                .background(RoundedRectangle(cornerRadius: 15, style: .continuous).fill(Color.accentColor))
-                .frame(maxWidth: 380, alignment: .trailing)
-                .frame(maxWidth: .infinity, alignment: .trailing)
+        if turn.question != nil || !turn.attachments.isEmpty {
+            bubble(turn)
                 .onGeometryChange(for: CGFloat.self) { $0.frame(in: .named("thread")).minY } action: { if last { questionTop.value = $0 } }
         }
         if last, model.working {
-            if model.writing { LiveAnswer(live: model.live) } else { AIWaiting() }
+            if model.writing { LiveAnswer(live: model.live, markdown: model.isMarkdown(turn)) } else {
+                AIWaiting()
+                SlowAnswer(live: model.live, model: model)
+            }
         } else if last, let failure = model.failure {
             failed(failure)
-        } else {
-            if turn.isAside {
-                // Quieter than the text itself, which is what Paste and Copy take.
-                HStack(alignment: .firstTextBaseline, spacing: 8) {
-                    AISymbol(size: 11)
-                    Text(turn.answer).font(.system(size: 13)).lineSpacing(3).foregroundStyle(.secondary).textSelection(.enabled)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                .padding(.horizontal, 12).padding(.vertical, 8)
-                .background(RoundedRectangle(cornerRadius: 13, style: .continuous).fill(Color.primary.opacity(0.05)))
-            } else {
-                AnswerWords(text: turn.answer)
+        } else if turn.answer.isEmpty {
+            HStack(spacing: 10) {
+                Text("Stopped.").font(.system(size: 13)).foregroundStyle(.secondary)
+                Button("Ask Again") { model.askAgain() }.buttonStyle(SettingsButtonStyle())
             }
-            if let notice = turn.notice { Text(notice).font(.system(size: 11.5)).foregroundStyle(.secondary) }
+        } else {
+            AnswerDone(turn: turn, last: last, model: model)
         }
+    }
+
+    private func bubble(_ turn: AnswerModel.Turn) -> some View {
+        VStack(alignment: .trailing, spacing: 5) {
+            if !turn.attachments.isEmpty {
+                HStack(spacing: 6) { ForEach(turn.attachments.prefix(4)) { AttachmentTile(attachment: $0, height: 84) } }
+            }
+            if let question = turn.question {
+                Text(question).font(.system(size: 12.5, weight: .medium)).foregroundStyle(.white).textSelection(.enabled)
+                    .padding(.horizontal, 13).padding(.vertical, 6)
+                    .background(RoundedRectangle(cornerRadius: 15, style: .continuous).fill(Color.accentColor))
+                    .frame(maxWidth: 380, alignment: .trailing)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .trailing)
     }
 
     /// Scrolls along with a later answer, but never past its question, so it's read from its start.
@@ -602,6 +1121,7 @@ private struct AnswerThread: View {
             HStack(spacing: 6) {
                 Button("Try Again") { model.retry() }
                 if let service = model.offersKey { Button("Use \(service.title)") { model.retry(withKey: true) } }
+                if model.offersMac { Button("Answer on This Mac") { model.answerHere() } }
             }
             .buttonStyle(SettingsButtonStyle())
         }
@@ -609,18 +1129,74 @@ private struct AnswerThread: View {
     }
 }
 
-private struct AnswerWords: View {
-    let text: String
+/// Said when a service keeps the user waiting, with a way out.
+private struct SlowAnswer: View {
+    @ObservedObject var live: AnswerText
+    let model: AnswerModel
 
     var body: some View {
-        Text(text).font(.system(size: 14)).lineSpacing(4.5).textSelection(.enabled)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .fixedSize(horizontal: false, vertical: true)
+        if live.waited > 0 {
+            VStack(alignment: .leading, spacing: 9) {
+                Text("\(model.source == "On this Mac" ? "This Mac" : model.source) is taking longer than usual · \(live.waited) s")
+                    .font(.system(size: 13)).monospacedDigit().foregroundStyle(.secondary)
+                HStack(spacing: 6) {
+                    if model.offersFast { Button("Switch to Fast") { model.useFast() }.help("From now on. Pick Thorough again under the name at the top") }
+                    if model.offersMac { Button("Answer on This Mac") { model.answerHere() } }
+                }
+                .buttonStyle(SettingsButtonStyle())
+            }
+            .transition(.opacity)
+        }
+    }
+}
+
+/// A finished answer, with what can be done with it on a quiet line below: always for the last one,
+/// under the pointer for those before. Its room is always there, so nothing moves.
+private struct AnswerDone: View {
+    let turn: AnswerModel.Turn
+    let last: Bool
+    let model: AnswerModel
+    @StateObject private var hovering = ViewState(false)
+    @StateObject private var copied = ViewState(false)
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 3) {
+            if turn.isAside {
+                // Quieter than the text itself, which is what Paste and Copy take.
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    AISymbol(size: 11)
+                    Text(turn.answer).font(.system(size: 13)).lineSpacing(3).foregroundStyle(.secondary).textSelection(.enabled)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .padding(.horizontal, 12).padding(.vertical, 8)
+                .background(RoundedRectangle(cornerRadius: 13, style: .continuous).fill(Color.primary.opacity(0.05)))
+            } else {
+                AnswerWords(text: turn.answer, markdown: model.isMarkdown(turn)) { model.copy($0) }.equatable()
+            }
+            HStack(spacing: 0) {
+                if last || hovering.value {
+                    QuietButton(symbol: copied.value ? "checkmark" : "doc.on.doc", help: "Copy this answer") {
+                        model.copy(model.plain(turn))
+                        copied.value = true
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { copied.value = false }
+                    }
+                    if last { QuietButton(symbol: "arrow.clockwise", help: "Ask again") { model.askAgain() } }
+                    if turn.isCut == true {
+                        Text("Cut off: longer than the service answers at once").font(.system(size: 11.5)).foregroundStyle(.secondary).padding(.leading, 4)
+                    }
+                    if turn.stopped { Text("Stopped").font(.system(size: 11.5)).foregroundStyle(.secondary).padding(.leading, 4) }
+                }
+            }
+            .frame(height: 26).padding(.leading, -7)
+        }
+        .contentShape(Rectangle())
+        .onHover { hovering.value = $0 }
     }
 }
 
 private struct LiveAnswer: View {
     @ObservedObject var live: AnswerText
+    let markdown: Bool
 
-    var body: some View { AnswerWords(text: live.text) }
+    var body: some View { AnswerWords(text: live.text, markdown: markdown) { _ in } }
 }

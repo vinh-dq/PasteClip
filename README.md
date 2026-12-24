@@ -32,7 +32,7 @@ translation and the original.
 <img src="docs/media/translate-image.gif" width="510" alt="A Japanese café menu translated into English in place; hovering shows the original, a click copies it">
 
 ### Capture, mark up, float
-**⇧⌘1** captures an area of the screen; a card in the corner offers Edit, Float and Translate.
+**⇧⌘1** captures an area of the screen; a card in the corner offers Edit, Float, Translate and Ask AI.
 The editor has arrows, boxes, text, highlighter, numbered steps, pixelate, spotlight and crop, each on one key.
 
 <table>
@@ -88,14 +88,20 @@ Or, from Terminal: `xattr -dr com.apple.quarantine /Applications/PasteClip.app`
 
 ### Permissions
 
-To paste straight into other apps, PasteClip needs **Accessibility** access. It asks the first
-time you paste; turn it on in **System Settings → Privacy & Security → Accessibility**.
-Without it, PasteClip still copies the clip, and you press ⌘V yourself.
+The first time it opens, PasteClip shows what macOS has to allow, and **Turn On All** goes through
+it in one go. Everything is optional:
+
+- **Accessibility**: pastes straight into other apps. Without it, clips are copied and you press ⌘V.
+- **Notifications**: tells you when a timer ends.
+- **Screen Recording**: screenshots and text from the screen. macOS needs PasteClip to reopen after it.
+
+Skipped one? PasteClip offers it when you need it, or open **Settings → General → Permissions**.
 
 ### Update and uninstall
 
-- **Update:** quit PasteClip from the menu bar, then replace it in Applications with the new version.
-  Your history and pinboards are kept.
+- **Update:** **Settings → General → Updates → Check for Updates**, then **Update**: PasteClip replaces
+  itself and opens again. Or download the new `.dmg` or `.zip` and pick it with **Choose File…**. Your
+  history, pinboards and settings are kept. PasteClip never looks for updates by itself.
 - **Uninstall:** quit PasteClip, move it to the Trash, and delete
   `~/Library/Application Support/PasteClip` to remove your history.
 
@@ -113,14 +119,15 @@ Without it, PasteClip still copies the clip, and you press ⌘V yourself.
 
 ### AI
 
-- **Ask AI about a clip**: click ✦ on a card, press A, or right-click it. Summarize, translate, rewrite, fix grammar, explain, key points or a reply for text; summarize, describe, explain, a table or alt text for a picture; several clips together can be merged, compared or made a checklist. Or type what you want. The answer opens in a window that floats over your work and that you can move, resize and pin: make it shorter, longer, more formal or friendlier, ask for another change, then paste it, or copy it and keep it as a clip. Your clip stays as it was
+- **Ask AI about a clip**: click ✦ on a card, press A, or right-click it. Summarize, translate, rewrite, fix grammar, explain, key points or a reply for text; read the text (tables stay tables), describe, explain or alt text for a picture; several clips together can be merged, compared or made a checklist. Or type what you want. The answer opens in a window that floats over your work and that you can move, resize and pin: make it shorter or more formal, read the text in a picture, or keep asking as you would on the web, then paste. Stop an answer, ask the next question while one is being written, and go back to earlier answers in the list beside it it, or copy it and keep it as a clip. Your clip stays as it was
+- **Chat about anything**: press ⌃⇧A with nothing selected, or click Ask AI in the shelf (⌘J) or Ask AI in the menu bar. Paste a picture or a text with ⌘V, drop a card or a file (PDF, Word, Excel, PowerPoint, text), or pick a recent clip, and ask. Code and tables are shown as such, and paste cleanly. Earlier chats are listed beside it, kept on your Mac to go on with later: a month after you last used them unless you choose otherwise, and pinned ones for good (can be turned off); ⌘F searches them. Type / for your saved prompts, and pick Fast or Thorough under the name of the AI
 - **In any app**: select text and press ⌃⇧A; Paste puts the answer in its place
 - **My prompts**: save the prompts you use often and run them with one click or a number key
 - **On your Mac first**: with Apple Intelligence (macOS 26; pictures from macOS 27) it is free, private and offline. Without it, or if you prefer, it uses your own key for Gemini, OpenAI, Claude, DeepSeek or Grok. PasteClip asks before the first clip goes to a service, always shows who answers (click the name to pick another), and can be kept to this Mac only or turned off in Settings → AI
 
 ### Translation
 
-- **Translate**: ⌃Space translates the selected text (or the clipboard) in a small panel by the pointer. It picks the language for you: Vietnamese text into English, anything else into Vietnamese; 1–4 switch between Vietnamese, English, Japanese and Chinese. Click the text (or press E) to edit it in place: the translation follows as you type. R translates the translation back. Return copies, ⌘Return pastes the translation back into the app. The field at the bottom asks AI to make it more natural, shorter or more formal, to explain it, or for anything you type; earlier versions are a click away, and Paste takes the one you see. Pin the panel to keep it on screen. With the shelf open, ⌃Space translates the selected clips instead. Uses Google Translate or Bing Translator (free, no key) or Apple's on-device translation; Google Cloud, DeepL and Microsoft, and the AI models of OpenAI, Claude, Gemini, DeepSeek and Grok, work with your own API key (the model can be chosen). Sentences broken over several lines (from a PDF or an e-mail) are put back together first, lists and paragraphs keep their layout, and with Apple's service a text in several languages is translated line by line, each from its own language
+- **Translate**: ⌃Space translates the selected text (or the clipboard) in a small panel by the pointer. It picks the language for you: Vietnamese text into English, anything else into Vietnamese; 1–4 switch between Vietnamese, English, Japanese and Chinese. Click the text (or press E) to edit it in place: the translation follows as you type. R translates the translation back. Return copies, ⌘Return pastes the translation back into the app. The field at the bottom asks AI to make it more natural, shorter or more formal, to explain it, or for anything you type; earlier versions are a click away, and Paste takes the one you see. Pin the panel to keep it on screen. With the shelf open, ⌃Space translates the selected clips instead. Uses Google Translate or Bing Translator (free, no key; one steps in when the other is busy) or Apple's on-device translation; Google Cloud, DeepL and Microsoft, and the AI models of OpenAI, Claude, Gemini, DeepSeek and Grok, work with your own API key (the model can be chosen). Sentences broken over several lines (from a PDF or an e-mail) are put back together first, lists and paragraphs keep their layout, and with Apple's service a text in several languages is translated line by line, each from its own language
 - **Translate images**: the translation drawn where the text is, like a camera translator: the original letters are taken out while the photo or gradient behind them stays, turned text stays turned, vertical Chinese and Japanese are read and written in columns, and codes, IDs and logos are left alone. On macOS 26 Vision's layout keeps columns and table cells apart. Point at any text on the translated image to see what was read there, translated or not; click it to copy that text. ⇧⌘2 does it for an area of the screen, in place; ⌃⌥Space for images in the shelf; T on a floating image. The translated image is saved as a clip (can be turned off in Settings → Translation)
 
 ### Images and the screen
@@ -179,12 +186,12 @@ shortcuts, so change any that get in the way.
 | ⌃V | Open or close the shelf |
 | ⌃⇧C | Start or stop the paste stack |
 | ⌃⇧V | Paste the next clip from the stack |
-| ⇧⌘1 | Screenshot: an area, then Space for a scrolling capture (scroll by hand, Space to finish), Space again for a window, Space again for the area; saved as a clip and copied; a card in the corner offers Edit E, Float P, Translate T (Settings → Screenshots can instead always copy, edit or float) |
+| ⇧⌘1 | Screenshot: an area, then Space for a scrolling capture (scroll by hand, Space to finish), Space again for a window, Space again for the area; saved as a clip and copied; a card in the corner offers Edit E, Float P, Translate T, Ask AI A (Settings → Screenshots can instead always copy, edit or float) |
 | ⇧⌘2 | Translate an area of the screen: the translation floats over it, where the text was |
 | ⌥Space | Copy text from an area of the screen |
 | ⌃F | Float the latest image (with the shelf open: the selected images) |
 | ⌥⌘N / ⌥⌘A / ⌥⌘L | New note / all notes / archived notes |
-| ⌃⇧A | Ask AI about the selected text, or the text on the clipboard (with the shelf open: the selected clips) |
+| ⌃⇧A | Ask AI about the selected text, or open a new chat when nothing is selected (with the shelf open: the selected clips) |
 | ⌃Space | Translate the selected text, or the clipboard: text opens the translation panel, an image is translated where its text is |
 
 ⌃Space is also macOS's shortcut for switching input sources. If that one is turned on
@@ -231,7 +238,7 @@ These work with the pointer over the image, without clicking it first.
 | Pinch, ⌘ scroll, ⌘+ ⌘−, − + in the readout | Zoom |
 | ⌘0 / double-click | Actual size / fit |
 | T / hold Space / ← → or 1…9 | Translate where the text is, or back to the original / peek at the original / into the previous, next or that language |
-| G | Open the original image in Google Translate's Images page: it's opened (in the Google Translate tab already open, if there is one) and pasted there for you, and the floating image closes |
+| A | Ask AI about the image: opens a chat with it, to read its text, translate it, or ask anything |
 | E / ⌘C | Edit / copy |
 | L | Lock: clicks pass through. The strip under it still shows when the pointer is over it, with the button to unlock it |
 | Esc / ⌘W | Close |
@@ -283,6 +290,9 @@ Sources/
     ImageMarkup.swift     Image marks, drawing and saving them; opacity steps of floating images
     ImageTranslation.swift  Lines into paragraphs, and translations drawn where the text was
     AIActions.swift       Ready-made AI actions, saved prompts and what models are told
+    DocumentText.swift    The text of PDF, Word, Excel and PowerPoint files
+    AnswerBlocks.swift    The parts of an answer: words, code, tables
+    TableReading.swift    Text in pictures with its tables kept
     AIClient.swift        AI services with the user's key, answers as they're written, conversations
     OnDeviceAI.swift      Apple's model on this Mac
   PasteClipSystem/        Library, OS integration
@@ -298,6 +308,9 @@ Sources/
     CardPanelModel.swift  What the panel offers
     AnswerWindow.swift    The floating window an answer opens in: keys, resizing and view
     AnswerModel.swift     One conversation: the answer, the changes asked for, consent and failures
+    AnswerBlocksView.swift  Code and tables in an answer
+    AnswerHistory.swift   The chats, and keeping them on disk
+    AnswerAttachments.swift  Pictures, files and clips sent along with a question
     TranslationTuner.swift  What AI makes of a translation: other versions, answers about it
     AIColors.swift        The colours that mark AI: symbol, edges, and the moving edge while it answers
     AIAccess.swift        Who can answer, what's kept ready, and the menu to choose

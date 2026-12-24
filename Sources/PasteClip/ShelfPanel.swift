@@ -44,7 +44,6 @@ final class ShelfController {
     private let toast = Toast()
     private let tone = GlowTone()
     private lazy var halo = GlowHalo(around: panel, kind: .panel, cornerRadius: 26, tone: tone)
-    private static var askedForTrust = false
     private var subscriptions = Set<AnyCancellable>()
 
     var onPasted: () -> Void = {}
@@ -61,6 +60,12 @@ final class ShelfController {
     var onTranslateInto: ([ClipItem], String, Bool) -> Void = { _, _, _ in }
     /// Opens an answer window for what was picked in the card panel.
     var onAnswer: (AnswerRequest) -> Void = { _ in }
+    /// Opens the AI window.
+    var onOpenChats: ([ClipItem]) -> Void = { _ in }
+    /// Asked as the shelf opens: what takes the clipboard instead of the app in front, if one of
+    /// PasteClip's own windows is being typed in.
+    var receiver: () -> AnswerWindow? = { nil }
+    private weak var chat: AnswerWindow?
     /// Makes a note of the text of clips.
     var onSaveAsNote: ([ClipItem]) -> Void = { _ in }
 
@@ -92,6 +97,10 @@ final class ShelfController {
         state.onOpenSettings = { [weak self] in
             self?.hide()
             openSettings(nil)
+        }
+        state.onOpenChats = { [weak self] items in
+            self?.hide()
+            self?.onOpenChats(items)
         }
         state.onAskAI = { [weak self] in self?.openCardPanel() }
         cardPanel.model.actions.openSettings = { [weak self] in
@@ -281,7 +290,11 @@ final class ShelfController {
         if state.editing, !popup.isKey { popup.panel.makeKey() }
     }
 
-    func toggle() { isVisible ? hide() : show() }
+    func toggle() {
+        guard isVisible else { return show() }
+        hide()
+        chat?.regainKeys()
+    }
 
     func showPreview() { state.togglePreview() }
 
@@ -294,6 +307,7 @@ final class ShelfController {
 
     func show() {
         hides += 1
+        if !panel.isVisible { chat = receiver() }
         state.reset()
         let hint = settings.aiEnabled && !settings.aiHintSeen
         if state.showsAIHint != hint { state.showsAIHint = hint }
@@ -409,19 +423,10 @@ final class ShelfController {
     /// ⌘V to the app in front, for what was just put on the clipboard.
     private func sendPaste() {
         guard settings.pasteMode == .frontApp else { return }
-        // Without Accessibility permission macOS drops the ⌘V. The clip is on the clipboard either
-        // way: say so, and ask for the permission once a launch rather than at every paste.
-        guard Paster.isTrusted else {
-            toast.sharingType = settings.hideDuringScreenSharing ? .none : .readOnly
-            toast.show("Copied. Press ⌘V to paste", symbol: "doc.on.clipboard")
-            if !Self.askedForTrust {
-                Self.askedForTrust = true
-                Paster.requestTrust()
-            }
-            return
-        }
-        Paster.pasteIntoFrontApp(after: 0.2)
-        onPasted()
+        if let chat { return chat.takeClipboard() }
+        // Without Accessibility permission macOS drops the ⌘V. The clip is on the clipboard either way:
+        // a card says so and offers the permission, and after a no only the few words.
+        if PermissionCard.shared.paste(after: 0.2) { onPasted() }
     }
 
     // MARK: - Keyboard
@@ -696,7 +701,10 @@ final class ShelfController {
         let picking = !state.selectionModel.picked.isEmpty
         switch event.keyCode {
         case 53:                                                       // Esc: clear a selection, then close
-            if picking { state.selectionModel.clearPicks() } else { hide() }
+            if picking { state.selectionModel.clearPicks() } else {
+                hide()
+                chat?.regainKeys()
+            }
             return true
         case 123 where shift && !cmd: state.extend(-1); return true    // ⇧←
         case 124 where shift && !cmd: state.extend(1); return true     // ⇧→
@@ -763,6 +771,9 @@ final class ShelfController {
             return true
         case "f":
             state.focusToken = UUID()
+            return true
+        case "j" where settings.aiEnabled:                          // ⌘J: the AI window
+            state.onOpenChats(state.chosenItems)
             return true
         case "i":
             state.toggleImagesOnly()

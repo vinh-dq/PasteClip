@@ -57,16 +57,6 @@ public enum OnDeviceAI {
         #endif
     }
 
-    /// A session that knows what was said in another, and goes on by itself.
-    static func fork(_ session: AnyObject?) -> AnyObject? {
-        #if canImport(FoundationModels)
-        guard #available(macOS 26.0, *), let session = session as? LanguageModelSession else { return nil }
-        return LanguageModelSession(model: SystemLanguageModel(guardrails: .permissiveContentTransformations), transcript: session.transcript)
-        #else
-        return nil
-        #endif
-    }
-
     /// The answer as it's written: each value is all of it so far. `exact` takes the likeliest words
     /// every time, for sorting and editing, where variety is only a chance to go wrong.
     static func answer(_ turn: AITurn, in session: AnyObject?, exact: Bool = false) -> AsyncThrowingStream<String, Error> {

@@ -217,9 +217,10 @@ private struct GeneralPage: View {
             SettingRow("Appearance") {
                 PillPicker(label: "Appearance", values: AppAppearance.allCases, selection: $settings.appearance, title: \.shortTitle)
             }
+            SettingRow("Permissions", "What macOS allows PasteClip to do.") { Button("Review…") { Permission.review() } }
         }
         SettingsGroup("History", footer: "Clips on a pinboard are always kept.") {
-            SettingRow("Keep clips for") { RetentionSlider(days: $settings.retentionDays) }
+            SettingRow("Keep clips for") { RetentionSlider(name: "Keep clips for", days: $settings.retentionDays) }
             SettingRow("Keep at most") {
                 PillPicker(label: "Keep at most", values: AppSettings.historyLimits, selection: $settings.historyLimit) { $0.formatted() }
             }
@@ -227,6 +228,7 @@ private struct GeneralPage: View {
                 Button("Erase…", role: .destructive, action: eraseHistory)
             }
         }
+        UpdatesGroup()
     }
 
     private func setLaunchAtLogin(_ on: Bool) {
@@ -241,7 +243,7 @@ private struct GeneralPage: View {
     private func eraseHistory() {
         let alert = NSAlert()
         alert.messageText = "Erase clipboard history?"
-        alert.informativeText = "Clips on a pinboard are kept. This can't be undone."
+        alert.informativeText = "Clips on a pinboard and pinned AI chats are kept; other AI chats are deleted too. This can't be undone."
         alert.addButton(withTitle: "Erase")
         alert.addButton(withTitle: "Cancel")
         if alert.runModal() == .alertFirstButtonReturn { store.clearHistory() }
@@ -275,15 +277,16 @@ private struct ShelfPage: View {
     }
 }
 
-/// Day / Week / Month / Year / Forever.
+/// Day / Week / Month / 3 months / Year.
 private struct RetentionSlider: View {
+    let name: String
+    var steps = RetentionStep.allCases
     @Binding var days: Int
     /// The step under the knob while it's dragged. It counts once let go: passing over Day on the
     /// way to Week must not delete what's older than a day.
     @StateObject private var draggedState = ViewState<Int?>(nil)
     @StateObject private var dragging = ViewState(false)
     private var dragged: Int? { draggedState.value }
-    private let steps = RetentionStep.allCases
     private var shown: Int { dragged ?? days }
 
     var body: some View {
@@ -297,7 +300,7 @@ private struct RetentionSlider: View {
                     if dragging.value { draggedState.value = step } else { days = step }
                 }
             ), in: 0...Double(steps.count - 1)) {
-                Text("Keep clips for")
+                Text(name)
             } onEditingChanged: { editing in
                 dragging.value = editing
                 if !editing, let step = dragged {
@@ -338,11 +341,11 @@ private struct ScreenshotsPage: View {
                 }
             }
             SettingRow("Screen recording", hasAccess.value ? "Only the area you pick is read, on this Mac."
-                       : "Needed to picture the screen. After turning it on, quit and reopen PasteClip.") {
+                       : "Needed to picture the screen.") {
                 if hasAccess.value {
                     Label("Allowed", systemImage: "checkmark.circle.fill").font(.system(size: 12.5, weight: .medium)).foregroundStyle(.green)
                 } else {
-                    Button("Open System Settings…", action: ScreenTextCapture.openPrivacySettings)
+                    Button("Allow…") { PermissionCard.shared.askForScreen() }
                 }
             }
         }
@@ -401,7 +404,7 @@ private struct AIPage: View {
         SettingsGroup(footer: "In the shelf, click ✦ on a card, press A, or right-click a card.") {
             SettingToggle("Use AI", "Off, nothing about AI is shown and nothing is sent.", isOn: $settings.aiEnabled)
             if settings.aiEnabled {
-                SettingRow("Ask about selected text", "In any app; or about the text on the clipboard.") {
+                SettingRow("Ask AI", "In any app: about the selected text, or a new chat when none is.") {
                     ShortcutField(combo: $settings.aiHotKey, settings: settings)
                 }
             }
@@ -439,6 +442,12 @@ private struct AIPage: View {
                         ForEach(Translator.languages, id: \.self) { Text(Translator.name(of: $0)).tag(String?.some($0)) }
                     }
                     .labelsHidden().fixedSize()
+                }
+                SettingToggle("Keep chats", "On this Mac only. Off, they're gone when PasteClip quits, pinned ones too.", isOn: $settings.aiKeepsChats)
+                if settings.aiKeepsChats {
+                    SettingRow("Keep chats for", "Since you last used them, up to \(AnswerHistory.limit). Pinned chats are always kept.") {
+                        RetentionSlider(name: "Keep chats for", steps: [.week, .month, .quarter, .year], days: $settings.aiChatDays)
+                    }
                 }
             }
             SettingsGroup("My prompts", note: "Prompts you use often, one click away in the panel's More.") {
@@ -579,6 +588,8 @@ private struct TranslationPage: View {
                       + "⌘Return pastes into the app, Esc closes. With the shelf open, the shortcut translates the selected clips.") {
             SettingRow("Translate") { ShortcutField(combo: $settings.translateHotKey, settings: settings) }
             SettingRow("Translate a screen area") { ShortcutField(combo: $settings.translateScreenHotKey, settings: settings) }
+            SettingToggle("Switch when a free service is busy", "Google and Bing stand in for each other, then Apple if the languages are downloaded. The panel says who translated.",
+                          isOn: $settings.translationStandIn)
             SettingToggle("Translate the selected text",
                           "What's selected in the app you're using, or the clipboard if nothing is. The clipboard is left as it was.",
                           isOn: $settings.translateSelection)
@@ -626,8 +637,7 @@ private struct TranslationPage: View {
         }
 
         SettingsGroup("Service", note: "Google, Bing and Apple work without setup. The others use your own API key, which is checked before "
-                      + "it's saved and kept in your keychain. After a PasteClip update, macOS may ask once before "
-                      + "reading it; choose Always Allow.") {
+                      + "it's saved, and kept encrypted on this Mac.") {
             ForEach(TranslationService.allCases.filter { !$0.isAI }) { service in
                 ServiceRow(service: service, settings: settings, keys: keys)
             }
@@ -788,7 +798,7 @@ private struct APIKeyEditor: View {
                 VStack(alignment: .leading, spacing: 3) {
                     Text("\(service.title) API Key").font(.title3.weight(.semibold))
                     Text(hasKey ? "Your key is saved. Change the key or the model, then test again to save the change."
-                                : "PasteClip translates “Hello” with the key to check it, then keeps it in your keychain.")
+                                : "PasteClip translates “Hello” with the key to check it, then keeps it encrypted on this Mac.")
                         .font(.callout).foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
@@ -818,7 +828,7 @@ private struct APIKeyEditor: View {
                 } note: {
                     if hasKey {
                         let kept = draft.value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                        Label(kept ? "Key saved in your keychain. Paste a new one only to replace it." : "New key — Test & Save to keep it",
+                        Label(kept ? "Key saved on this Mac. Paste a new one only to replace it." : "New key — Test & Save to keep it",
                               systemImage: kept ? "checkmark.circle.fill" : "pencil.circle")
                             .foregroundStyle(kept ? Color.green : Color.orange)
                     }
@@ -893,7 +903,10 @@ private struct APIKeyEditor: View {
                 Spacer()
                 if hasKey {
                     Button("Remove Key", role: .destructive) {
-                        keys.set("", for: service)
+                        guard keys.set("", for: service) else {
+                            error.value = keys.needsMoving ? APIKeys.stillInKeychain : "The key couldn't be removed. Try again."
+                            return
+                        }
                         if settings.translationService == service { settings.translationService = .google }
                         close()
                     }
@@ -934,12 +947,12 @@ private struct APIKeyEditor: View {
         hasKey ? String(repeating: "•", count: 24) : "Paste your API key"
     }
 
-    /// A key was typed, or one is saved. Doesn't read the keychain, so drawing the sheet never asks for the password.
+    /// A key was typed, or one is saved. Doesn't read the key itself.
     private var canTest: Bool {
         hasKey || !draft.value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
-    /// The key typed in, or else the saved one, read from the keychain.
+    /// The key typed in, or else the saved one.
     private var keyToTest: String {
         let typed = draft.value.trimmingCharacters(in: .whitespacesAndNewlines)
         return typed.isEmpty ? keys.key(for: service) : typed
@@ -972,13 +985,15 @@ private struct APIKeyEditor: View {
             do {
                 _ = try await translator.translate("Hello", to: "vi")
                 guard keys.set(key, for: service) else {
-                    self.error.value = "The key works, but PasteClip couldn't save it in your keychain. Try again, and allow access if macOS asks."
+                    self.error.value = "The key works, but PasteClip couldn't save it. " + (keys.needsMoving ? APIKeys.stillInKeychain : "Try again, and check that the disk isn't full.")
                     testing.value = false
                     return
                 }
                 // The default is stored as empty, so a newer default reaches it later.
                 if let defaultModel = service.defaultModel {
                     settings.translationModels[service.rawValue] = model == defaultModel ? "" : model
+                    // The one named here is the one that answers, until Fast or Thorough is picked again.
+                    settings.aiSpeed = nil
                 }
                 if forTranslation { settings.translationService = service } else { settings.aiService = service }
                 close()

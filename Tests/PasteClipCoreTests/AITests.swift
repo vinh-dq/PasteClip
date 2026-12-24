@@ -10,8 +10,7 @@ private func body(_ request: URLRequest) throws -> [String: Any] {
 @Test func theFirstActionsAreSummarizeTranslateRewrite() {
     #expect(AIAction.all(for: .text).prefix(3) == [.summarize, .translate, .rewrite])
     #expect(AIAction.all(for: .several).prefix(3) == [.summarize, .translate, .rewrite])
-    // Nothing to rewrite in a picture.
-    #expect(AIAction.all(for: .image).prefix(3) == [.summarize, .translate, .describe])
+    #expect(AIAction.all(for: .image).prefix(3) == [.readText, .translate, .describe])
     for subject in [AIAction.Subject.text, .image, .several] {
         let keys = AIAction.all(for: subject).map(\.key)
         #expect(Set(keys).count == keys.count, "two actions share a key")
@@ -67,6 +66,10 @@ private func body(_ request: URLRequest) throws -> [String: Any] {
     #expect(try claude.piece(of: #"{"type":"content_block_delta","delta":{"type":"text_delta","text":"chào"}}"#) == "chào")
     #expect(try claude.piece(of: #"{"type":"content_block_delta","delta":{"type":"thinking_delta","thinking":"hm"}}"#) == nil)
     #expect(throws: AIFailure.declined) { try claude.piece(of: #"{"type":"message_delta","delta":{"stop_reason":"refusal"}}"#) }
+    for cut in [#"{"delta":{"stop_reason":"max_tokens"}}"#, #"{"candidates":[{"content":{"parts":[{"text":"a"}]},"finishReason":"MAX_TOKENS"}]}"#, #"{"choices":[{"delta":{},"finish_reason":"length"}]}"#] {
+        #expect(AIClient.endsEarly(cut))
+    }
+    #expect(!AIClient.endsEarly(#"{"delta":{"text":"max_tokens and \"length\""}}"#))
     #expect(throws: TranslationFailure.self) { try claude.piece(of: #"{"type":"error","error":{"message":"Overloaded"}}"#) }
     let gemini = AIClient(service: .gemini, key: "")
     #expect(try gemini.piece(of: #"{"candidates":[{"content":{"parts":[{"text":"plan","thought":true},{"text":"bạn"}]}}]}"#) == "bạn")
@@ -127,6 +130,74 @@ private final class AIStub: URLProtocol {
     AIStub.answers = [(-1, ""), (-1, ""), (-1, "")]
     await #expect(throws: AIFailure.dropped) { try await ask() }
     #expect(AIStub.answers.isEmpty)
+    // A model that refuses the thinking setting is asked again without it.
+    let gemini = AIClient(service: .gemini, key: "k", model: "gemini-3.5-flash")
+    AIStub.bodies = []
+    AIStub.answers = [(400, #"{"error":{"message":"Thinking level is not supported for this model."}}"#),
+                      (200, #"data: {"candidates":[{"content":{"parts":[{"text":"Cat"}]}}]}"# + "\n\n")]
+    var last = ""
+    for try await part in gemini.answer(instructions: "", turns: [AITurn(.user, "x")], session: session) { last = part }
+    #expect(last == "Cat")
+    #expect(AIStub.bodies.map { String(decoding: $0, as: UTF8.self).contains("thinkingLevel") } == [true, false])
+}
+
+@Test func aPictureIsOfferedMoreThanChangesOfTone() {
+    #expect(AISuggestion.all(for: .image).map(\.title) == ["Read the text", "More detail", "Shorter", "Explain"])
+    #expect(AISuggestion.all(for: .image).filter { !$0.standsAlone }.map(\.title) == ["Shorter"])
+    #expect(AISuggestion.waiting(language: "vi").map(\.title) == ["Describe", "Read the text", "Translate", "Summarize", "Explain"])
+    #expect(AISuggestion.waiting(language: "vi").filter { $0.language == "vi" }.map(\.title) == ["Translate"])
+    #expect(AISuggestion.chat.allSatisfy { $0.request.contains("last answer") })
+    #expect(AISuggestion.all(for: .text).map(\.title) == ["Shorter", "Longer", "More formal", "Friendlier"])
+}
+
+@Test func aThoroughModelIsLeftToThink() throws {
+    func sent(_ service: TranslationService, _ thorough: Bool) throws -> [String: Any] {
+        let model = try #require(thorough ? service.thoroughModel : service.defaultModel)
+        return try body(AIClient(service: service, key: "k", model: model, thorough: thorough).request(instructions: "", turns: [AITurn(.user, "x")], stream: true))
+    }
+    #expect(try sent(.claude, false)["output_config"] != nil && sent(.claude, true)["output_config"] == nil)
+    #expect(try sent(.gemini, true)["generationConfig"] == nil && sent(.openAI, true)["reasoning_effort"] == nil)
+    for service in TranslationService.allCases { #expect((service.thoroughModel != nil) == service.isAI && (!service.isAI || service.thoroughModel != service.defaultModel)) }
+}
+
+@Test func anAnswerThatRepeatsWithoutEndIsCut() {
+    let zeros = "Edge Case\n- Employee (CMVN003" + String(repeating: "0", count: 300)
+    #expect(AIRunaway.cut(zeros)?.count ?? 999 < 40)
+    #expect(AIRunaway.cut("Bước 1. " + String(repeating: "và tiếp tục ", count: 30))?.count ?? 999 < 60)
+    // Rules, tables and ordinary text aren't.
+    #expect(AIRunaway.cut("Title\n" + String(repeating: "-", count: 80)) == nil)
+    #expect(AIRunaway.cut((1...80).map { "\($0). Step \($0 * 7) of the test" }.joined(separator: "\n")) == nil)
+}
+
+@Test func aTableIsReadCellByCell() {
+    func line(_ words: [(String, CGFloat)], y: CGFloat) -> TextRecognizer.Line {
+        TextRecognizer.Line(text: words.map(\.0).joined(separator: " "), box: CGRect(x: words[0].1, y: y, width: 0.8, height: 0.02), script: .latin,
+                            words: words.map { .init(text: $0.0, minX: $0.1, maxX: $0.1 + 0.05) })
+    }
+    // One line runs over both cells, and a code is broken over two lines.
+    let lines = [line([("Cases", 0.1)], y: 0.9), line([("ID", 0.1), ("Title", 0.5)], y: 0.7),
+                 line([("TC-", 0.1), ("Balance", 0.5), ("is", 0.6)], y: 0.5), line([("1310", 0.1), ("unchanged", 0.5)], y: 0.46), line([("today", 0.62)], y: 0.463), line([("End", 0.1)], y: 0.1)]
+    let cells = [[CGRect(x: 0.05, y: 0.65, width: 0.3, height: 0.1), CGRect(x: 0.45, y: 0.65, width: 0.4, height: 0.1)],
+                 [CGRect(x: 0.05, y: 0.42, width: 0.3, height: 0.14), CGRect(x: 0.45, y: 0.42, width: 0.4, height: 0.14)]]
+    #expect(TextRecognizer.text(of: lines, tables: [cells]) == "Cases\n\nID\tTitle\nTC-1310\tBalance is unchanged today\n\nEnd")
+    #expect(TextRecognizer.text(of: [lines[0]], tables: []) == "Cases")
+}
+
+@Test func modelsThatThinkLongAreToldToThinkLittle() throws {
+    func isTold(_ service: TranslationService, _ model: String) throws -> Bool {
+        let sent = try body(AIClient(service: service, key: "k", model: model).request(instructions: "", turns: [AITurn(.user, "x")], stream: true))
+        let config = (sent["generationConfig"] as? [String: Any])?["thinkingConfig"] as? [String: String]
+        return config == ["thinkingLevel": "low"] || sent["reasoning_effort"] as? String == "low"
+    }
+    for model in ["gemini-3.5-flash", "gemini-3.8-flash", "gemini-flash-latest", "gemini-pro-latest", "gemini-3-flash-preview", "gemini-3.1-pro-preview", "gemini-4-pro"] {
+        #expect(try isTold(.gemini, model), "\(model)")
+    }
+    // Lite models already answer at once; the ones before 3 refuse the setting.
+    for model in ["", "gemini-flash-lite-latest", "gemini-3.5-flash-lite", "gemini-3.1-flash-lite-preview", "gemini-2.5-flash", "gemini-2.5-pro"] {
+        #expect(try !isTold(.gemini, model), "\(model)")
+    }
+    #expect(try isTold(.openAI, "gpt-5-nano") && isTold(.openAI, "gpt-5-mini") && !isTold(.openAI, "gpt-4.1-nano") && !isTold(.openAI, "gpt-5-chat-latest"))
+    #expect(try !isTold(.grok, "grok-4") && !isTold(.deepSeek, "deepseek-chat"))
 }
 
 @Test func seeThroughPicturesAreSentOnWhite() throws {
@@ -137,6 +208,9 @@ private final class AIStub: URLProtocol {
     let image = try #require(AIPicture.image(from: jpeg))
     let color = try #require(NSBitmapImageRep(cgImage: image).colorAt(x: 5, y: 5))
     #expect(image.width == 40 && color.redComponent > 0.95)
+    // As pasted: any format macOS reads, and nothing for what isn't a picture.
+    let tiff = try #require(NSBitmapImageRep(cgImage: picture).tiffRepresentation)
+    #expect(AIPicture.jpeg(from: tiff) != nil && AIPicture.jpeg(from: Data("no".utf8)) == nil)
 }
 
 @Test func aiSettingsAreKept() throws {
@@ -144,7 +218,7 @@ private final class AIStub: URLProtocol {
     let defaults = try #require(UserDefaults(suiteName: name))
     defer { defaults.removePersistentDomain(forName: name) }
     let settings = AppSettings(defaults: defaults)
-    #expect(settings.aiEnabled && settings.aiProvider == .automatic && settings.aiAllowed.isEmpty)
+    #expect(settings.aiEnabled && settings.aiProvider == .automatic && settings.aiAllowed.isEmpty && settings.aiKeepsChats)
     #expect(settings.aiHotKey == .askAI)
     settings.aiPrompts = [AIPrompt(name: "Reply", text: "Write a reply in Japanese.")]
     settings.aiService = .gemini

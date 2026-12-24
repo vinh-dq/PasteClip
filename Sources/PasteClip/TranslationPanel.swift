@@ -193,7 +193,7 @@ final class TranslationController {
 
     /// Puts the cursor in the field for AI. What it offers opens under it, so nothing above moves.
     private func ask() {
-        guard model.shown != nil, model.tuner.access.canAsk else { return NSSound.beep() }
+        guard model.hasText, model.tuner.access.canAsk else { return NSSound.beep() }
         growDown()
         model.tuner.focusRequest += 1
     }
@@ -291,8 +291,7 @@ final class TranslationController {
         guard model.shown != nil else { return NSSound.beep() }
         copy()
         letGo()
-        guard Paster.isTrusted else { return Paster.requestTrust() }
-        Paster.pasteIntoFrontApp(after: 0.05)
+        PermissionCard.shared.paste(after: 0.05)
     }
 
     private var downloader: NSWindow?
@@ -396,6 +395,7 @@ final class TranslationController {
             if event.keyCode == 53 {
                 if tuner.working {
                     tuner.giveUp()
+                } else if model.giveUpWaiting() {
                 } else if tuner.field.isEmpty {
                     panel.makeFirstResponder(nil)
                     tuner.close()
@@ -435,7 +435,7 @@ final class TranslationController {
         }
         switch event.keyCode {
         case 53:                                                              // Esc: first what AI said
-            if tuner.working { tuner.giveUp() } else if tuner.open { tuner.close() } else { hide() }
+            if tuner.working { tuner.giveUp() } else if model.giveUpWaiting() {} else if tuner.open { tuner.close() } else { hide() }
             return true
         case 48 where flags.isEmpty: model.editing = true; return true        // Tab
         case 123 where flags.isEmpty: model.cycle(-1); return true            // ←
@@ -526,7 +526,17 @@ final class TranslationModel: ObservableObject {
     @Published private(set) var target = Translator.defaultTargets[0]
     /// The language the text is in, once known.
     @Published private(set) var source: String?
-    @Published private(set) var phase = Phase.working
+    @Published private(set) var phase = Phase.working {
+        didSet {
+            if case .failed = phase { giveUpWaiting() }
+            // Nothing will come until the user downloads something: AI needn't wait for that.
+            if case .needsDownload = phase, waiting != nil { DispatchQueue.main.async { [weak self] in if self?.waiting != nil { self?.useAI() } } }
+        }
+    }
+    /// Who translated in place of the service in Settings, which was limiting requests.
+    @Published private(set) var standIn: TranslationService?
+    /// What the user asked AI before there was a translation; it goes out once there is.
+    private var waiting: TranslationTuner.Ask?
     @Published var showsOriginal = true {
         didSet { if settings.translationShowsOriginal != showsOriginal { settings.translationShowsOriginal = showsOriginal } }
     }
@@ -563,6 +573,7 @@ final class TranslationModel: ObservableObject {
     /// Counts runs, so a late answer for an earlier text or language is dropped.
     private var generation = 0
     private var cache: [String: TranslationResult] = [:]
+    private var cachedBy: [String: TranslationService] = [:]
     private var editWork: DispatchWorkItem?
 
     init(settings: AppSettings, keys: APIKeys, access: AIAccess) {
@@ -570,6 +581,36 @@ final class TranslationModel: ObservableObject {
         self.keys = keys
         self.access = access
         tuner = TranslationTuner(access: access)
+        tuner.askBefore = { [weak self] in self?.askFirst($0) }
+    }
+
+    var hasText: Bool { !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+
+    /// AI can be asked whether or not a service translated: it then translates itself first.
+    private func askFirst(_ ask: TranslationTuner.Ask) {
+        guard hasText else { return }
+        // One was waiting already: its words go back to the field rather than being lost.
+        giveUpWaiting()
+        waiting = ask
+        switch phase {
+        case .working, .needsConsent, .done: break
+        case .idle, .failed, .needsDownload: useAI()
+        }
+    }
+
+    /// The question isn't sent; typed words are back in the field. False if none was waiting.
+    @discardableResult
+    func giveUpWaiting() -> Bool {
+        guard let ask = waiting else { return false }
+        waiting = nil
+        if ask.kind == nil, tuner.field.isEmpty { tuner.field = ask.title }
+        return true
+    }
+
+    /// AI as another way to go when a service fails; nil when it's what failed, or there's none.
+    var aiInstead: String? {
+        guard settings.aiEnabled, access.canAsk, !usesAI else { return nil }
+        return access.usesKey() ? access.provider() : "Apple Intelligence"
     }
 
     var service: TranslationService { settings.translationService }
@@ -585,7 +626,9 @@ final class TranslationModel: ObservableObject {
     /// Who translates, for the menu's label.
     var serviceName: String {
         if let maker = tuner.maker { return maker }
-        return usesAI ? (access.usesKey() ? access.provider() : "Apple Intelligence") : service == .apple ? "Apple" : service.title
+        if usesAI { return access.usesKey() ? access.provider() : "Apple Intelligence" }
+        let service = standIn ?? service
+        return service == .apple ? "Apple" : service.title
     }
     /// Apple's model as a choice of the menu, when it's ready; a service with a key is there by its own name.
     var aiName: String? { settings.aiEnabled && access.onDevice == .ready ? "Apple Intelligence" : nil }
@@ -616,6 +659,7 @@ final class TranslationModel: ObservableObject {
     func start(_ text: String, target: String? = nil, withAI: Bool = false) {
         access.refresh()
         usesAI = withAI
+        waiting = nil
         tuner.close()
         shortened = text.count > Translator.maxLength
         self.text = String(text.prefix(Translator.maxLength))
@@ -723,6 +767,7 @@ final class TranslationModel: ObservableObject {
 
     func retry() {
         cache[cacheKey] = nil
+        StandIns.shared.wake(service)
         run()
     }
 
@@ -738,6 +783,7 @@ final class TranslationModel: ObservableObject {
         editWork?.cancel()
         downloadWatch?.cancel()
         tuner.cancel()
+        waiting = nil
         task?.cancel()
         generation += 1
         appleConfiguration = nil
@@ -756,7 +802,12 @@ final class TranslationModel: ObservableObject {
         task?.cancel()
         generation += 1
         note = nil
-        if let cached = cache[cacheKey] { return done(cached) }
+        standIn = nil
+        // What the other service gave counts only while this one can't.
+        if let cached = cache[cacheKey], cachedBy[cacheKey] == nil || StandIns.shared.isResting(service) {
+            standIn = cachedBy[cacheKey]
+            return done(cached)
+        }
         if usesAI { return runAI() }
         // A label on its own ("Billing", "On") says too little for a service to go by.
         if !service.isAI, let term = InterfaceTerms.translation(of: text, to: target) {
@@ -767,18 +818,27 @@ final class TranslationModel: ObservableObject {
         appleConfiguration = nil
         let key = keys.key(for: service)
         guard !service.needsKey || !key.isEmpty else {
-            return phase = .failed("Add an API key for \(service.title) in Settings → Translation.", retryable: false)
+            return phase = keys.hasKey(service) ? .failed(APIKeys.stillInKeychain, retryable: true)
+                : .failed("Add an API key for \(service.title) in Settings → Translation.", retryable: false)
         }
         let translator = WebTranslator(service: service, key: key, region: settings.microsoftRegion,
                                        model: settings.translationModels[service.rawValue] ?? "")
         // Lines broken only for their width are put back together, so sentences go whole.
         let generation = generation, text = TextSegments(text).text, target = target
+        let mayStandIn = settings.translationStandIn, source = source
         task = Task { @MainActor [weak self] in
             do {
-                let result = try await translator.translate(text, to: target)
-                self?.finish(result, generation)
+                let (result, by) = try await translator.translate(text, to: target, standIn: mayStandIn)
+                guard let self, generation == self.generation else { return }
+                self.finish(result, generation, by: by == self.service ? nil : by)
             } catch is CancellationError {
             } catch {
+                // Both are limiting requests: this Mac, when it has the languages.
+                if #available(macOS 26.0, *), mayStandIn, translator.service.needsKey == false, error as? TranslationFailure == .limited,
+                   let self, let source, generation == self.generation, await AppleSessions.shared.session(from: source, to: target) != nil {
+                    guard generation == self.generation else { return }
+                    return await self.translateSegments(from: source, to: target, generation, by: .apple)
+                }
                 self?.fail(error, generation)
             }
         }
@@ -871,7 +931,7 @@ final class TranslationModel: ObservableObject {
     /// laid out as it was. Lines in a language that isn't downloaded stay, and a note says so.
     @available(macOS 26.0, *)
     @MainActor
-    private func translateSegments(from main: String, to target: String, _ generation: Int) async {
+    private func translateSegments(from main: String, to target: String, _ generation: Int, by standIn: TranslationService? = nil) async {
         let plan = TextSegments(text)
         let languages = plan.languages(main: main, allowed: settings.translationTargets + settings.textLanguages.compactMap(Translator.normalized))
         var results = plan.segments.map(\.text)
@@ -901,7 +961,7 @@ final class TranslationModel: ObservableObject {
                 guard generation == self.generation else { return }
             }
             guard generation == self.generation else { return }
-            finish(TranslationResult(text: plan.joined(results), source: main), generation)
+            finish(TranslationResult(text: plan.joined(results), source: main), generation, by: standIn)
             if !missing.isEmpty, case .done = phase {
                 note = "\(missing.map(Translator.name(of:)).sorted().joined(separator: " and ")) isn't downloaded for Apple's service, so that part stays as it is."
                 // Not kept: the language may be downloaded by the next time.
@@ -971,7 +1031,7 @@ final class TranslationModel: ObservableObject {
         }
     }
 
-    private func finish(_ result: TranslationResult, _ generation: Int) {
+    private func finish(_ result: TranslationResult, _ generation: Int, by: TranslationService? = nil) {
         guard generation == self.generation else { return }
         if let found = result.source { source = found }
         // The text was already in this language: move on to the next one.
@@ -982,19 +1042,28 @@ final class TranslationModel: ObservableObject {
                 return run()
             }
         }
+        if cache.count > 50 { cache.removeAll(); cachedBy.removeAll() }
         cache[cacheKey] = result
-        if cache.count > 50 { cache.removeAll() }
+        cachedBy[cacheKey] = by
+        standIn = by
         done(result)
     }
 
     private func done(_ result: TranslationResult) {
         tuner.begin(result.text, original: text, target: target)
         phase = .done(result)
+        if let ask = waiting {
+            waiting = nil
+            tuner.ask(ask)
+        }
     }
 
     private func fail(_ error: Error, _ generation: Int) {
         guard generation == self.generation else { return }
         var message = error.localizedDescription
+        if !usesAI, error as? TranslationFailure == .limited {
+            message = "\(service.title) is limiting requests right now" + (settings.translationStandIn && !service.needsKey ? ", and no other free service could step in." : ".")
+        }
         if !usesAI, service == .apple, #available(macOS 26.0, *) {
             // A session that failed may stay broken; Try Again starts afresh.
             Task { @MainActor in AppleSessions.shared.removeAll() }
@@ -1302,10 +1371,10 @@ struct TranslationView: View {
                     .animation(.easeOut(duration: 0.12), value: model.pending || tuner.working)
                 if model.shortened {
                     Text("Only the first \(Translator.maxLength.formatted()) characters were translated.")
-                        .font(.caption).foregroundStyle(.secondary)
+                        .font(.caption).foregroundStyle(.secondary).padding(.horizontal, Self.indent)
                 }
                 if let note = model.note {
-                    Text(note).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    Text(note).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true).padding(.horizontal, Self.indent)
                 }
             }
         case .failed(let message, let retryable):
@@ -1314,8 +1383,13 @@ struct TranslationView: View {
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
                 // Only where another go could turn out differently.
-                if retryable { CapsuleButton(title: "Try Again", action: model.retry) }
+                HStack(spacing: 6) {
+                    if let ai = model.aiInstead { CapsuleButton(title: "Use \(ai)", symbol: AIColors.symbol, action: model.useAI) }
+                    if model.usesAI { CapsuleButton(title: "Use \(model.service.title)") { model.use(model.service) } }
+                    if retryable { CapsuleButton(title: "Try Again", action: model.retry) }
+                }
             }
+            .padding(.horizontal, Self.indent)
             .frame(maxWidth: .infinity, alignment: .leading)
         case .needsConsent:
             ConsentRow(noun: "this text", service: model.consentService, agree: model.agree, decline: onClose)
@@ -1330,6 +1404,7 @@ struct TranslationView: View {
                         onDownload(source, target)
                     }
                     CapsuleButton(title: "Use Google Translate") { model.use(.google) }
+                    if let ai = model.aiInstead { CapsuleButton(title: "Use \(ai)", symbol: AIColors.symbol, action: model.useAI) }
                 }
                 if model.requestedDownload(from: source, to: target) {
                     Text("The translation appears here as soon as the download is done.")
@@ -1368,7 +1443,7 @@ struct TranslationView: View {
         HStack(spacing: 6) {
             if settings.aiEnabled {
                 if tuner.access.canAsk {
-                    TranslationAskField(tuner: tuner) { model.editing = false }.disabled(model.shown == nil)
+                    TranslationAskField(tuner: tuner) { model.editing = false }.disabled(!model.hasText)
                 } else {
                     PanelBarButton(title: "Set Up AI…", symbol: "sparkles", help: "AI can change a translation or explain it", action: openSettings)
                     Spacer(minLength: 0)
@@ -1425,6 +1500,11 @@ struct TranslationView: View {
             }
             .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize().focusable(false)
             .help("Who translates (↑ ↓), and which AI is asked")
+            // Why it isn't the one from Settings; nothing about it once AI has made a version of its own.
+            if model.standIn != nil, tuner.maker == nil {
+                Text("\(model.service.title) isn't answering").font(.system(size: 11.5)).foregroundStyle(.tertiary).lineLimit(1).allowsHitTesting(false)
+                    .help("It's limiting requests, or can't be reached. Settings → Translation can turn this off")
+            }
             Spacer(minLength: 0)
             if tuner.versions.count > 1 { versions }
         }
