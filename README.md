@@ -10,35 +10,49 @@ one shortcut: press **⌃V**, pick a card, and it is pasted into the app you wer
 ## Highlights
 
 ### Your clipboard history, one shortcut away
-Press **⌃V**: every recent clip slides in as a card, from text and links to images and colours.
+Press **⌃V**: every recent clip is there as a card, from text and links to images and colours.
 Arrow through them, Space for a large preview, Tab through your pinboards, type to search,
 Return to paste.
 
-<img src="docs/media/shelf.gif" width="760" alt="The shelf: browsing clips, previewing an image, switching pinboards and searching">
+<img src="docs/media/shelf.svg" width="760" alt="Animation: the shelf opens over a mail window, a card is previewed, a search finds a clip and Return pastes it">
+
+### Ask AI about anything you copied
+Press **⌥Space** on a clip, on text selected in any app, or on nothing for a new chat. Ask about a
+screenshot, a PDF or a spreadsheet, get tables and code that paste cleanly, and go on with it later:
+chats are kept on your Mac, searchable, and pinned if you like. It runs on Apple Intelligence, or
+with your own key for Gemini, Claude, OpenAI, DeepSeek or Grok.
+
+<img src="docs/media/ask-ai.svg" width="760" alt="Animation: a screenshot of test results is asked about, and the answer comes with a table of next steps, ready to paste">
 
 ### Translate what you select
 Select text in any app and press **⌃Space**: the translation appears by the pointer. Number keys
 switch the language, Return copies it, ⌘Return pastes it in place of the selection. Google and
 Bing work without a key, Apple's translation runs on your Mac, and DeepL, Microsoft and AI models
-(OpenAI, Claude, Gemini, DeepSeek, Grok) work with your own API key.
+work with your own API key.
 
-<img src="docs/media/translate-text.jpg" width="620" alt="A Japanese message selected in a text editor, translated into English in PasteClip's panel">
+<img src="docs/media/translate-text.svg" width="760" alt="Animation: a Japanese message is translated into English, then Vietnamese, and put in its place">
 
 ### Translate the text in an image, in place
-Like a camera translator for your screen: the translation is drawn where the text was, over the
-same background. Point at any line to see the original; click it to copy. T switches between the
-translation and the original.
+Press **⇧⌘2** and drag over anything on screen, like a camera translator: the translation is drawn
+where the text was, over the same background. Point at any line to see the original; click it to
+copy. T switches between the translation and the original.
 
-<img src="docs/media/translate-image.gif" width="510" alt="A Japanese café menu translated into English in place; hovering shows the original, a click copies it">
+<img src="docs/media/translate-image.svg" width="760" alt="Animation: a Japanese cafe menu turns into English in place, and pointing at a line shows the original">
 
-### Capture, mark up, float
+### Capture, mark up, ask
 **⇧⌘1** captures an area of the screen; a card in the corner offers Edit, Float, Translate and Ask AI.
 The editor has arrows, boxes, text, highlighter, numbered steps, pixelate, spotlight and crop, each on one key.
 
+<img src="docs/media/screenshot.svg" width="760" alt="Animation: an area is captured, the card offers what to do with it, and a box, an arrow and a numbered step are drawn">
+
+### Copy text from the screen, paste several things in order
+**⌥&#96;** copies the text in any area of the screen, read on your Mac. The paste stack (**⌃⇧C**)
+collects what you copy, and **⌃⇧V** pastes it back one by one, in the same order.
+
 <table>
 <tr>
-<td width="36%"><img src="docs/media/screenshot-card.png" alt="The card shown after a screenshot, with Edit, Float and Translate"></td>
-<td><img src="docs/media/editor.jpg" alt="The image editor with a box and an arrow drawn on a poster"></td>
+<td width="50%"><img src="docs/media/screen-text.svg" alt="Animation: a drag over a slide copies three lines of its text"></td>
+<td width="50%"><img src="docs/media/paste-stack.svg" alt="Animation: three clips fill the three fields of a form, one after the other"></td>
 </tr>
 </table>
 
@@ -46,18 +60,13 @@ The editor has arrows, boxes, text, highlighter, numbered steps, pixelate, spotl
 **⌃F** floats an image above every window: for a reference, a spec or a colour palette while you
 work. Zoom, fade it, or let clicks pass through. Its text can be selected with the pointer and copied (⌘C), read the same way translation reads it.
 
-<img src="docs/media/float-live-text.jpg" width="600" alt="A poster floating on screen with a line of its text selected">
+<img src="docs/media/float.svg" width="760" alt="Animation: a poster floats over a window, is made fainter, and a line of its text is selected and copied">
 
-### Copy text from the screen, paste several things in order
-**⌥&#96;** copies the text in any area of the screen, read on your Mac. The paste stack collects
-what you copy and pastes it back one by one, in the same order.
+### Timers above the Dock
+**⌥⌘T** adds a task: its minutes, a name, Return. Its ring goes from green to yellow to red, and glows
+when the time is up until you click it, for five more minutes or Done.
 
-<table>
-<tr>
-<td><img src="docs/media/screen-text.png" alt="Copied 5 lines of text, with the first lines shown"></td>
-<td><img src="docs/media/paste-stack.png" alt="The paste stack listing three clips to paste in order"></td>
-</tr>
-</table>
+<img src="docs/media/timers.svg" width="760" alt="Animation: a task of 25 minutes is added, its ring runs down from green to red, then glows">
 
 ### Notes on the edge of your screen
 A slim bar on the right edge of the screen holds your notes. Rest the pointer on it and it opens
@@ -68,7 +77,7 @@ becomes a note with right-click, Save as Note. ⌥⌘N starts a new note from an
 
 <img src="docs/media/notes.svg" width="760" alt="Animation: the notes bar opens into tabs, a note is previewed, opened and formatted with the slash menu">
 
-All demos use sample content; nothing in them comes from a real clipboard.
+The animations are drawings of the app with sample content; nothing in them comes from a real clipboard.
 
 ## Install
 

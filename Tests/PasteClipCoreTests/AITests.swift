@@ -176,10 +176,10 @@ private final class AIStub: URLProtocol {
     }
     // One line runs over both cells, and a code is broken over two lines.
     let lines = [line([("Cases", 0.1)], y: 0.9), line([("ID", 0.1), ("Title", 0.5)], y: 0.7),
-                 line([("TC-", 0.1), ("Balance", 0.5), ("is", 0.6)], y: 0.5), line([("1310", 0.1), ("unchanged", 0.5)], y: 0.46), line([("today", 0.62)], y: 0.463), line([("End", 0.1)], y: 0.1)]
+                 line([("AB-", 0.1), ("The", 0.5), ("door", 0.6)], y: 0.5), line([("12", 0.1), ("opens", 0.5)], y: 0.46), line([("wide", 0.62)], y: 0.463), line([("End", 0.1)], y: 0.1)]
     let cells = [[CGRect(x: 0.05, y: 0.65, width: 0.3, height: 0.1), CGRect(x: 0.45, y: 0.65, width: 0.4, height: 0.1)],
                  [CGRect(x: 0.05, y: 0.42, width: 0.3, height: 0.14), CGRect(x: 0.45, y: 0.42, width: 0.4, height: 0.14)]]
-    #expect(TextRecognizer.text(of: lines, tables: [cells]) == "Cases\n\nID\tTitle\nTC-1310\tBalance is unchanged today\n\nEnd")
+    #expect(TextRecognizer.text(of: lines, tables: [cells]) == "Cases\n\nID\tTitle\nAB-12\tThe door opens wide\n\nEnd")
     #expect(TextRecognizer.text(of: [lines[0]], tables: []) == "Cases")
 }
 
