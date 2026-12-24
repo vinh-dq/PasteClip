@@ -682,6 +682,34 @@ private func ops(in contents: [[String: Data]]?) throws -> [[String: Any]] {
     #expect(pb.string(forType: .string) == "one\ntext in image")
 }
 
+/// Chats take one picture from a ⌘V, so each goes by itself, and what's between them in its place.
+@Test func picturesArePastedOneAfterAnother() throws {
+    let (store, pb, _) = makeStore()
+    let png = try #require(Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="))
+    let first = try #require(store.addImage(png)), second = try #require(store.addImage(png))
+    let one = ClipItem(kind: .text, text: "one"), two = ClipItem(kind: .text, text: "two")
+    let steps = ClipStore.pasteSteps([one, two, first, second, one])
+    #expect(steps.map { $0.map(\.id) } == [[one.id, two.id], [first.id], [second.id], [one.id]])
+    // Texts alone, or files alone, still go in one.
+    #expect(ClipStore.pasteSteps([one, two]).count == 1)
+    #expect(ClipStore.pasteSteps([ClipItem(kind: .file, filePaths: ["/a.pdf"]), ClipItem(kind: .file, filePaths: ["/b.pdf"])]).count == 1)
+    var read = first
+    read.ocrText = "words"
+    #expect(ClipStore.pasteSteps([one, read], plainText: true).count == 1)
+
+    // As a picture pasted alone: no file beside it, and the history stays in its order.
+    let order = store.items.map(\.id)
+    store.putOnPasteboard(steps[1])
+    #expect(pb.pasteboardItems?.count == 1)
+    #expect(pb.data(forType: .png) == png)
+    #expect(pb.string(forType: .fileURL) == nil)
+    #expect(store.items.map(\.id) == order)
+    store.putOnPasteboard(steps[0])
+    #expect(pb.string(forType: .string) == "one\ntwo")
+    store.poll()
+    #expect(store.items.map(\.id) == order)
+}
+
 @Test func severalClipsAreDeletedAtOnce() {
     let (store, pb, _) = makeStore()
     for text in ["a", "b", "c", "d"] {

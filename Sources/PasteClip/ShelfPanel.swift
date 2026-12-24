@@ -305,7 +305,8 @@ final class ShelfController {
 
     func show() {
         hides += 1
-        if !panel.isVisible { chat = receiver() }
+        let opens = !panel.isVisible
+        if opens { chat = receiver() }
         state.reset()
         let hint = settings.aiEnabled && !settings.aiHintSeen
         if state.showsAIHint != hint { state.showsAIHint = hint }
@@ -333,6 +334,7 @@ final class ShelfController {
             panel.animator().alphaValue = 1
         }
         rise(fromTop: top)
+        if opens { state.opened.send(true) }
         installMonitors()
     }
 
@@ -413,9 +415,38 @@ final class ShelfController {
 
     private func paste(_ items: [ClipItem], plainText: Bool) {
         guard !items.isEmpty else { return }
-        store.copyToPasteboard(items, plainText: plainText || settings.alwaysPlainText)
+        let plain = plainText || settings.alwaysPlainText
+        store.copyToPasteboard(items, plainText: plain)
         hide()
+        let steps = ClipStore.pasteSteps(items, plainText: plain)
+        if steps.count > 1, settings.pasteMode == .frontApp, chat == nil, Paster.isTrusted,
+           let app = NSWorkspace.shared.frontmostApplication, !Self.takesSeveral.contains(app.bundleIdentifier ?? "") {
+            return paste(steps[...], plainText: plain, into: app, after: 0.2)
+        }
         sendPaste()
+    }
+
+    /// Apps known to take several pictures from one ⌘V. Most chats take only the first, or none.
+    private static let takesSeveral: Set<String> = ["com.apple.finder", "com.apple.mail", "com.tinyspeck.slackmacgap"]
+
+    /// One step after another, each with its own ⌘V, for as long as nothing else comes in between.
+    private func paste(_ steps: ArraySlice<[ClipItem]>, plainText: Bool, into app: NSRunningApplication, after delay: TimeInterval) {
+        guard let step = steps.first else { return onPasted() }
+        store.putOnPasteboard(step, plainText: plainText)
+        let change = NSPasteboard.general.changeCount
+        // Not whether the shelf is on screen: on a busy Mac it may still be fading out.
+        let shown = hides
+        let undisturbed = { [weak self] in
+            self?.hides == shown && NSPasteboard.general.changeCount == change
+                && NSWorkspace.shared.frontmostApplication?.processIdentifier == app.processIdentifier
+        }
+        Paster.pasteIntoFrontApp(after: delay, if: undisturbed) { [weak self] in
+            // Apps read the clipboard a little after the ⌘V: the next one put there too soon would come twice.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
+                guard undisturbed() else { return }
+                self?.paste(steps.dropFirst(), plainText: plainText, into: app, after: 0.05)
+            }
+        }
     }
 
     /// ⌘V to the app in front, for what was just put on the clipboard.

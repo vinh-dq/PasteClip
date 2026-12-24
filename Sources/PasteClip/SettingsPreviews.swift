@@ -459,7 +459,7 @@ private struct DemoAnswerBar: View {
             .padding(.horizontal, 8).frame(height: 21).background(Capsule().fill(Color.primary.opacity(0.07))).aiRim(Capsule(), width: 1)
             Text("Copy").font(.system(size: 9, weight: .semibold))
             Text("Paste").font(.system(size: 9, weight: .semibold)).foregroundStyle(.white)
-                .padding(.horizontal, 10).frame(height: 21).background(Capsule().fill(Color.accentColor))
+                .padding(.horizontal, 10).frame(height: 21).background(Capsule().fill(Color.brandFill))
                 .scaleEffect(1 - 0.08 * pressed)
         }
     }
@@ -517,11 +517,11 @@ struct AIPreview: View {
                         ForEach(["Summarize", "Translate", "Rewrite"], id: \.self) { name in
                             Text(name).font(.system(size: 8.5, weight: .semibold))
                                 .frame(maxWidth: .infinity).frame(height: 18)
-                                .background(Capsule().fill(Color.accentColor.opacity(name == "Rewrite" ? 0.22 * ramp(t, 0.25, 0.28) : 0)))
+                                .background(Capsule().fill(AIColors.accent.opacity(name == "Rewrite" ? 0.22 * ramp(t, 0.25, 0.28) : 0)))
                         }
                     }
                 }
-                .padding(6).aiRim(RoundedRectangle(cornerRadius: 9, style: .continuous), width: 1, tint: 0.13)
+                .padding(6).aiRim(RoundedRectangle(cornerRadius: 9, style: .continuous), width: 1, tint: 0.12)
             }
             .padding(8).frame(width: 214).demoPaper(radius: 14)
             .offset(x: 108, y: 8).opacity(shown(t, 0.11, 0.33))
@@ -549,7 +549,11 @@ struct AIPreview: View {
             .overlay(alignment: .topLeading) {
                 // The conversations before it.
                 VStack(alignment: .leading, spacing: 3) {
-                    Text("Chats").foregroundStyle(.secondary).padding(.leading, 5).padding(.bottom, 2)
+                    HStack(spacing: 4) {
+                        Image(systemName: "xmark").font(.system(size: 6.5, weight: .semibold))
+                        Text("Chats")
+                    }
+                    .foregroundStyle(.secondary).padding(.leading, 5).padding(.bottom, 2)
                     ForEach(["Rewrite", "Summarize", "Explain"], id: \.self) { name in
                         Text(name).padding(.horizontal, 5).frame(maxWidth: .infinity, alignment: .leading).frame(height: 15)
                             .background(RoundedRectangle(cornerRadius: 5, style: .continuous).fill(Color.primary.opacity(name == "Rewrite" ? 0.08 : 0)))
@@ -576,7 +580,7 @@ struct AIPreview: View {
         }
         .foregroundStyle(on ? Color.white : Color.primary)
         .frame(maxWidth: .infinity).frame(height: 30)
-        .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(on ? Color.accentColor : Color.primary.opacity(0.06)))
+        .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(on ? Color.brandFill : Color.primary.opacity(0.06)))
     }
 }
 

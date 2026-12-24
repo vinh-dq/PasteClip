@@ -10,7 +10,7 @@ import html
 import os
 
 OUT = os.path.join(os.path.dirname(__file__), "../../docs/media")
-INK, SOFT, FAINT, BLUE = "#1d1b26", "#6b6779", "#a29eb0", "#3478f6"
+INK, SOFT, FAINT, BLUE, ORANGE = "#1d1b26", "#6b6779", "#a29eb0", "#3478f6", "#e5673a"
 FONT = "-apple-system,BlinkMacSystemFont,'SF Pro Text','Segoe UI','Helvetica Neue',Arial,sans-serif"
 
 
@@ -97,7 +97,6 @@ class Scene:
 <style>text{{font-family:{FONT}}}{"".join(self.css)}@media (prefers-reduced-motion:no-preference){{{"".join(self.moves)}}}</style>
 <defs>
 <linearGradient id="wall" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#bfb0f0"/><stop offset=".55" stop-color="#d5b7e6"/><stop offset="1" stop-color="#efbfd8"/></linearGradient>
-<linearGradient id="ai" x1="0" y1="0" x2="1" y2=".25"><stop offset="0" stop-color="#3f8cff"/><stop offset=".38" stop-color="#8a63f6"/><stop offset=".72" stop-color="#e65fb4"/><stop offset="1" stop-color="#ff9a7b"/></linearGradient>
 <linearGradient id="rim" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#fff" stop-opacity=".95"/><stop offset=".6" stop-color="#fff" stop-opacity=".25"/><stop offset="1" stop-color="#7a5fa8" stop-opacity=".28"/></linearGradient>
 <linearGradient id="sale" x1="0" y1="1" x2="1" y2="0"><stop offset="0" stop-color="#24528f"/><stop offset=".5" stop-color="#7c7079"/><stop offset="1" stop-color="#f0955f"/></linearGradient>
 <filter id="soft" x="-20%" y="-20%" width="140%" height="150%"><feDropShadow dx="0" dy="9" stdDeviation="10" flood-color="#2d1f5c" flood-opacity=".24"/></filter>
@@ -153,19 +152,19 @@ def icon(name, x, y, size=14, colour=INK, wide=None):
     return f'<path d="{ICONS[name]}" transform="translate({x - size / 2:g} {y - size / 2:g}) scale({size / 16:g})" fill="none" stroke="{colour}" stroke-width="{wide * 16 / size:.2f}" stroke-linecap="round" stroke-linejoin="round"/>'
 
 def star(x, y, size=14):
-    one = lambda cx, cy, r: f'<path d="M{cx} {cy - r}q{r * .16:g} {r * .84:g} {r} {r}q{-r * .84:g} {r * .16:g} {-r} {r}q{-r * .16:g} {-r * .84:g} {-r} {-r}q{r * .84:g} {-r * .16:g} {r} {-r}z" fill="#8a63f6"/>'
+    one = lambda cx, cy, r: f'<path d="M{cx} {cy - r}q{r * .16:g} {r * .84:g} {r} {r}q{-r * .84:g} {r * .16:g} {-r} {r}q{-r * .16:g} {-r * .84:g} {-r} {-r}q{r * .84:g} {-r * .16:g} {r} {-r}z" fill="#eb7449"/>'
     return f'<g transform="translate({x - size / 2:g} {y - size / 2:g}) scale({size / 16:g})">{one(9.5, 9.5, 6)}{one(3.6, 5, 2.8)}{one(8, 2, 1.8)}</g>'
 
 def white(x, y, w, h=24):
     """The light capsule buttons on glass have."""
     return f'<g filter="url(#low)">{box(x, y, w, h, h / 2, "#f8f2fc")}</g>'
 
-def blue(x, y, w, h, words, key=""):
-    return box(x, y, w, h, h / 2, BLUE) + text(x + 13, y + h / 2 + 4.500, words, 13, "#fff", 650) + (text(x + w - 12, y + h / 2 + 4, key, 11, "#fff", 500, "end", 'fill-opacity=".7"') if key else "")
+def filled(x, y, w, h, words, key=""):
+    return box(x, y, w, h, h / 2, ORANGE) + text(x + 13, y + h / 2 + 4.500, words, 13, "#fff", 650) + (text(x + w - 12, y + h / 2 + 4, key, 11, "#fff", 500, "end", 'fill-opacity=".7"') if key else "")
 
 def outlined(x, y, words, w, h=28): return box(x, y, w, h, h / 2, "none", f'stroke="{INK}" stroke-opacity=".17"') + text(x + w / 2, y + h / 2 + 4.300, words, 12, INK, 600, "middle")
 
-def field(x, y, w, h, r=None): return box(x, y, w, h, r or h / 2, "#dedbe3", 'stroke="url(#ai)" stroke-width="1.600"')
+def field(x, y, w, h, r=None): return box(x, y, w, h, r or h / 2, "#dedbe3", 'stroke="#eb7449" stroke-width="1.600"')
 
 def poster(x, y, s=1):
     return (f'<g transform="translate({x} {y}) scale({s})">' + box(0, 0, 240, 150, 6, "url(#sale)") + '<circle cx="196" cy="52" r="26" fill="#f4d262"/>'
@@ -193,11 +192,11 @@ def card(kind, x, y, tools=False):
     if on: out += text(10, 112, "#5B6CFF", 13, "#fff", 700)
     elif kind != "image": out += text(10, CARD_H - 10, {"text": "54 characters", "hello": "41 characters", "link": ""}[kind], 8, FAINT, 500)
     if tools:
-        out += f'<g filter="url(#low)"><circle cx="{CARD_W - 33}" cy="{CARD_H - 14}" r="8.500" fill="#fff"/><circle cx="{CARD_W - 14}" cy="{CARD_H - 14}" r="8.500" fill="#fff" stroke="url(#ai)"/></g>' + icon("bubble", CARD_W - 33, CARD_H - 14, 9.500, SOFT, 1) + star(CARD_W - 14, CARD_H - 14, 9)
+        out += f'<g filter="url(#low)"><circle cx="{CARD_W - 33}" cy="{CARD_H - 14}" r="8.500" fill="#fff"/><circle cx="{CARD_W - 14}" cy="{CARD_H - 14}" r="8.500" fill="#fff" stroke="#eb7449"/></g>' + icon("bubble", CARD_W - 33, CARD_H - 14, 9.500, SOFT, 1) + star(CARD_W - 14, CARD_H - 14, 9)
     return f'<g transform="translate({x} {y})">{out}</g>'
 
 def shelf_bar(x, y):
-    out = box(x, y, 112, 23, 11.500, "#fff", 'fill-opacity=".72" stroke="url(#ai)" stroke-width="1.400"') + star(x + 15, y + 11.500, 11) + text(x + 25, y + 15.500, "Ask AI", 10.500, INK, 650)
+    out = box(x, y, 112, 23, 11.500, "#fff", 'fill-opacity=".72" stroke="#eb7449" stroke-width="1.400"') + star(x + 15, y + 11.500, 11) + text(x + 25, y + 15.500, "Ask AI", 10.500, INK, 650)
     out += box(x + 68, y + 5.500, 36, 12, 3, "none", f'stroke="{SOFT}" stroke-opacity=".5" stroke-width=".7"') + text(x + 86, y + 14.500, "⌥Space", 7.500, SOFT, 500, "middle")
     out += box(x + 118, y, 86, 23, 11.500, "#fff", 'fill-opacity=".72"') + icon("picture", x + 132, y + 11.500, 11) + text(x + 142, y + 15.500, "Images", 10.500, INK, 650) + text(x + 186, y + 15, "⌘I", 7.500, SOFT, 500)
     out += box(x + 210, y, 136, 23, 11.500, "#fff", 'fill-opacity=".5"') + icon("search", x + 224, y + 11.500, 10, SOFT, 1.200)
@@ -231,7 +230,7 @@ def shelf():
         else: spot = s.animate([(0, {"opacity": 1}), (6.9, {"opacity": 1}), (7.05, {"opacity": 0}), (10.4, {"opacity": 0}), (10.5, {"opacity": 1})], spot)
         panel += spot
     moves = [(0, 0), (2.2, 0), (2.35, 1), (2.9, 1), (3.05, 2), (7.0, 2), (7.05, 0)]
-    tools = f'<g transform="translate(0 0)">{ring()}<g filter="url(#low)"><circle cx="{CARD_W - 33}" cy="{CARD_H - 14}" r="8.5" fill="#fff"/><circle cx="{CARD_W - 14}" cy="{CARD_H - 14}" r="8.5" fill="#fff" stroke="url(#ai)"/></g>{icon("bubble", CARD_W - 33, CARD_H - 14, 9.5, SOFT, 1)}{star(CARD_W - 14, CARD_H - 14, 9)}</g>'
+    tools = f'<g transform="translate(0 0)">{ring()}<g filter="url(#low)"><circle cx="{CARD_W - 33}" cy="{CARD_H - 14}" r="8.5" fill="#fff"/><circle cx="{CARD_W - 14}" cy="{CARD_H - 14}" r="8.5" fill="#fff" stroke="#eb7449"/></g>{icon("bubble", CARD_W - 33, CARD_H - 14, 9.5, SOFT, 1)}{star(CARD_W - 14, CARD_H - 14, 9)}</g>'
     panel += s.animate([(t, {"x": left + i * step, "y": top}) for t, i in moves], tools)
     s.add(s.show(1.2, 9.0, panel))
     s.add(s.show(3.8, 5.9, paper(286, 54, 200, 152, 18) + sales(303, 66, 1.11) + text(386, 193, "Screenshot · 1200 × 784", 10, SOFT, 400, "middle")))
@@ -249,23 +248,23 @@ def ask_ai():
     s.add(s.show(0, 1.8, panel + ring(left, top)))
     # The window in its own points, 780 × 460.
     win = paper(0, 0, 780, 460, 24) + f'<path d="M200 0v460" stroke="{INK}" stroke-opacity=".09"/>'
-    win += text(19, 32, "Chats", 11.5, SOFT, 650) + icon("search", 151, 28, 12, SOFT) + icon("new", 178, 28, 12, SOFT)
+    win += icon("close", 23, 28, 10, SOFT, 1.6) + text(40, 32, "Chats", 11.5, SOFT, 650) + icon("search", 151, 28, 12, SOFT) + icon("new", 178, 28, 12, SOFT)
     win += text(19, 59, "Pinned", 10.5, FAINT, 500) + text(19, 84, "Packing list", 12.5) + icon("pin", 180, 80, 9, SOFT, 1.2)
     win += s.show(0, 5.0, text(19, 115, "Today", 10.5, FAINT, 500) + text(19, 140, "A birthday poem", 12.5), .1)
     win += s.show(5.1, 14.5, text(19, 115, "Today", 10.5, FAINT, 500) + shade(10, 121, 180, 30, 10, .09) + text(19, 140, "Which day was slow…", 12.5, INK, 650) + text(19, 172, "A birthday poem", 12.5), .1)
-    win += icon("close", 228, 28, 10, SOFT, 1.6) + shade(645, 15, 88, 26, 13, .075) + text(682, 32, "Gemini", 11.5, SOFT, 600, "middle") + icon("down", 716, 28.5, 9, SOFT) + icon("pin", 753, 28, 13, SOFT)
-    title = lambda words: text(247, 33, words, 14, INK, 650)
+    win += shade(645, 15, 88, 26, 13, .075) + text(682, 32, "Gemini", 11.5, SOFT, 600, "middle") + icon("down", 716, 28.5, 9, SOFT) + icon("pin", 753, 28, 13, SOFT)
+    title = lambda words: text(223, 33, words, 14, INK, 650)
     ask = "Which day was slow, and what next?"
     start = title("New chat") + star(490, 128, 24) + text(490, 172, "Ask anything", 15.5, INK, 650, "middle") + text(490, 192, "Paste a picture or text with ⌘V, drop a file, or start from a recent clip.", 12, SOFT, 400, "middle")
     for i, (at, words, wide) in enumerate(((215, "Describe", 77), (298, "Read the text", 104), (408, "Translate", 80), (494, "Summarize", 91), (591, "Explain", 67))): start += outlined(at, 318, words, wide)
-    start += field(215, 356, 386, 89, 17) + sales(226, 364, .47) + icon("plus", 234, 429, 12, SOFT) + f'<circle cx="585" cy="428" r="12" fill="{BLUE}"/>' + icon("up", 585, 428, 11, "#fff", 1.7)
+    start += field(215, 356, 386, 89, 17) + sales(226, 364, .47) + icon("plus", 234, 429, 12, SOFT) + f'<circle cx="585" cy="428" r="12" fill="#eb7449"/>' + icon("up", 585, 428, 11, "#fff", 1.7)
     start += text(638, 433, "Copy", 13, INK, 650, "middle", 'fill-opacity=".25"') + shade(675, 412, 91, 34, 17, .1) + text(704, 433.5, "Paste", 13, "#fff", 650, "middle")
     start += s.show(0, 3.0, text(252, 433, "Ask about it, or press Return", 13, FAINT), .1) + s.typed(3.1, 4.8, 252, 433, ask, 13, width=232)
     win += s.show(0, 5.0, start, .1)
-    talk = title("Which day was slow, and what next?") + sales(607, 54, 1.0) + box(520, 160, 237, 27, 13.5, BLUE) + text(638.5, 178, ask, 12.5, "#fff", 550, "middle")
-    talk += field(215, 412, 386, 33) + icon("plus", 234, 428.5, 12, SOFT) + text(252, 433, "Ask a follow-up…", 13, FAINT) + f'<circle cx="585" cy="428.5" r="12" fill="{BLUE}" fill-opacity=".3"/>' + icon("up", 585, 428.5, 11, "#fff", 1.7)
-    talk += text(638, 433, "Copy", 13, INK, 650, "middle") + blue(675, 411, 91, 34, "Paste", "⌘↩")
-    for i, wide in enumerate((330, 270, 190)): talk += s.show(5.4, 6.8, box(223, 206 + i * 19, wide, 10, 5, "url(#ai)", 'fill-opacity=".3"'), .15)
+    talk = title("Which day was slow, and what next?") + sales(607, 54, 1.0) + box(520, 160, 237, 27, 13.5, "#eb7449", 'fill-opacity=".2"') + text(638.5, 178, ask, 12.5, INK, 550, "middle")
+    talk += field(215, 412, 386, 33) + icon("plus", 234, 428.5, 12, SOFT) + text(252, 433, "Ask a follow-up…", 13, FAINT) + f'<circle cx="585" cy="428.5" r="12" fill="#eb7449" fill-opacity=".3"/>' + icon("up", 585, 428.5, 11, "#fff", 1.7)
+    talk += text(638, 433, "Copy", 13, INK, 650, "middle") + filled(675, 411, 91, 34, "Paste", "⌘↩")
+    for i, wide in enumerate((330, 270, 190)): talk += s.show(5.4, 6.8, box(223, 206 + i * 19, wide, 10, 5, "#eb7449", 'fill-opacity=".3"'), .15)
     talk += s.show(7.0, 14.5, f'<text x="223" y="214" font-size="14" fill="{INK}"><tspan font-weight="700">Wednesday</tspan> was the slow day. For next week:</text>')
     talk += s.show(7.6, 14.5, box(223, 228, 420, 106, 10, "#fff", f'fill-opacity=".55" stroke="{INK}" stroke-opacity=".1"') + "".join(text(x, 248, w, 11.5, SOFT, 650) for x, w in ((237, "Day"), (307, "Idea"), (545, "Who"))))
     for i, row in enumerate((("Wed", "Two scoops for the price of one", "Mai"), ("Thu", "Open an hour later", "Leo"), ("Fri", "Bring a second freezer", "Mai"))):
@@ -273,7 +272,7 @@ def ask_ai():
         talk += s.show(8.0 + i * .45, 14.5, f'<path d="M223 {yy - 16}h420" stroke="{INK}" stroke-opacity=".08"/>' + "".join(text(x, yy, w, 12.5) for x, w in zip((237, 307, 545), row)), .2)
     talk += s.show(9.6, 14.5, icon("copy", 230, 351, 13, SOFT) + icon("again", 256, 351, 13, SOFT) + outlined(215, 373, "Shorter", 70) + outlined(292, 373, "More detail", 92))
     win += s.show(5.05, 14.5, talk, .1)
-    win += s.show(5.1, 6.9, box(0, 0, 780, 460, 24, "none", 'stroke="url(#ai)" stroke-width="3"'))
+    win += s.show(5.1, 6.9, box(0, 0, 780, 460, 24, "none", 'stroke="#eb7449" stroke-width="3"'))
     s.add(s.show(1.9, 14.4, f'<g transform="translate(52 60) scale(.841)">{win}</g>'))
     s.keys(.8, ["⌥Space"], "Ask AI about the card", 2.7); s.keys(4.9, ["↩"], "Send", 6.1); s.keys(11.3, ["⌘↩"], "Paste the answer, table and all", 14.2)
     s.write()
@@ -293,7 +292,7 @@ def translate():
     p += icon("pin", 525, 28, 13, SOFT) + text(22, 67, jp, 12.5, SOFT) + f'<path d="M22 82h508" stroke="{INK}" stroke-opacity=".1"/>'
     p += s.show(0, 5.2, text(22, 109, en, 16), .12) + s.show(5.3, 11, text(22, 109, vi, 16), .12)
     p += text(22, 133, "Google Translate", 11.5, SOFT) + icon("down", 121, 129.5, 8, SOFT)
-    p += field(14, 150, 360, 34) + star(32, 167, 13) + text(48, 171.5, "Change it, or ask about it…", 12.5, FAINT) + text(410, 171.5, "Copy", 13, INK, 650, "middle") + blue(447, 150, 91, 34, "Paste", "⌘↩")
+    p += field(14, 150, 360, 34) + star(32, 167, 13) + text(48, 171.5, "Change it, or ask about it…", 12.5, FAINT) + text(410, 171.5, "Copy", 13, INK, 650, "middle") + filled(447, 150, 91, 34, "Paste", "⌘↩")
     for x, words, wide in ((14, "More natural", 100), (120, "Shorter", 69), (195, "More formal", 97), (298, "Explain", 67)): p += outlined(x, 194, words, wide, 27)
     s.add(s.show(2.2, 8.8, f'<g transform="translate(110 150)">{p}</g>'))
     s.pointer([(0, {"x": 102, "y": 112, "opacity": 1}), (.6, {"x": 102}), (1.3, {"x": 316, "y": 120}), (2.4, {"opacity": 1}), (2.6, {"opacity": 0})])

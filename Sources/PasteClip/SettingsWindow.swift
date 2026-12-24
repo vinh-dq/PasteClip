@@ -686,7 +686,7 @@ private struct ServiceRow: View {
                     VStack(alignment: .leading, spacing: 3) {
                         HStack(spacing: 6) {
                             Text(service.title).font(.system(size: 13))
-                            if service.isAI { Self.badge("AI", .purple) }
+                            if service.isAI { Self.badge("AI", AIColors.accent, words: .primary) }
                             badge
                         }
                         Text(detail).font(.system(size: 11.5)).foregroundStyle(.secondary)
@@ -728,13 +728,13 @@ private struct ServiceRow: View {
         return Self.badge(label, color)
     }
 
-    private static func badge(_ label: String, _ color: Color) -> some View {
+    private static func badge(_ label: String, _ color: Color, words: Color? = nil) -> some View {
         Text(label)
             .font(.system(size: 10, weight: .semibold))
             .padding(.horizontal, 6)
             .padding(.vertical, 2)
-            .foregroundStyle(color)
-            .background(Capsule().fill(color.opacity(0.14)))
+            .foregroundStyle(words ?? color)
+            .background(Capsule().fill(color.opacity(words == nil ? 0.14 : 0.24)))
     }
 
     private var detail: String {
@@ -794,7 +794,7 @@ private struct APIKeyEditor: View {
                     .font(.system(size: 18, weight: .semibold))
                     .foregroundStyle(.white)
                     .frame(width: 40, height: 40)
-                    .background(RoundedRectangle(cornerRadius: 9).fill(service.isAI ? Color.purple : Color.accentColor))
+                    .background(RoundedRectangle(cornerRadius: 9).fill(service.isAI ? Color.brandFill : Color.accentColor))
                 VStack(alignment: .leading, spacing: 3) {
                     Text("\(service.title) API Key").font(.title3.weight(.semibold))
                     Text(hasKey ? "Your key is saved. Change the key or the model, then test again to save the change."
@@ -1018,7 +1018,7 @@ private extension View {
             .frame(height: 32)
             .background(RoundedRectangle(cornerRadius: 8).fill(Color(nsColor: .textBackgroundColor)))
             .overlay(RoundedRectangle(cornerRadius: 8)
-                .strokeBorder(focused ? Color.accentColor : Color.primary.opacity(0.18), lineWidth: focused ? 2 : 1))
+                .strokeBorder(focused ? Color.accentColor : Color.primary.opacity(0.18), lineWidth: focused ? 1.4 : 1))
     }
 }
 

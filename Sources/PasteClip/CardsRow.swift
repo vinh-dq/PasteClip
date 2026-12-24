@@ -281,7 +281,6 @@ private struct CardGlyph: View {
     let action: () -> Void
     @StateObject private var hovering = ViewState(false)
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(\.colorScheme) private var colorScheme
     private var isAI: Bool { symbol == AIColors.symbol }
 
     var body: some View {
@@ -294,19 +293,18 @@ private struct CardGlyph: View {
             .padding(.horizontal, words == nil ? 0 : 9)
             .frame(minWidth: 26, minHeight: 26, maxHeight: 26)
             // Drawn rather than real glass, which is worked out again for every frame the row moves.
-            .background(Capsule().fill(hovering.value ? isAI ? AnyShapeStyle(AIColors.mark(colorScheme)) : AnyShapeStyle(Color.accentColor)
-                                      : AnyShapeStyle(Color(nsColor: .controlBackgroundColor)))
+            .background(Capsule().fill(hovering.value ? isAI ? .brandFill : .accentColor : Color(nsColor: .controlBackgroundColor))
                 .shadow(color: .black.opacity(0.1), radius: 2, y: 1))
             .overlay {
                 if isAI {
-                    Capsule().strokeBorder(AIColors.line(colorScheme), lineWidth: 1.25)
+                    Capsule().strokeBorder(AIColors.edge, lineWidth: 1.25)
                 } else {
                     Capsule().strokeBorder(Color.primary.opacity(hovering.value ? 0 : 0.1), lineWidth: 0.5)
                 }
             }
             .contentShape(Capsule())
             .scaleEffect(hovering.value && !reduceMotion ? 1.1 : 1)
-            .shadow(color: Color.accentColor.opacity(hovering.value ? 0.35 : 0), radius: 6, y: 2)
+            .shadow(color: (isAI ? Color.brand : .accentColor).opacity(hovering.value ? 0.35 : 0), radius: 6, y: 2)
         }
         .buttonStyle(.plain)
         .onHover { hovering.value = $0 }

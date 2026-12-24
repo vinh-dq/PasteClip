@@ -255,7 +255,7 @@ final class AnswerWindow {
     init(_ model: AnswerModel, history: AnswerHistory, access: AIAccess) {
         self.access = access
         desk = AnswerDesk(model, history: history)
-        let hosting = HostingView(rootView: AnswerDeskView(desk: desk, access: access, tone: tone, reader: reader))
+        let hosting = HostingView(rootView: AnswerDeskView(desk: desk, access: access, tone: tone, reader: reader).tint(.brand))
         hosting.sizingOptions = []
         panel.contentView = hosting
         desk.close = { [weak self] in self?.close() }
@@ -548,10 +548,12 @@ private struct AnswerList: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 0) {
+                // In the window's corner, as in the translation panel; it stays there while searching.
+                QuietButton(symbol: "xmark", help: "Close (Esc)") { desk.close() }
                 if desk.isSearching {
-                    search
+                    search.padding(.leading, 4)
                 } else {
-                    Text("Chats").font(.system(size: 11.5, weight: .semibold)).foregroundStyle(.secondary).padding(.leading, 9).allowsHitTesting(false)
+                    Text("Chats").font(.system(size: 11.5, weight: .semibold)).foregroundStyle(.secondary).padding(.leading, 4).allowsHitTesting(false)
                     Spacer(minLength: 0)
                     if !history.all.isEmpty { QuietButton(symbol: "magnifyingglass", help: "Search chats (⌘F)") { desk.isSearching = true } }
                     QuietButton(symbol: "square.and.pencil", help: "New chat (⌘N)") { desk.newChat() }
@@ -584,7 +586,7 @@ private struct AnswerList: View {
                     HStack(spacing: 8) {
                         Text("Chat removed").font(.system(size: 12)).foregroundStyle(.secondary)
                         Button("Undo") { _ = desk.undoRemove() }.buttonStyle(.plain).focusable(false)
-                            .font(.system(size: 12, weight: .semibold)).foregroundStyle(Color.accentColor).help("Undo (⌘Z)")
+                            .font(.system(size: 12, weight: .semibold)).foregroundStyle(.primary).help("Undo (⌘Z)")
                     }
                     .padding(.horizontal, 13).frame(height: 30)
                     .background(Capsule().fill(Color(nsColor: .windowBackgroundColor)))
@@ -602,9 +604,9 @@ private struct AnswerList: View {
             Image(systemName: "magnifyingglass").font(.system(size: 10.5, weight: .semibold)).foregroundStyle(.secondary)
             TextField("Search chats", text: $desk.query).textFieldStyle(.plain).font(.system(size: 12.5)).focused($typing)
             Button { desk.endSearch() } label: {
-                Image(systemName: "xmark").font(.system(size: 8.5, weight: .bold)).foregroundStyle(.secondary).frame(width: 20, height: 26).contentShape(Rectangle())
+                Image(systemName: "xmark.circle.fill").font(.system(size: 11)).foregroundStyle(.secondary).frame(width: 20, height: 26).contentShape(Rectangle())
             }
-            .buttonStyle(.plain).focusable(false).help("Close (Esc)").accessibilityLabel("Close search")
+            .buttonStyle(.plain).focusable(false).help("End search (Esc)").accessibilityLabel("End search")
         }
         .padding(.leading, 10).padding(.trailing, 4).frame(height: 28)
         .background(Capsule().fill(Color.primary.opacity(0.07)))
@@ -698,8 +700,8 @@ struct AnswerView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .overlay {
             if dropping.value {
-                RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(Color.accentColor, lineWidth: 2)
-                    .background(RoundedRectangle(cornerRadius: 16, style: .continuous).fill(Color.accentColor.opacity(0.08)))
+                RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(Color.brand, lineWidth: 2)
+                    .background(RoundedRectangle(cornerRadius: 16, style: .continuous).fill(Color.brandFill.opacity(0.08)))
                     .padding(8).allowsHitTesting(false).transition(.opacity)
             }
         }
@@ -812,7 +814,7 @@ struct AnswerView: View {
         }
         .padding(.leading, 7).padding(.trailing, 5)
         .background(shape.fill(Color.primary.opacity(0.06)))
-        .aiRim(shape, glow: typing ? 0.6 : 0)
+        .aiRim(shape, glow: typing ? 0.38 : 0)
         .animation(.easeOut(duration: 0.18), value: typing)
         .contentShape(shape)
         .onTapGesture { typing = true }
@@ -831,7 +833,7 @@ struct AnswerView: View {
             let stops = model.working && isBlank
             Button { stops ? model.stop() : model.submit() } label: {
                 Image(systemName: stops ? "stop.fill" : "arrow.up").font(.system(size: stops ? 9 : 11, weight: .bold)).foregroundStyle(.white)
-                    .frame(width: 24, height: 24).background(Circle().fill(Color.accentColor))
+                    .frame(width: 24, height: 24).background(Circle().fill(Color.brandFill))
             }
             .buttonStyle(.plain).focusable(false).disabled(!stops && isBlank).opacity(!stops && isBlank ? 0.35 : 1)
             .help(stops ? "Stop (Esc)" : model.working ? "Ask after this answer (Return)" : "Ask (Return, ⇧Return for a new line)")
@@ -849,8 +851,9 @@ private struct AnswerHeader: View {
 
     var body: some View {
         HStack(spacing: 6) {
-            QuietButton(symbol: "xmark", help: "Close (Esc)") { desk.close() }
             Text(model.title).font(.system(size: 14, weight: .semibold)).lineLimit(1).allowsHitTesting(false)
+                // In line with the text under it.
+                .padding(.leading, 8)
             Spacer(minLength: 8)
             AIChooser(access: access, settings: settings, title: model.source, changed: { model.providerChanged() }, openSettings: { desk.openSettings() })
             QuietButton(symbol: desk.pinned ? "pin.fill" : "pin", help: desk.pinned ? "Unpin (⌘P)" : "Keep on screen after pasting (⌘P)", on: desk.pinned) {
@@ -1095,9 +1098,10 @@ private struct AnswerThread: View {
                 HStack(spacing: 6) { ForEach(turn.attachments.prefix(4)) { AttachmentTile(attachment: $0, height: 84) } }
             }
             if let question = turn.question {
-                Text(question).font(.system(size: 12.5, weight: .medium)).foregroundStyle(.white).textSelection(.enabled)
+                Text(question).font(.system(size: 12.5, weight: .medium)).textSelection(.enabled)
                     .padding(.horizontal, 13).padding(.vertical, 6)
-                    .background(RoundedRectangle(cornerRadius: 15, style: .continuous).fill(Color.accentColor))
+                    // A wash: filled, it drew the eye from the answer and from Paste.
+                    .background(RoundedRectangle(cornerRadius: 15, style: .continuous).fill(Color.brand.opacity(0.2)))
                     .frame(maxWidth: 380, alignment: .trailing)
             }
         }

@@ -204,8 +204,8 @@ struct TranslationAskField: View {
                 .textFieldStyle(.plain).font(.system(size: 13)).focused($typing)
             if !tuner.field.isEmpty {
                 Button { tuner.submit() } label: {
-                    Image(systemName: "arrow.up").font(.system(size: 11, weight: .bold)).foregroundStyle(Color.accentColor)
-                        .frame(width: 25, height: 25).background(Circle().fill(Color.accentColor.opacity(0.16)))
+                    Image(systemName: "arrow.up").font(.system(size: 11, weight: .bold)).foregroundStyle(.white)
+                        .frame(width: 24, height: 24).background(Circle().fill(Color.brandFill))
                 }
                 .buttonStyle(.plain).focusable(false).accessibilityLabel("Ask")
             }
@@ -213,7 +213,7 @@ struct TranslationAskField: View {
         .padding(.leading, 12).padding(.trailing, 5)
         .frame(height: 34)
         .background(Capsule().fill(Color.primary.opacity(0.065)))
-        .aiRim(Capsule(), glow: typing ? 0.6 : 0)
+        .aiRim(Capsule(), glow: typing ? 0.38 : 0)
         .animation(.easeOut(duration: 0.18), value: typing)
         .opacity(isEnabled ? 1 : 0.5)
         .contentShape(Capsule())
@@ -323,7 +323,7 @@ struct ConsentRow: View {
             }
             Spacer(minLength: 4)
             CapsuleButton(title: "Not Now", action: decline)
-            CapsuleButton(title: "Send", prominent: true, action: agree)
+            CapsuleButton(title: "Send", prominent: true, tint: .brandFill, action: agree)
         }
         .padding(.leading, 10)
     }

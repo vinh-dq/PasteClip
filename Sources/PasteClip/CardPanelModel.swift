@@ -168,11 +168,11 @@ final class CardPanelModel: ObservableObject {
     }
 
     var chips: [PanelButton] {
-        Array(asks.prefix(3)) + [PanelButton(id: "more", title: "More", color: .accentColor) { [weak self] in self?.show(.more) }]
+        Array(asks.prefix(3)) + [PanelButton(id: "more", title: "More to ask AI", symbol: "ellipsis") { [weak self] in self?.show(.more) }]
     }
 
     var newPrompt: PanelButton {
-        PanelButton(id: "new-prompt", title: "New prompt…", symbol: "plus", color: .accentColor) { [weak self] in
+        PanelButton(id: "new-prompt", title: "New prompt…", symbol: "plus") { [weak self] in
             self?.field = ""
             self?.secondField = ""
             self?.show(.newPrompt)

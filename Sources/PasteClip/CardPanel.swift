@@ -20,7 +20,7 @@ final class CardPanelController {
     init(access: AIAccess) {
         settings = access.settings
         model = CardPanelModel(access: access)
-        let hosting = HostingView(rootView: CardPanelView(model: model, settings: settings, tone: tone))
+        let hosting = HostingView(rootView: CardPanelView(model: model, settings: settings, tone: tone).tint(.brand))
         // The panel's size is set when it opens; what it shows never resizes it.
         hosting.sizingOptions = []
         panel.contentView = hosting
@@ -288,13 +288,19 @@ struct CardPanelView: View {
         VStack(spacing: 7) {
             if model.canAsk {
                 askField("Ask AI about \(model.noun)…", raised: true)
-                SnugRow(spacing: 2) { ForEach(model.chips) { PanelChip(button: $0, focus: model.focus) } }
+                HStack(spacing: 4) {
+                    SnugRow(spacing: 2) { ForEach(model.chips.dropLast()) { PanelChip(button: $0, focus: model.focus) } }
+                    // As a word beside the others it read as one more thing to ask.
+                    if let more = model.chips.last { PanelMore(button: more, focus: model.focus) }
+                }
+                // Under the field's key.
+                .padding(.trailing, 4)
             } else {
                 setup.frame(height: 67)
             }
         }
         .padding(8)
-        .aiRim(RoundedRectangle(cornerRadius: 16, style: .continuous), glow: focus == .first ? 0.55 : 0.22, tint: 0.13)
+        .aiRim(RoundedRectangle(cornerRadius: 16, style: .continuous), glow: focus == .first ? 0.38 : 0.16, tint: 0.12)
         .animation(.easeOut(duration: 0.18), value: focus)
     }
 
@@ -401,7 +407,7 @@ struct CardPanelView: View {
             } else {
                 Button { model.submit() } label: {
                     Image(systemName: "arrow.up").font(.system(size: 10.5, weight: .bold)).foregroundStyle(.white)
-                        .frame(width: 22, height: 22).background(Circle().fill(Color.accentColor))
+                        .frame(width: 22, height: 22).background(Circle().fill(Color.brandFill))
                 }
                 .buttonStyle(.plain).focusable(false).accessibilityLabel("Ask")
             }
@@ -409,8 +415,8 @@ struct CardPanelView: View {
         .padding(.leading, 12).padding(.trailing, 6)
         .frame(height: 32)
         .background(Capsule().fill(raised ? Color(nsColor: .textBackgroundColor).opacity(0.85) : Color.primary.opacity(0.06)))
-        // On the first screen the box around it wears the colours.
-        .aiRim(Capsule(), width: raised ? 0 : 1.5, glow: !raised && focus == .first ? 0.6 : 0)
+        // On the first screen the box around it wears the colour.
+        .aiRim(Capsule(), width: raised ? 0 : 1.05, glow: !raised && focus == .first ? 0.38 : 0)
         .contentShape(Capsule())
         .onTapGesture { focus = .first }
     }
@@ -419,7 +425,7 @@ struct CardPanelView: View {
         TextField(prompt, text: text).textFieldStyle(.plain).font(.system(size: 13)).focused($focus, equals: field)
             .padding(.horizontal, 14).frame(height: 34)
             .background(Capsule().fill(Color.primary.opacity(0.06)))
-            .overlay(Capsule().strokeBorder(Color.accentColor.opacity(focus == field ? 0.7 : 0), lineWidth: 1.5))
+            .overlay(Capsule().strokeBorder(Color.brand.opacity(focus == field ? 0.7 : 0), lineWidth: 1.05))
             .onAppear { DispatchQueue.main.async { focus = field } }
     }
 
@@ -474,7 +480,7 @@ struct PanelButtonBody<Label: View, S: InsettableShape>: View {
         Button(action: button.perform) {
             label(hovering.value)
                 .background(shape.fill(hovering.value ? hoverFill : fill))
-                .overlay(shape.strokeBorder(Color.accentColor, lineWidth: focus.highlighted == button.id ? 2 : 0))
+                .overlay(shape.strokeBorder(Color.brand, lineWidth: focus.highlighted == button.id ? 2 : 0))
                 .overlay(alignment: .topTrailing) {
                     if focus.showsKeys, let key = button.key {
                         KeyCap(key, size: 16).offset(x: 3, y: -3).allowsHitTesting(false).transition(.opacity)
@@ -498,8 +504,8 @@ struct PanelTile: View {
 
     var body: some View {
         PanelButtonBody(button: button, focus: focus, shape: RoundedRectangle(cornerRadius: 14, style: .continuous),
-                        fill: prominent ? .accentColor : .primary.opacity(0.07),
-                        hoverFill: prominent ? .accentColor.opacity(0.88) : .accentColor.opacity(0.16)) { _ in
+                        fill: prominent ? .brandFill : .primary.opacity(0.07),
+                        hoverFill: prominent ? .brandFill.opacity(0.88) : .primary.opacity(0.13)) { _ in
             VStack(spacing: 5) {
                 Image(systemName: button.symbol ?? "").font(.system(size: 15, weight: .medium)).frame(height: 18)
                 Text(button.title).font(.system(size: 11.5, weight: .semibold)).lineLimit(1).minimumScaleFactor(0.8)
@@ -554,9 +560,22 @@ struct PanelChip: View {
     let focus: PanelFocus
 
     var body: some View {
-        PanelButtonBody(button: button, focus: focus, shape: Capsule(), fill: .clear) { _ in
+        PanelButtonBody(button: button, focus: focus, shape: Capsule(), fill: .clear, hoverFill: AIColors.accent.opacity(0.18)) { _ in
             Text(button.title).font(.system(size: 12.5, weight: .medium)).foregroundStyle(button.color ?? .primary).lineLimit(1)
                 .frame(maxWidth: .infinity).frame(height: 28)
+        }
+    }
+}
+
+/// The way to the rest of a row: a small round button with dots, not a word like those before it.
+struct PanelMore: View {
+    let button: PanelButton
+    let focus: PanelFocus
+
+    var body: some View {
+        PanelButtonBody(button: button, focus: focus, shape: Circle(), hoverFill: AIColors.accent.opacity(0.18)) { _ in
+            Image(systemName: button.symbol ?? "ellipsis").font(.system(size: 11, weight: .semibold)).foregroundStyle(.secondary)
+                .frame(width: 24, height: 24)
         }
     }
 }
@@ -566,8 +585,8 @@ struct PanelPill: View {
     let focus: PanelFocus
 
     var body: some View {
-        PanelButtonBody(button: button, focus: focus, shape: Capsule(), fill: button.on ? button.color ?? .accentColor : .primary.opacity(0.07),
-                        hoverFill: button.on ? (button.color ?? .accentColor).opacity(0.85) : .accentColor.opacity(0.18)) { _ in
+        PanelButtonBody(button: button, focus: focus, shape: Capsule(), fill: button.on ? button.color ?? .brandFill : .primary.opacity(0.07),
+                        hoverFill: button.on ? (button.color ?? .brandFill).opacity(0.85) : .primary.opacity(0.13)) { _ in
             HStack(spacing: 5) {
                 if let symbol = button.symbol { Image(systemName: symbol).font(.system(size: 10, weight: .semibold)) }
                 if let color = button.color { Circle().fill(button.on ? Color.white : color).frame(width: 7, height: 7) }
@@ -592,7 +611,7 @@ struct PanelTool: View {
                 Image(systemName: button.symbol ?? "").font(.system(size: 13, weight: .medium)).frame(height: 16)
                 Text(button.title).font(.system(size: 10.5, weight: .medium)).lineLimit(1)
             }
-            .foregroundStyle(hovering && button.color != nil ? Color.white : button.on ? Color.accentColor : hovering ? .primary : .secondary)
+            .foregroundStyle(hovering && button.color != nil ? Color.white : button.on ? Color.brand : hovering ? .primary : .secondary)
             .frame(maxWidth: .infinity).frame(height: 44)
         }
     }
@@ -623,8 +642,8 @@ struct PanelEnding: View {
     let focus: PanelFocus
 
     var body: some View {
-        PanelButtonBody(button: button, focus: focus, shape: Capsule(), fill: prominent ? .accentColor : .primary.opacity(0.07),
-                        hoverFill: prominent ? .accentColor.opacity(0.88) : .primary.opacity(0.13)) { _ in
+        PanelButtonBody(button: button, focus: focus, shape: Capsule(), fill: prominent ? .brandFill : .primary.opacity(0.07),
+                        hoverFill: prominent ? .brandFill.opacity(0.88) : .primary.opacity(0.13)) { _ in
             Text(button.title).font(.system(size: 12.5, weight: .semibold)).foregroundStyle(prominent ? Color.white : Color.primary)
                 .padding(.horizontal, 15).frame(maxWidth: .infinity).frame(height: height)
         }

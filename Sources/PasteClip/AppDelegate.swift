@@ -378,11 +378,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if shelf.isVisible { return shelf.askAI() }
         if textPanel.isVisible { return textPanel.hide() }
         guard !SelectedText.isReading else { return }
-        SelectedText.read(suspending: store) { [weak self] text in
+        SelectedText.read(suspending: store, late: { [weak self] text in
+            // There was a selection after all: the panel for it takes the place of the chat just opened,
+            // unless that was closed or is being typed in already.
+            guard let self, let window = self.answers.active, !window.desk.current.hasQuestion else { return }
+            if window.desk.current.isNew, !window.desk.pinned { window.close() }
+            self.textPanel.show(text: text)
+        }, { [weak self] text in
             guard let self else { return }
             guard let text else { return self.answers.open() }
             self.textPanel.show(text: text)
-        }
+        })
     }
 
     /// The AI window: the earlier chats and a new one.
