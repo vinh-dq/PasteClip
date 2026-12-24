@@ -41,6 +41,9 @@ final class TranslationTuner: ObservableObject {
     /// When consent was asked for, so the Return that asked the question doesn't also give it.
     private(set) var consentShown = Date.distantPast
 
+    /// Asked while there's no translation to ask about: one is made first.
+    var askBefore: (Ask) -> Void = { _ in }
+
     /// What is being translated, and into which language.
     var original = ""
     var target = ""
@@ -117,13 +120,14 @@ final class TranslationTuner: ObservableObject {
 
     func submit() {
         let words = field.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !words.isEmpty, !working, current != nil, access.canAsk else { return }
+        guard !words.isEmpty, !working, access.canAsk else { return }
         field = ""
         ask(Ask(title: words))
     }
 
     func ask(_ ask: Ask) {
-        guard !working, current != nil, access.canAsk else { return }
+        guard !working, access.canAsk else { return }
+        guard current != nil else { return askBefore(ask) }
         last = ask
         run()
     }
@@ -242,7 +246,7 @@ struct TranslationTunerView: View {
                 HStack(spacing: 6) {
                     ForEach(TranslationTuner.chips, id: \.title) { chip in SuggestionChip(title: chip.title) { tuner.ask(chip) } }
                 }
-                .disabled(tuner.working || tuner.current == nil)
+                .disabled(tuner.working)
                 if let failure = tuner.failure {
                     VStack(alignment: .leading, spacing: 7) {
                         Label(failure, systemImage: "exclamationmark.circle").font(.system(size: 12.5)).foregroundStyle(.secondary)

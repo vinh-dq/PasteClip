@@ -21,6 +21,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private lazy var textPanel = CardPanelController(access: aiAccess)
     private lazy var aiAccess = AIAccess(store: store, settings: settings, keys: apiKeys)
     private lazy var answers = AnswerWindows(access: aiAccess)
+    private lazy var welcome: WelcomeController = {
+        let welcome = WelcomeController(settings: settings, access: aiAccess)
+        welcome.openSettings = { [weak self] in self?.settingsWindow.show(.ai) }
+        return welcome
+    }()
     private let toast = Toast()
     private lazy var stackPanel = StackController(store: store, settings: settings)
     private lazy var noteStore = NoteStore(directory: store.directory)
@@ -41,7 +46,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.mainMenu = Self.editMenu()
+        // New here rather than from when history was kept forever.
+        if settings.retentionWasUnset, store.items.isEmpty { settings.retentionDays = RetentionStep.month.rawValue }
         bindSettings()
+        store.onCleared = { [weak self] in self?.answers.clear() }
         store.onCapture = { [weak self] _ in self?.play("Tink") }
         shelf.onPasted = { [weak self] in self?.play("Pop") }
         shelf.onSaveAsNote = { [weak self] items in
@@ -56,6 +64,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         shelf.onTranslateInto = { [weak self] items, language, withAI in self?.translation.show(items, target: language, withAI: withAI) }
         translation.openSettings = { [weak self] in self?.settingsWindow.show(.ai) }
         answers.paste = { [weak self] text in self?.paste(answer: text) }
+        // Clips picked while the AI window was in use go into it, not into the app behind it.
+        shelf.receiver = { [weak self] in self?.answers.active }
+        shelf.onOpenChats = { [weak self] in self?.answers.open(about: $0) }
+        textPanel.model.actions.openChats = { [weak self] in
+            self?.textPanel.hide()
+            self?.answers.open()
+        }
         answers.openSettings = { [weak self] in self?.settingsWindow.show(.ai) }
         shelf.onTranslateImage = { [weak self] item, language in self?.floatingImages.show(item, translate: true, target: language) }
         textPanel.model.actions.answer = { [weak self] request in
@@ -72,6 +87,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         shelf.onEditImage = { [weak self] item in self?.imageEditors.edit(item) }
         shelf.onFloatImages = { [weak self] items in items.forEach { self?.floatingImages.show($0) } }
+        floatingImages.onAskAI = { [weak self] image, name in self?.answers.ask(about: image, name: name) }
         imageEditors.onFloat = { [weak self] item in self?.floatingImages.show(item) }
         floatingImages.onEdit = { [weak self] item in self?.imageEditors.edit(item) }
         shelf.onTranslateImages = { [weak self] items in items.forEach { self?.floatingImages.show($0, translate: true) } }
@@ -92,16 +108,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         store.start()
         notes.start()
         timers.start()
-        // Moves keys left in a plain file by earlier builds into the keychain, without reading it otherwise.
-        _ = apiKeys
         setupStatusItem()
 
-        if !Paster.isTrusted { Paster.requestTrust() }
+        // Not over what a run for trying something out was opened for.
+        if !CommandLine.arguments.contains(where: ["--open", "--store", "--translate", "--translate-image", "--read-text-from"].contains) {
+            welcome.showIfNeeded(isNew: store.items.isEmpty)
+            // From a timer rather than the main queue, which would stand still, shortcuts and all, until it's answered.
+            let keys = Timer(timeInterval: 1, repeats: true) { [weak self] timer in
+                guard let self, !self.welcome.isOpen else { return }
+                timer.invalidate()
+                self.apiKeys.moveOutOnce()
+            }
+            RunLoop.main.add(keys, forMode: .default)
+        }
+        PermissionCard.shared.say = { [weak self] words in
+            guard let self else { return }
+            self.toast.sharingType = self.settings.hideDuringScreenSharing ? .none : .readOnly
+            self.toast.show(words, symbol: "doc.on.clipboard")
+        }
+        Permission.review = { [weak self] in self?.welcome.show() }
         openFromArguments()
     }
 
     /// Lets you jump straight to a screen while working on the UI:
-    /// `PasteClip --open shelf|card|ask-text|capture|timer|timer-due|note|notes-list|preview|editor|float|general|text|translation|privacy|shortcuts`, `--translate "some text"`,
+    /// `PasteClip --open shelf|card|ask-text|welcome|chat|answer|capture|timer|timer-due|note|notes-list|preview|editor|float|general|text|translation|privacy|shortcuts`, `--translate "some text"`,
     /// `--translate-image path/to/image.png` (floated, translated where its text is), `--read-text-from
     /// path/to/image.png` (as if that area of the screen were picked for its text), or `--open offer|stack`
     /// (the card after a screenshot for the latest image; the paste stack with the three latest texts).
@@ -129,7 +159,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             offer(image)
         } else if args[i + 1] == "stack" {
             store.stackMode = true
-            for item in store.items.filter { $0.kind == .text }.prefix(3).reversed() { store.addToStack(item) }
+            for item in store.items.filter({ $0.kind == .text }).prefix(3).reversed() { store.addToStack(item) }
         } else if args[i + 1] == "note" {
             notes.newNote()
         } else if args[i + 1] == "notes-list" {
@@ -141,6 +171,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { self.shelf.showCardPanel() }
         } else if args[i + 1] == "ask-text" {
             textPanel.show(text: "Thanks for the quick turnaround! The new build fixes the login issue.")
+        } else if args[i + 1] == "welcome" {
+            welcome.show()
+        } else if args[i + 1] == "chat" {
+            answers.open()
+        } else if args[i + 1] == "answer", let item = store.items.first(where: \.isImage) ?? store.items.first {
+            answers.show(AnswerRequest(items: [item], title: "Describe", request: AIAction.describe.request(subject: .image), action: .describe))
         } else if args[i + 1] == "timer" {
             timers.beginAdd()
         } else if args[i + 1] == "timer-due" {
@@ -163,12 +199,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func offer(_ item: ClipItem) {
         guard let image = store.image(for: item) else { return }
         screenshotOffer.sharingType = settings.hideDuringScreenSharing ? .none : .readOnly
-        screenshotOffer.show(item, image: image) { [weak self] choice in
+        screenshotOffer.show(item, image: image, asksAI: settings.aiEnabled) { [weak self] choice in
             guard let self, let current = self.store.item(withID: item.id) else { return }
             switch choice {
             case .edit: self.imageEditors.edit(current)
             case .float: self.floatingImages.show(current)
             case .translate: self.floatingImages.show(current, translate: true)
+            case .ask: self.answers.ask(about: current)
             }
         }
     }
@@ -184,11 +221,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         store.flush()
         notes.flush()
         timers.flush()
+        answers.flush()
     }
 
     private func bindSettings() {
         settings.$historyLimit.sink { [store] in store.historyLimit = $0 }.store(in: &subscriptions)
-        settings.$retentionDays.sink { [store] in store.retentionDays = $0 }.store(in: &subscriptions)
+        settings.$retentionDays.sink { [store, settings] in store.retentionDays = settings.clipDays($0) }.store(in: &subscriptions)
         settings.$excludedBundleIDs.sink { [store] in store.excludedBundleIDs = Set($0) }.store(in: &subscriptions)
         settings.$skipConcealed.sink { [store] in store.skipConcealed = $0 }.store(in: &subscriptions)
         settings.$skipTransient.sink { [store] in store.skipTransient = $0 }.store(in: &subscriptions)
@@ -293,8 +331,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             return
         }
         store.copyToPasteboard(item, plainText: settings.alwaysPlainText)
-        Paster.pasteIntoFrontApp()
-        play("Pop")
+        if PermissionCard.shared.paste(after: 0.05) { play("Pop") }
     }
 
     // MARK: - Text from the screen
@@ -319,6 +356,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     /// The shelf closes only once the screen is pictured, so an open shelf is in the screenshot.
     @objc private func captureScreenshot() {
+        // Not allowed yet: the card that says so comes up where the shelf is.
+        if !ScreenTextCapture.hasAccess { shelf.hide() }
         screenshot.start(hiding: screenshotOffer.windowIDs, frozen: { [weak self] in self?.shelf.hide() })
     }
 
@@ -333,30 +372,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         translation.translateSelectionOrClipboard()
     }
 
-    /// With the shelf open, asks about the clips selected there; otherwise about the text selected
-    /// in the front app, or the text on the clipboard.
+    /// The shortcut: about the clip picked in the shelf, else the text selected in the app in front, else
+    /// a chat. Pressed again it closes what it opened.
     @objc private func askAI() {
+        if let window = answers.active { return window.close() }
         if shelf.isVisible { return shelf.toggleCardPanel() }
         if textPanel.isVisible { return textPanel.hide() }
         guard !SelectedText.isReading else { return }
         SelectedText.read(suspending: store) { [weak self] text in
             guard let self else { return }
-            let pasteboard = NSPasteboard.general
-            let concealed = (pasteboard.types ?? []).contains(.init("org.nspasteboard.ConcealedType"))
-            let text = text ?? (concealed ? nil : pasteboard.string(forType: .string))
-            guard let text, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-                self.toast.sharingType = self.settings.hideDuringScreenSharing ? .none : .readOnly
-                return self.toast.show("Select some text first", symbol: "sparkles")
-            }
+            guard let text else { return self.answers.open() }
             self.textPanel.show(text: text)
         }
     }
 
+    /// The AI window: the earlier chats and a new one.
+    @objc private func openChats() { answers.open() }
+
     /// Puts an answer where the selected text was.
     private func paste(answer: String) {
         store.copyWithoutSaving(answer)
-        guard Paster.isTrusted else { return Paster.requestTrust() }
-        Paster.pasteIntoFrontApp(after: 0.05)
+        PermissionCard.shared.paste(after: 0.05)
     }
 
     /// The app shows no menu bar, but text fields (Settings, the key popover) only get ⌘X, ⌘C, ⌘V,
@@ -381,7 +417,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     /// Opens the connection to the chosen web service. Skipped if done in the last 20 seconds,
     /// when the connection is still open, unless `force`.
     private func warmUpTranslation(force: Bool) {
-        let service = settings.translationService
+        let service = StandIns.shared.likely(for: settings.translationService, standIn: settings.translationStandIn)
         guard service != .apple, force || Date().timeIntervalSince(lastWarmUp) > 20 else { return }
         lastWarmUp = Date()
         Task { await WebTranslator(service: service).warmUp() }
@@ -408,7 +444,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.addItem(item("Translate Screen Area", #selector(translateScreen), settings.translateScreenHotKey))
         menu.addItem(item("Float Latest Image", #selector(floatImage), settings.floatImageKey))
         menu.addItem(item("Translate Selection or Clipboard", #selector(translate), settings.translateHotKey))
-        if settings.aiEnabled { menu.addItem(item("Ask AI About Selection", #selector(askAI), settings.aiHotKey)) }
+        if settings.aiEnabled { menu.addItem(item("Ask AI", #selector(openChats), settings.aiHotKey)) }
         if settings.timerEnabled {
             menu.addItem(.separator())
             menu.addItem(item("New Timer", #selector(newTimer), settings.newTimerHotKey))
@@ -428,8 +464,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         menu.addItem(.separator())
         menu.addItem(item(store.paused ? "Resume Capturing" : "Pause Capturing", #selector(togglePause), nil))
-        if !Paster.isTrusted {
-            menu.addItem(item("Enable Direct Paste…", #selector(requestAccessibility), nil))
+        if !Permission.allCases.allSatisfy(\.isOn) {
+            menu.addItem(item("Finish Setting Up…", #selector(showPermissions), nil))
         }
         menu.addItem(item("Settings…", #selector(openSettings), nil, key: ","))
         menu.addItem(.separator())
@@ -473,15 +509,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     @objc private func togglePause() { store.paused.toggle() }
 
-    @objc private func requestAccessibility() { Paster.requestTrust() }
+    @objc private func showPermissions() { welcome.show() }
 
     @objc private func clearHistory() {
         let alert = NSAlert()
         alert.messageText = "Clear clipboard history?"
-        alert.informativeText = "Clips on a pinboard are kept."
+        alert.informativeText = "Clips on a pinboard are kept. AI chats are deleted too."
         alert.addButton(withTitle: "Clear")
         alert.addButton(withTitle: "Cancel")
         NSApp.activate()
-        if alert.runModal() == .alertFirstButtonReturn { store.clearHistory() }
+        if alert.runModal() == .alertFirstButtonReturn {
+            store.clearHistory()
+        }
     }
 }

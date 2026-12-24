@@ -288,7 +288,7 @@ struct CardPanelView: View {
         VStack(spacing: 7) {
             if model.canAsk {
                 askField("Ask AI about \(model.noun)…", raised: true)
-                HStack(spacing: 4) { ForEach(model.chips) { PanelChip(button: $0, focus: model.focus) } }
+                SnugRow(spacing: 2) { ForEach(model.chips) { PanelChip(button: $0, focus: model.focus) } }
             } else {
                 setup.frame(height: 67)
             }
@@ -381,6 +381,9 @@ struct CardPanelView: View {
             }
             Text(title).font(.system(size: 13, weight: .semibold)).lineLimit(1)
             Spacer(minLength: 8)
+            if choosing, model.selectedText != nil {
+                QuietButton(symbol: "bubble.left.and.bubble.right", help: "AI chats") { model.actions.openChats() }
+            }
             if choosing { AIChooser(access: model.access, settings: settings, title: model.access.provider(), openSettings: model.actions.openSettings) } else { Text(detail).font(.system(size: 11.5)).foregroundStyle(.secondary).lineLimit(1) }
         }
         .padding(.horizontal, 2)
@@ -503,6 +506,45 @@ struct PanelTile: View {
             }
             .foregroundStyle(prominent ? Color.white : Color.primary)
             .frame(maxWidth: .infinity).frame(height: 58)
+        }
+    }
+}
+
+/// One row in which each piece is as wide as its words, with the room left shared evenly: in equal columns
+/// a longer name was cut short beside short ones with room to spare. Too much for the row: the widest give way.
+private struct SnugRow: Layout {
+    let spacing: CGFloat
+
+    private func widths(_ subviews: Subviews, in total: CGFloat) -> [CGFloat] {
+        var widths = subviews.map { $0.sizeThatFits(.unspecified).width }
+        guard !widths.isEmpty else { return [] }
+        let room = total - spacing * CGFloat(widths.count - 1)
+        let left = room - widths.reduce(0, +)
+        if left >= 0 { return widths.map { $0 + left / CGFloat(widths.count) } }
+        // The width at which cutting only the longer ones makes them fit.
+        var rest = room, count = widths.count
+        for width in widths.sorted() {
+            guard width * CGFloat(count) <= rest else { break }
+            rest -= width
+            count -= 1
+        }
+        let limit = max(0, rest / CGFloat(max(1, count)))
+        widths = widths.map { min($0, limit) }
+        return widths
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let sizes = subviews.map { $0.sizeThatFits(.unspecified) }
+        let natural = sizes.map(\.width).reduce(0, +) + spacing * CGFloat(max(0, sizes.count - 1))
+        let width = proposal.width.flatMap { $0.isFinite ? $0 : nil } ?? natural
+        return CGSize(width: width, height: sizes.map(\.height).max() ?? 0)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        var x = bounds.minX
+        for (view, width) in zip(subviews, widths(subviews, in: bounds.width)) {
+            view.place(at: CGPoint(x: x, y: bounds.minY), proposal: ProposedViewSize(width: width, height: bounds.height))
+            x += width + spacing
         }
     }
 }

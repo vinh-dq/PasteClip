@@ -575,11 +575,47 @@ private func ops(in contents: [[String: Data]]?) throws -> [[String: Any]] {
 // MARK: - Settings page helpers
 
 @Test func retentionStepsSnapToNearest() {
-    #expect(RetentionStep(days: 0) == .forever)
+    #expect(RetentionStep(days: 0) == .year)
     #expect(RetentionStep(days: 1) == .day)
     #expect(RetentionStep(days: 10) == .week)
-    #expect(RetentionStep(days: 90) == .month)
+    #expect(RetentionStep(days: 90) == .quarter)
     #expect(RetentionStep(days: 300) == .year)
+}
+
+@Test func historyKeptForeverBecomesAYearWithTimeToSaveWhatIsOld() {
+    let later = Date().addingTimeInterval(31 * 86_400)
+    for before in [0, nil] as [Int?] {
+        let defaults = Scratch.defaults()
+        if let before { defaults.set(before, forKey: "retentionDays") }
+        let first = AppSettings(defaults: defaults)
+        #expect(first.retentionDays == 365 && first.retentionWasUnset == (before == nil))
+        #expect(first.clipDays(365) == 0 && first.clipDays(365, now: later) == 365)
+        // The same after another launch; it isn't put off again.
+        let again = AppSettings(defaults: defaults)
+        #expect(!again.retentionWasUnset && again.clipDays(365) == 0 && again.clipDays(365, now: later) == 365)
+        // A choice of the user's counts at once, also while it's being made.
+        #expect(again.clipDays(30) == 30)
+        again.retentionDays = 30
+        #expect(again.clipDays(30) == 30)
+        again.retentionDays = 365
+        #expect(again.clipDays(365) == 365 && AppSettings(defaults: defaults).clipDays(365) == 365)
+    }
+    let defaults = Scratch.defaults()
+    defaults.set(7, forKey: "retentionDays")
+    #expect(AppSettings(defaults: defaults).clipDays(7) == 7)
+}
+
+@Test func chatsFromBeforeTheirLimitCountFromTheUpdate() {
+    let defaults = Scratch.defaults(), settings = AppSettings(defaults: defaults), day = 86_400.0, now = Date()
+    #expect(settings.aiChatDays == 30)
+    let old = now.addingTimeInterval(-60 * day)
+    #expect(!settings.chatIsOld(old))
+    #expect(!AppSettings(defaults: defaults).chatIsOld(old, now: now.addingTimeInterval(29 * day)))
+    #expect(settings.chatIsOld(old, now: now.addingTimeInterval(31 * day)))
+    // Used since: from then.
+    #expect(!settings.chatIsOld(now.addingTimeInterval(10 * day), now: now.addingTimeInterval(31 * day)))
+    settings.aiChatDays = 7
+    #expect(settings.chatIsOld(old) && !settings.chatIsOld(now.addingTimeInterval(-6 * day)))
 }
 
 @Test func resetShortcutsRestoresDefaults() {
@@ -797,8 +833,6 @@ private func copyFiles(_ names: [String], to pb: NSPasteboard, store: ClipStore)
     // Its own copy isn't captured again as a new clip.
     store.poll()
     #expect(store.items.count == 1)
-    store.copyImageWithoutSaving(png)
-    #expect(pasteboard.data(forType: .png) == png)
     #expect(pasteboard.canReadObject(forClasses: [NSImage.self]))
 }
 

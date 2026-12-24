@@ -21,13 +21,9 @@ final class ScreenTextCapture {
 
     static var hasAccess: Bool { CGPreflightScreenCaptureAccess() }
 
-    static func openPrivacySettings() {
-        NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture")!)
-    }
-
     func start() {
         guard !running else { return }
-        guard Self.hasAccess else { return Self.askForAccess() }
+        guard Self.hasAccess else { return PermissionCard.shared.askForScreen() }
         running = true
         Self.pickArea { [weak self] file in
             guard let file else { self?.running = false; return }
@@ -106,26 +102,6 @@ final class ScreenTextCapture {
         toast.show(lines > 1 ? "Copied \(lines) lines of text" : "Copied text", symbol: "checkmark.circle.fill",
                    preview: text)
     }
-
-    /// The first time, macOS asks by itself; after that, point to System Settings.
-    static func askForAccess() {
-        let key = "askedForScreenAccess"
-        if !UserDefaults.standard.bool(forKey: key) {
-            UserDefaults.standard.set(true, forKey: key)
-            CGRequestScreenCaptureAccess()
-            return
-        }
-        let alert = NSAlert()
-        alert.messageText = "Allow PasteClip to read the screen"
-        alert.informativeText = """
-            To copy text from the screen or take screenshots, turn on PasteClip in Privacy & Security → Screen & System Audio Recording, \
-            then quit and reopen PasteClip. The screen is only read when you use this shortcut, and never leaves your Mac.
-            """
-        alert.addButton(withTitle: "Open System Settings")
-        alert.addButton(withTitle: "Cancel")
-        NSApp.activate()
-        if alert.runModal() == .alertFirstButtonReturn { Self.openPrivacySettings() }
-    }
 }
 
 /// Takes a screenshot with PasteClip's own picker (an area, a scrolling region or a window; Space
@@ -148,7 +124,7 @@ final class ScreenshotCapture {
     /// message does. `frozen` is called once the screen is pictured, before the picker shows.
     func start(hiding hidden: Set<CGWindowID> = [], frozen: @escaping () -> Void = {}) {
         guard !running else { return }
-        guard ScreenTextCapture.hasAccess else { return ScreenTextCapture.askForAccess() }
+        guard ScreenTextCapture.hasAccess else { return PermissionCard.shared.askForScreen() }
         running = true
         picker.sharingType = settings.hideDuringScreenSharing ? .none : .readOnly
         picker.start(hiding: hidden.union(toast.windowIDs), frozen: frozen) { [weak self] shot in
@@ -194,7 +170,7 @@ final class ScreenTranslation {
 
     func start() {
         guard !running else { return }
-        guard ScreenTextCapture.hasAccess else { return ScreenTextCapture.askForAccess() }
+        guard ScreenTextCapture.hasAccess else { return PermissionCard.shared.askForScreen() }
         running = true
         area.start()
         ScreenTextCapture.pickArea { [weak self] file in

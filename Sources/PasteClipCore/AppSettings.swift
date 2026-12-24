@@ -120,9 +120,10 @@ public enum ModifierKey: String, CaseIterable, Identifiable {
     }
 }
 
-/// Steps of the "Keep history" slider, in days (0 = forever).
+/// Steps of the "Keep clips for" and "Keep chats for" sliders, in days. Nothing is kept forever by itself:
+/// that is what pinboards and pinned chats are for.
 public enum RetentionStep: Int, CaseIterable, Identifiable {
-    case day = 1, week = 7, month = 30, year = 365, forever = 0
+    case day = 1, week = 7, month = 30, quarter = 90, year = 365
     public var id: Int { rawValue }
 
     public var title: String {
@@ -130,15 +131,16 @@ public enum RetentionStep: Int, CaseIterable, Identifiable {
         case .day: return "Day"
         case .week: return "Week"
         case .month: return "Month"
+        case .quarter: return "3 months"
         case .year: return "Year"
-        case .forever: return "Forever"
         }
     }
 
     /// The closest step for a number of days.
     public init(days: Int) {
-        if days <= 0 { self = .forever; return }
-        self = [RetentionStep.day, .week, .month, .year].min { abs($0.rawValue - days) < abs($1.rawValue - days) }!
+        // 0 was forever: the longest there is.
+        if days <= 0 { self = .year; return }
+        self = Self.allCases.min { abs($0.rawValue - days) < abs($1.rawValue - days) }!
     }
 }
 
@@ -186,8 +188,22 @@ public final class AppSettings: ObservableObject {
     private let defaults: UserDefaults
 
     @Published public var historyLimit: Int { didSet { defaults.set(historyLimit, forKey: "historyLimit") } }
-    /// 0 keeps history forever.
-    @Published public var retentionDays: Int { didSet { defaults.set(retentionDays, forKey: "retentionDays") } }
+    @Published public var retentionDays: Int {
+        didSet {
+            defaults.set(retentionDays, forKey: "retentionDays")
+            // Shorter, as chosen by the user: counts at once. On the way back to the same it changes nothing.
+            if retentionDays < oldValue { clipsSpared = nil }
+        }
+    }
+    /// Until when no clip goes for its age, for someone whose history was kept forever: time to put the
+    /// old ones worth keeping on a pinboard.
+    public private(set) var clipsSpared: Date? { didSet { defaults.set(clipsSpared, forKey: "clipsSpared") } }
+    /// The retention was never set, which up to 2.0 meant forever; or PasteClip is new here.
+    public let retentionWasUnset: Bool
+    /// What the store goes by now; 0 for no limit.
+    public func clipDays(_ days: Int, now: Date = Date()) -> Int {
+        days == retentionDays && clipsSpared.map { now < $0 } == true ? 0 : days
+    }
     @Published public var excludedBundleIDs: [String] { didSet { defaults.set(excludedBundleIDs, forKey: "excludedBundleIDs") } }
     @Published public var playSounds: Bool { didSet { defaults.set(playSounds, forKey: "playSounds") } }
     @Published public var shelfEdge: ShelfEdge { didSet { defaults.set(shelfEdge.rawValue, forKey: "shelfEdge") } }
@@ -231,6 +247,8 @@ public final class AppSettings: ObservableObject {
     @Published public var translateHotKey: KeyCombo? { didSet { store(translateHotKey, "translateHotKey") } }
     /// Languages to translate into, in order: text goes into the first one it isn't already in.
     @Published public var translationTargets: [String] { didSet { defaults.set(translationTargets, forKey: "translationTargets") } }
+    /// Another free service translates while the chosen one is limiting requests.
+    @Published public var translationStandIn: Bool { didSet { defaults.set(translationStandIn, forKey: "translationStandIn") } }
     @Published public var translationService: TranslationService {
         didSet { defaults.set(translationService.rawValue, forKey: "translationService") }
     }
@@ -266,15 +284,32 @@ public final class AppSettings: ObservableObject {
     @Published public var aiProvider: AIProvider { didSet { defaults.set(aiProvider.rawValue, forKey: "aiProvider") } }
     /// The service whose key AI uses; nil for the first one with a key.
     @Published public var aiService: TranslationService? { didSet { defaults.set(aiService?.rawValue, forKey: "aiService") } }
+    /// Conversations are kept on this Mac after quitting.
+    @Published public var aiKeepsChats: Bool { didSet { defaults.set(aiKeepsChats, forKey: "aiKeepsChats") } }
+    /// How long after they were last used.
+    @Published public var aiChatDays: Int {
+        didSet {
+            defaults.set(aiChatDays, forKey: "aiChatDays")
+            if aiChatDays < oldValue { chatsCountedFrom = nil }
+        }
+    }
+    /// Chats from before they had a limit of their own count from here, so none goes with the update.
+    public private(set) var chatsCountedFrom: Date? { didSet { defaults.set(chatsCountedFrom, forKey: "chatsCountedFrom") } }
+    /// Whether a chat last used then has been kept long enough.
+    public func chatIsOld(_ used: Date, now: Date = Date()) -> Bool {
+        max(used, chatsCountedFrom ?? .distantPast) < now.addingTimeInterval(-Double(aiChatDays) * 86_400)
+    }
     /// The language of summaries and descriptions; nil for the clip's own.
     @Published public var aiLanguage: String? { didSet { defaults.set(aiLanguage, forKey: "aiLanguage") } }
+    /// Picked in the AI window; nil for the model named with the key.
+    @Published public var aiSpeed: AISpeed? { didSet { defaults.set(aiSpeed?.rawValue, forKey: "aiSpeed") } }
     @Published public var aiPrompts: [AIPrompt] {
         didSet { defaults.set(try? JSONEncoder().encode(aiPrompts), forKey: "aiPrompts") }
     }
     /// Services the user agreed to send clips to, by raw value. Asked once for each.
     @Published public var aiAllowed: [String] { didSet { defaults.set(aiAllowed, forKey: "aiAllowed") } }
     /// Where the answer window was left: x, y, width, height on screen; empty until it's moved or resized.
-    @Published public var answerWindowFrame: [Double] { didSet { defaults.set(answerWindowFrame, forKey: "answerWindowFrame") } }
+    @Published public var answerWindowFrame: [Double] { didSet { defaults.set(answerWindowFrame, forKey: "aiWindowFrame") } }
     /// AI was opened once, so the hint about it isn't shown again.
     @Published public var aiHintSeen: Bool { didSet { defaults.set(aiHintSeen, forKey: "aiHintSeen") } }
 
@@ -309,6 +344,11 @@ public final class AppSettings: ObservableObject {
     @Published public var notesFont: NotesFont { didSet { defaults.set(notesFont.rawValue, forKey: "notesFont") } }
     @Published public var notesFontSize: Double { didSet { defaults.set(notesFontSize, forKey: "notesFontSize") } }
     /// Style Markdown (bold, headings, lists, tasks) as it's typed; the text stays plain.
+    /// The first window, with everything macOS has to allow, was gone through.
+    public var welcomeDone: Bool {
+        get { defaults.bool(forKey: "welcomeDone") }
+        set { defaults.set(newValue, forKey: "welcomeDone") }
+    }
     /// The welcome notes were added once, so deleting them doesn't bring them back.
     public var notesWelcomeAdded: Bool {
         get { defaults.bool(forKey: "notesWelcomeAdded") }
@@ -325,13 +365,23 @@ public final class AppSettings: ObservableObject {
     @Published public var isRecordingShortcut = false
 
     public static let historyLimits = [100, 250, 500, 1000, 5000]
-    public static let retentionChoices = [0, 1, 7, 30, 90, 365]
     public static let defaultExcluded = ["com.apple.keychainaccess", "com.apple.Passwords"]
 
     public init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
         historyLimit = defaults.object(forKey: "historyLimit") as? Int ?? 500
-        retentionDays = defaults.object(forKey: "retentionDays") as? Int ?? 0
+        let days = defaults.object(forKey: "retentionDays") as? Int
+        retentionWasUnset = days == nil
+        if let days, days > 0 {
+            retentionDays = days
+            clipsSpared = defaults.object(forKey: "clipsSpared") as? Date
+        } else {
+            let spared = Date().addingTimeInterval(30 * 86_400)
+            retentionDays = RetentionStep.year.rawValue
+            clipsSpared = spared
+            defaults.set(RetentionStep.year.rawValue, forKey: "retentionDays")
+            defaults.set(spared, forKey: "clipsSpared")
+        }
         excludedBundleIDs = defaults.stringArray(forKey: "excludedBundleIDs") ?? Self.defaultExcluded
         playSounds = defaults.object(forKey: "playSounds") as? Bool ?? false
         shelfEdge = ShelfEdge(rawValue: defaults.string(forKey: "shelfEdge") ?? "") ?? .bottom
@@ -384,12 +434,25 @@ public final class AppSettings: ObservableObject {
         aiHotKey = Self.load(defaults, "aiHotKey", default: .askAI)
         aiProvider = defaults.string(forKey: "aiProvider").flatMap(AIProvider.init(rawValue:)) ?? .automatic
         aiService = defaults.string(forKey: "aiService").flatMap(TranslationService.init(rawValue:))
+        aiKeepsChats = defaults.object(forKey: "aiKeepsChats") as? Bool ?? true
+        if let days = defaults.object(forKey: "aiChatDays") as? Int, days > 0 {
+            aiChatDays = days
+            chatsCountedFrom = defaults.object(forKey: "chatsCountedFrom") as? Date
+        } else {
+            let now = Date()
+            aiChatDays = RetentionStep.month.rawValue
+            chatsCountedFrom = now
+            defaults.set(RetentionStep.month.rawValue, forKey: "aiChatDays")
+            defaults.set(now, forKey: "chatsCountedFrom")
+        }
         aiLanguage = defaults.string(forKey: "aiLanguage")
+        aiSpeed = defaults.string(forKey: "aiSpeed").flatMap(AISpeed.init)
         aiPrompts = defaults.data(forKey: "aiPrompts").flatMap { try? JSONDecoder().decode([AIPrompt].self, from: $0) } ?? []
         aiAllowed = defaults.stringArray(forKey: "aiAllowed") ?? []
-        answerWindowFrame = defaults.array(forKey: "answerWindowFrame") as? [Double] ?? []
+        answerWindowFrame = defaults.array(forKey: "aiWindowFrame") as? [Double] ?? []
         aiHintSeen = defaults.bool(forKey: "aiHintSeen")
         translationTargets = defaults.stringArray(forKey: "translationTargets") ?? Translator.defaultTargets
+        translationStandIn = defaults.object(forKey: "translationStandIn") as? Bool ?? true
         translationService = TranslationService(rawValue: defaults.string(forKey: "translationService") ?? "") ?? .google
         translateSelection = defaults.object(forKey: "translateSelection") as? Bool ?? true
         translateScreenText = defaults.object(forKey: "translateScreenText") as? Bool ?? true

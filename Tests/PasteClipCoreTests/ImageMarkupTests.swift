@@ -187,18 +187,6 @@ private func pixel(_ image: CGImage, _ x: Int, _ y: Int) -> (r: Int, g: Int, b: 
     #expect(none == nil)
 }
 
-@Test func anImageLentToTheClipboardIsntSaved() throws {
-    let dir = Scratch.folder()
-    let pasteboard = Scratch.pasteboard()
-    let store = ClipStore(directory: dir, pasteboard: pasteboard)
-    let png = try #require(MarkupRenderer.pngData(blankImage(width: 20, height: 10)))
-    store.copyImageWithoutSaving(png)
-    #expect(pasteboard.data(forType: .png) == png)
-    #expect(pasteboard.data(forType: .tiff) != nil)
-    store.poll()
-    #expect(store.items.isEmpty)
-}
-
 @Test func aScreenshotKeepsWhereItWasTaken() throws {
     let dir = Scratch.folder()
     defer { try? FileManager.default.removeItem(at: dir) }

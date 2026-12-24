@@ -338,8 +338,8 @@ struct ScreenshotPreview: View {
                 VStack(spacing: 6) {
                     picture.frame(height: 70)
                     HStack(spacing: 4) {
-                        ForEach(["Edit  E", "Float  P", "Translate  T"], id: \.self) { title in
-                            Text(title).font(.system(size: 9, weight: .semibold)).lineLimit(1)
+                        ForEach(["Edit", "Float", "Translate", "Ask AI"], id: \.self) { title in
+                            Text(title).font(.system(size: 8.5, weight: .semibold)).lineLimit(1)
                                 .frame(maxWidth: .infinity).frame(height: 20)
                                 .background(Capsule().fill(Color.primary.opacity(0.08)))
                         }
@@ -542,11 +542,25 @@ struct AIPreview: View {
                     ForEach(["Shorter", "Longer", "More formal", "Friendlier"], id: \.self) { DemoCode(text: $0, outlined: true) }
                 }
                 .padding(.bottom, 7)
-                DemoAnswerBar(hint: "Ask for a change…", pressed: pressed)
+                DemoAnswerBar(hint: "Ask anything…", pressed: pressed)
             }
-            .padding(12).frame(width: 300, height: 172, alignment: .topLeading).demoPaper(radius: 16)
+            .padding(12).frame(width: 288, height: 172, alignment: .topLeading)
+            .padding(.leading, 58)
+            .overlay(alignment: .topLeading) {
+                // The conversations before it.
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("Chats").foregroundStyle(.secondary).padding(.leading, 5).padding(.bottom, 2)
+                    ForEach(["Rewrite", "Summarize", "Explain"], id: \.self) { name in
+                        Text(name).padding(.horizontal, 5).frame(maxWidth: .infinity, alignment: .leading).frame(height: 15)
+                            .background(RoundedRectangle(cornerRadius: 5, style: .continuous).fill(Color.primary.opacity(name == "Rewrite" ? 0.08 : 0)))
+                    }
+                }
+                .font(.system(size: 8, weight: .medium)).padding(.horizontal, 5).padding(.top, 13).frame(width: 58, height: 172, alignment: .top)
+                .overlay(alignment: .trailing) { Rectangle().fill(Color.primary.opacity(0.1)).frame(width: 0.75) }
+            }
+            .demoPaper(radius: 16)
             .aiRim(RoundedRectangle(cornerRadius: 16, style: .continuous), width: 1.5 * shown(t, 0.38, 0.6))
-            .offset(x: 274, y: 22).opacity(shown(t, 0.38, 0.8))
+            .offset(x: 228, y: 22).opacity(shown(t, 0.38, 0.8))
             DemoKeys(keys: ["A"], t: t, at: 0.08).offset(x: 340, y: 52)
             DemoKeys(keys: ["⌘", "↩"], t: t, at: 0.77).offset(x: 130, y: 164)
             DemoPointer().offset(x: mix(330, 290, ramp(t, 0.16, 0.26)), y: mix(158, 97, ramp(t, 0.16, 0.26)))

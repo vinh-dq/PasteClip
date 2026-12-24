@@ -322,6 +322,36 @@ private let bingPage = """
         #expect(CannedResponses.bodies.count == 6)
     }
 
+    @Test func anotherFreeServiceStandsInForALimitedOne() async throws {
+        var google = WebTranslator(service: .google)
+        google.session = CannedResponses.session()
+        google.bing = BingSession()
+        google.standIns = StandIns()
+        let answer = #"[{"translations":[{"text":"Xin chào","to":"vi"}],"detectedLanguage":{"language":"en"}}]"#
+        CannedResponses.responses = [(429, ""), (200, bingPage), (200, answer)]
+        let first = try await google.translate("Hello", to: "vi", standIn: true)
+        #expect(first.by == .bing && first.result.text == "Xin chào")
+        // Google is left alone for a while: Bing is asked at once.
+        #expect(google.standIns.isResting(.google) && !google.standIns.isResting(.google, now: Date().addingTimeInterval(700)))
+        CannedResponses.bodies = []
+        CannedResponses.responses = [(200, answer)]
+        #expect(try await google.translate("Hello", to: "vi", standIn: true).by == .bing && CannedResponses.bodies.count == 1)
+        // Both limited: said about the one that was chosen.
+        google.standIns.wake(.google)
+        CannedResponses.responses = [(429, ""), (429, "")]
+        await #expect(throws: TranslationFailure.limited) { try await google.translate("Hello", to: "vi", standIn: true) }
+        // Turned off, nothing goes to another service.
+        CannedResponses.bodies = []
+        CannedResponses.responses = [(429, "")]
+        await #expect(throws: TranslationFailure.limited) { try await google.translate("Hello", to: "vi", standIn: false) }
+        #expect(CannedResponses.bodies.count == 1)
+        // A service with a key is never replaced.
+        var deepL = WebTranslator(service: .deepL, key: "k")
+        deepL.session = CannedResponses.session()
+        CannedResponses.responses = [(456, "")]
+        await #expect(throws: TranslationFailure.limited) { try await deepL.translate("Hello", to: "vi", standIn: true) }
+    }
+
     @Test func bingGetsANewTokenWhenTheOldOneIsRefused() async throws {
         var bing = WebTranslator(service: .bing)
         bing.session = CannedResponses.session()

@@ -17,7 +17,9 @@ public final class ClipStore: ObservableObject {
     }
 
     public var historyLimit = 500 { didSet { limitsChanged() } }
-    /// 0 keeps history forever.
+    /// The user cleared the history: what quotes the clips goes too.
+    public var onCleared: () -> Void = {}
+    /// 0 for no limit.
     public var retentionDays = 0 { didSet { limitsChanged() } }
     /// Copies made while one of these apps is frontmost are not recorded.
     public var excludedBundleIDs: Set<String> = []
@@ -567,13 +569,6 @@ public final class ClipStore: ObservableObject {
         lastChangeCount = pasteboard.changeCount
     }
 
-    /// Puts an image on the clipboard without adding it to history, to paste somewhere once.
-    public func copyImageWithoutSaving(_ png: Data) {
-        pasteboard.clearContents()
-        pasteboard.writeObjects([Self.pictureEntry(png)])
-        lastChangeCount = pasteboard.changeCount
-    }
-
     /// Adds a text clip typed by the user, or read from the screen.
     @discardableResult
     public func addText(_ text: String, title: String? = nil, source: String = "PasteClip") -> ClipItem? {
@@ -667,6 +662,7 @@ public final class ClipStore: ObservableObject {
         items.removeAll { !$0.isKept }
         stack.removeAll { id in removed.contains { $0.id == id } }
         save()
+        onCleared()
     }
 
     private func update(_ id: UUID, _ change: (inout ClipItem) -> Void) {

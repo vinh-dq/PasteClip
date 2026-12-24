@@ -83,12 +83,13 @@ final class ImageTranslator {
         }
         let key = keys.key(for: service)
         guard !service.needsKey || !key.isEmpty else {
-            throw Failure(message: "Add an API key for \(service.title) in Settings → Translation")
+            throw Failure(message: keys.hasKey(service) ? APIKeys.stillInKeychain : "Add an API key for \(service.title) in Settings → Translation")
         }
         let translator = WebTranslator(service: service, key: key, region: settings.microsoftRegion,
                                        model: settings.translationModels[service.rawValue] ?? "", linesOfAnImage: true)
         var results = [String](repeating: "", count: reading.blocks.count)
         var problem: String?
+        let standIn = settings.translationStandIn
         // A button or menu says too little for a service to go by; models see it among the others.
         if !service.isAI {
             for (language, indices) in groups {
@@ -109,7 +110,12 @@ final class ImageTranslator {
                         if service == .apple, #available(macOS 26.0, *) {
                             translated = try await Self.translateWithApple(texts, from: language, to: target)
                         } else {
-                            translated = try await Self.translate(texts, with: translator, to: target)
+                            do {
+                                translated = try await Self.translate(texts, with: translator, to: target, standIn: standIn)
+                            } catch TranslationFailure.limited where standIn && !service.needsKey {
+                                guard #available(macOS 26.0, *), let read = try? await Self.translateWithApple(texts, from: language, to: target) else { throw TranslationFailure.limited }
+                                translated = read
+                            }
                         }
                         return .success(Array(zip(indices, translated)))
                     } catch {
@@ -129,9 +135,9 @@ final class ImageTranslator {
 
     /// Texts in one language: together, one line each, when the service keeps the lines apart;
     /// else each on its own, four at a time.
-    private static func translate(_ texts: [String], with translator: WebTranslator, to target: String) async throws -> [String] {
+    private static func translate(_ texts: [String], with translator: WebTranslator, to target: String, standIn: Bool) async throws -> [String] {
         let joined = texts.map { $0.replacingOccurrences(of: "\n", with: " ") }.joined(separator: "\n")
-        if let parts = ImageTranslation.split(try await translator.translate(joined, to: target).text, count: texts.count) {
+        if let parts = ImageTranslation.split(try await translator.translate(joined, to: target, standIn: standIn).result.text, count: texts.count) {
             return parts
         }
         return try await withThrowingTaskGroup(of: (Int, String).self) { group in
@@ -141,7 +147,7 @@ final class ImageTranslator {
                 guard next < texts.count else { return }
                 let i = next, text = texts[i]
                 next += 1
-                group.addTask { (i, try await translator.translate(text, to: target).text) }
+                group.addTask { (i, try await translator.translate(text, to: target, standIn: standIn).result.text) }
             }
             for _ in 0..<4 { add() }
             while let (i, text) = try await group.next() {

@@ -12,13 +12,13 @@ struct ShortcutsSheet: View {
         [("Open PasteClip", settings.shelfHotKey?.display), ("Copy text from the screen", settings.captureTextHotKey?.display),
          ("Translate a screen area", settings.translateScreenHotKey?.display), ("Screenshot an area", settings.screenshotHotKey?.display),
          ("Translate selection, clipboard or image", settings.translateHotKey?.display),
-         ("Ask AI about selected text", settings.aiEnabled ? settings.aiHotKey?.display : nil),
+         ("Ask AI: selected text, or a new chat", settings.aiEnabled ? settings.aiHotKey?.display : nil),
          ("Float the latest image", settings.floatImageKey?.display),
          ("Start or stop paste stack", settings.stackHotKey?.display), ("Paste next from the stack", settings.pasteNextHotKey?.display)]
     }
 
     private var inShelf: [(String, String?)] {
-        [("Paste", "↩"), ("Preview", "Space"), ("Ask AI", settings.aiEnabled ? "A" : nil), ("Move, extend selection", "← →  ⇧← ⇧→"),
+        [("Paste", "↩"), ("Preview", "Space"), ("Ask AI about the clip", settings.aiEnabled ? "A" : nil), ("AI chats", settings.aiEnabled ? "⌘J" : nil), ("Move, extend selection", "← →  ⇧← ⇧→"),
          ("Next pinboard", settings.nextPinboardKey?.display), ("Quick paste", "\(settings.quickPasteModifier.symbol)1…9"),
          ("Search", "⌘F"), ("Delete", "⌘⌫")]
     }

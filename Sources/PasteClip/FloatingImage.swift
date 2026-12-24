@@ -2,7 +2,6 @@ import AppKit
 import Combine
 import PasteClipCore
 import PasteClipSystem
-import ScriptingBridge
 import SwiftUI
 
 /// Images floated above every window, for keeping something in view while you work. Scrolling
@@ -35,12 +34,16 @@ final class FloatingImages {
     private var clickMonitor: Any?
     /// Space held down over an image, which gets its release too, wherever the pointer is then.
     private weak var spaceHeldBy: FloatingImageWindow?
+    private var aiSetting: AnyCancellable?
     var onEdit: (ClipItem) -> Void = { _ in }
+    /// Opens the AI window with an image, never its translation, and the clip's name.
+    var onAskAI: (CGImage, String?) -> Void = { _, _ in }
 
     init(store: ClipStore, settings: AppSettings, keys: APIKeys) {
         self.store = store
         self.settings = settings
         translator = ImageTranslator(settings: settings, keys: keys)
+        aiSetting = settings.$aiEnabled.dropFirst().sink { [weak self] on in self?.windows.forEach { $0.asksAI = on } }
     }
 
     var count: Int { windows.count }
@@ -118,10 +121,13 @@ final class FloatingImages {
             guard let self, let window else { return }
             self.translate(window, to: target)
         }
-        window.onGoogle = { [weak self, weak window] target in
+        window.onAskAI = { [weak self, weak window] in
             guard let self, let window else { return }
-            self.openInGoogleTranslate(window, into: target)
+            // What's typed next is the question, though the pointer is still over the image.
+            self.keyElsewhere = Date()
+            self.onAskAI(window.original, window.item?.title)
         }
+        window.asksAI = settings.aiEnabled
         window.onLockChange = { [weak self] in self?.watchLocks() }
         window.translationTargets = { [settings] in settings.translationTargets }
         windows.append(window)
@@ -252,6 +258,11 @@ final class FloatingImages {
     /// A key for the image under the pointer, as above; false lets it go on to the app in front.
     private func key(_ event: CGEvent) -> Bool {
         guard Paster.isTrusted, let ns = NSEvent(cgEvent: event) else { return false }
+        // Typing in another window of PasteClip, such as a question about the image, stays there.
+        if NSApp.windows.contains(where: { window in window.isKeyWindow && !windows.contains { $0.panel === window } }) {
+            if ns.type == .keyDown { keyElsewhere = Date() }
+            return false
+        }
         if ns.type == .keyUp, ns.keyCode == 49, let window = spaceHeldBy {
             spaceHeldBy = nil
             return window.handle(ns)
@@ -278,118 +289,6 @@ final class FloatingImages {
     func closeAll() { windows.forEach { $0.close() } }
 
     func unlockAll() { windows.forEach { $0.setLocked(false) } }
-
-    /// Google Translate's web page translates images well too, but has no API for it. The
-    /// original image goes on the clipboard (not into history), the page's Images tab opens, and
-    /// once the page has loaded, ⌘V pastes it there, again until the page shows it. The floating
-    /// image closes, out of the way of the page and of the ⌘V.
-    private func openInGoogleTranslate(_ window: FloatingImageWindow, into target: String) {
-        let code = Translator.code(for: target, in: .google)
-        guard let png = MarkupRenderer.pngData(window.original),
-              let url = URL(string: "https://translate.google.com/?sl=auto&tl=\(code)&op=images") else { return NSSound.beep() }
-        store.copyImageWithoutSaving(png)
-        let browser = NSWorkspace.shared.urlForApplication(toOpen: url).flatMap { Bundle(url: $0)?.bundleIdentifier }
-        guard Paster.isTrusted, let browser else {
-            NSWorkspace.shared.open(url)
-            return window.flash("Copied · press ⌘V on the Google Translate page")
-        }
-        window.close()
-        Self.reuseTab(in: browser, for: url) { [weak self] reused in
-            if !reused { NSWorkspace.shared.open(url) }
-            self?.paste(into: browser, reloading: reused)
-        }
-    }
-
-    /// Brings up a Google Translate tab already open in `browser`, loading `url` in it, and
-    /// says whether there was one. Tabs are only told apart by their addresses, which only the
-    /// browser's scripting gives (macOS asks once to let PasteClip control the browser; without
-    /// that, or in a browser it doesn't know, a new tab opens as before). Each copy of the
-    /// browser running is asked: another one (started by some tool) may have no windows.
-    private static func reuseTab(in browser: String, for url: URL, done: @escaping (Bool) -> Void) {
-        let chromium = ["com.google.Chrome", "com.microsoft.edgemac", "com.brave.Browser", "com.vivaldi.Vivaldi"]
-        guard chromium.contains(browser) || browser == "com.apple.Safari" else { return done(false) }
-        let running = NSRunningApplication.runningApplications(withBundleIdentifier: browser)
-        // Off the main thread: macOS's question about controlling the browser waits for an answer.
-        DispatchQueue.global(qos: .userInitiated).async {
-            let found = running.first { app in
-                guard let scripting = SBApplication(processIdentifier: app.processIdentifier) else { return false }
-                return Self.showTranslateTab(in: scripting, safari: browser == "com.apple.Safari", url: url)
-            }
-            DispatchQueue.main.async {
-                found?.activate()
-                done(found != nil)
-            }
-        }
-    }
-
-    private static func showTranslateTab(in browser: SBApplication, safari: Bool, url: URL) -> Bool {
-        guard let windows = browser.value(forKey: "windows") as? SBElementArray else { return false }
-        for case let window as SBObject in windows {
-            guard let tabs = window.value(forKey: "tabs") as? SBElementArray else { continue }
-            for (i, element) in tabs.enumerated() {
-                guard let tab = element as? SBObject,
-                      (tab.value(forKey: "URL") as? String)?.hasPrefix("https://translate.google.") == true else { continue }
-                tab.setValue(url.absoluteString, forKey: "URL")
-                if safari { window.setValue(tab, forKey: "currentTab") } else { window.setValue(i + 1, forKey: "activeTabIndex") }
-                window.setValue(1, forKey: "index")
-                return true
-            }
-        }
-        return false
-    }
-
-    /// Pastes the image on the clipboard into the Google Translate page once it's ready, as
-    /// below. `reloading`: a tab reused, which shows its earlier page until the new one starts.
-    private func paste(into browser: String, reloading: Bool) {
-        let changeCount = NSPasteboard.general.changeCount
-        let deadline = Date().addingTimeInterval(20)
-        // The page's address and loading state come from Accessibility (a window title won't do:
-        // Chrome's always has "Google Chrome" in it). The page's scripts, which take the paste,
-        // may start a little after it has loaded, so a paste that leaves the page as it was is
-        // tried again. The page changes at once when it takes an image, long before the
-        // translation is in; pasting again then would only start that over. A slow start (the
-        // browser restoring its tabs, a slow network) just waits longer.
-        var exposed = false
-        var sawLoading = !reloading
-        var inFront: Date?
-        var loaded: (at: Date, url: URL?)?
-        var pasted: (at: Date, elements: Int)?
-        var tries = 0
-        func step() {
-            guard Date() < deadline, NSPasteboard.general.changeCount == changeCount else { return }
-            let next = { DispatchQueue.main.asyncAfter(deadline: .now() + 0.25, execute: step) }
-            guard let front = NSWorkspace.shared.frontmostApplication, front.bundleIdentifier == browser else { return next() }
-            if !exposed { Paster.exposePages(of: front); exposed = true }
-            inFront = inFront ?? Date()
-            let waited = Date().timeIntervalSince(inFront!)
-            guard let page = Paster.frontPage(of: front) else {
-                // A browser that doesn't show its pages: paste once, after a while.
-                guard waited > 3 else { return next() }
-                return Paster.pasteIntoFrontApp()
-            }
-            guard page.loaded, page.url?.host?.hasPrefix("translate.google.") == true else {
-                sawLoading = true
-                loaded = nil
-                return next()
-            }
-            // A reused tab: not the page it showed before, still there for a moment.
-            guard sawLoading || waited > 3 else { return next() }
-            // Another tab came to the front: start over there.
-            if loaded?.url != page.url { (loaded, pasted) = ((Date(), page.url), nil) }
-            guard Date().timeIntervalSince(loaded!.at) > 0.4 else { return next() }
-            if let pasted {
-                if page.elements != pasted.elements { return } // In.
-                guard Date().timeIntervalSince(pasted.at) > 1.5 else { return next() }
-            }
-            guard tries < 4 else { return }
-            tries += 1
-            pasted = (Date(), page.elements)
-            self.windows.forEach { $0.panel.giveUpKey() }
-            Paster.pasteIntoFrontApp()
-            next()
-        }
-        step()
-    }
 
     /// Adds a translated image to history, named after the clip it came from and the language.
     private func save(_ image: CGImage, of window: FloatingImageWindow, in target: String) -> ClipItem? {
@@ -433,6 +332,8 @@ final class FloatingImageState: ObservableObject {
     @Published var stripHovering = false
     /// Clicks go through to the windows behind.
     @Published var locked = false
+    /// AI is on, and can be asked about the image.
+    @Published var asksAI = false
     /// Shows the opacity and zoom for a moment after they change.
     @Published var flashing = false
     @Published var message: String?
@@ -541,8 +442,10 @@ final class FloatingImageWindow {
     var onCopyText: (String) -> Void = { _ in }
     /// The languages text is read in (Settings → Screenshots).
     var recognitionLanguages: () -> [String] = { TextRecognizer.defaultLanguages }
-    /// Opens Google Translate's Images page for the original image, into a language.
-    var onGoogle: (String) -> Void = { _ in }
+    /// Asks AI about the original image.
+    var onAskAI: () -> Void = {}
+    /// Whether AI is turned on.
+    var asksAI = false { didSet { if state.asksAI != asksAI { state.asksAI = asksAI } } }
     /// Asks for a translation into a language, or the first one the text isn't in.
     var onTranslate: (String?) -> Void = { _ in }
     var onLockChange: () -> Void = {}
@@ -592,7 +495,7 @@ final class FloatingImageWindow {
                                   self.setZoom(self.state.zoom * factor, animate: true)
                               },
                               translate: { [weak self] in self?.toggleTranslation() },
-                              google: { [weak self] in self?.openInGoogleTranslate() },
+                              ask: { [weak self] in self?.askAI() },
                               edit: { [weak self] in self?.onEdit() },
                               copy: { [weak self] in
                                   self?.onCopy()
@@ -795,10 +698,9 @@ final class FloatingImageWindow {
               ?? "\(Translator.name(of: target))\(clip == nil ? "" : " · saved as a clip") · T for the original")
     }
 
-    /// Google Translate's web page translates images well too: the image goes on the clipboard
-    /// and its Images tab opens, ready for ⌘V. Nothing is sent until it's pasted there.
-    func openInGoogleTranslate() {
-        onGoogle(state.language ?? translationTargets().first ?? "vi")
+    func askAI() {
+        guard asksAI else { return NSSound.beep() }
+        onAskAI()
     }
 
     func translationFailed(_ message: String) {
@@ -921,7 +823,7 @@ final class FloatingImageWindow {
         case "e": onEdit()
         case "l": setLocked(!state.locked)
         case "t": toggleTranslation()
-        case "g": openInGoogleTranslate()
+        case "a" where asksAI: askAI()
         default:
             // 1…9: into that language of Settings' list.
             let targets = translationTargets()
@@ -974,7 +876,7 @@ final class FloatingImageWindow {
         add("Edit Image…", "e") { [weak self] in self?.onEdit() }
         add("Copy", "c", .command) { [weak self] in self?.onCopy() }
         add(state.showsTranslation ? "Show Original" : "Translate", "t") { [weak self] in self?.toggleTranslation() }
-        add("Open in Google Translate", "g") { [weak self] in self?.openInGoogleTranslate() }
+        if asksAI { add("Ask AI", "a") { [weak self] in self?.askAI() } }
         menu.addItem(.separator())
         add(abs(state.zoom - 1) < 0.01 ? "Fit on Screen" : "Actual Size", "0", .command) { [weak self] in self?.toggleActualSize() }
         add("Lock (Clicks Pass Through)", "l") { [weak self] in self?.setLocked(true) }
@@ -1412,7 +1314,7 @@ final class StripHostingView: NSHostingView<FloatStrip> {
     override func mouseExited(with event: NSEvent) { onHover(false) }
 }
 
-/// Close · what's showing (language, opacity, zoom) or a message · Translate, Google, Edit,
+/// Close · what's showing (language, opacity, zoom) or a message · Translate, Ask AI, Edit,
 /// Copy · Lock. Buttons show their keys.
 struct FloatStrip: View {
     static let infoWidth: CGFloat = 196
@@ -1422,7 +1324,7 @@ struct FloatStrip: View {
     var close: () -> Void = {}
     var zoom: (CGFloat) -> Void = { _ in }
     var translate: () -> Void = {}
-    var google: () -> Void = {}
+    var ask: () -> Void = {}
     var edit: () -> Void = {}
     var copy: () -> Void = {}
     var lock: () -> Void = {}
@@ -1437,7 +1339,7 @@ struct FloatStrip: View {
             StripButton(symbol: "character.bubble", keys: "T", selected: state.showsTranslation,
                         help: state.showsTranslation ? "Show the original (T, or hold Space)" : "Translate the text where it is (T)",
                         action: translate)
-            StripButton(symbol: "globe", keys: "G", help: "Open in Google Translate: copies the image to paste there (G)", action: google)
+            if state.asksAI { StripButton(symbol: AIColors.symbol, keys: "A", help: "Ask AI: read its text, translate it, or ask anything (A)", action: ask) }
             StripButton(symbol: "pencil", keys: "E", help: "Edit (E)", action: edit)
             StripButton(symbol: "doc.on.doc", keys: "⌘C", help: "Copy (⌘C)", action: copy)
             separator
@@ -1520,7 +1422,7 @@ private struct StripButton: View {
     var body: some View {
         Button(action: action) {
             HStack(spacing: 3) {
-                Image(systemName: symbol).font(.system(size: 10.5, weight: .semibold))
+                if symbol == AIColors.symbol { AISymbol(size: 11) } else { Image(systemName: symbol).font(.system(size: 10.5, weight: .semibold)) }
                 if let keys {
                     Text(keys)
                         .font(.system(size: 8.5, weight: .semibold, design: .rounded))

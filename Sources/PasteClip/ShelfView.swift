@@ -166,6 +166,8 @@ final class ShelfState: ObservableObject {
     /// Translates a clip, into the given language or the first one it isn't in.
     var onTranslate: (ClipItem, String?) -> Void = { _, _ in }
     var onOpenSettings: () -> Void = {}
+    /// With the clips to ask about, if any.
+    var onOpenChats: ([ClipItem]) -> Void = { _ in }
     /// Opens an image clip in the image editor.
     var onEditImage: (ClipItem) -> Void = { _ in }
     /// Floats image clips on the screen.
@@ -242,7 +244,13 @@ final class ShelfState: ObservableObject {
         if editing { editing = false }
     }
 
+    /// The selected card was chosen, not just the first one, which always is when the shelf opens.
+    private var choseCard = false
+    /// The clips chosen with the mouse or the keys, if any were.
+    var chosenItems: [ClipItem] { choseCard || !selectionModel.picked.isEmpty ? selectedItems : [] }
+
     func move(_ delta: Int) {
+        choseCard = true
         let count = visible.count
         guard count > 0 else { return }
         selection = min(max(selection + delta, 0), count - 1)
@@ -251,6 +259,7 @@ final class ShelfState: ObservableObject {
 
     /// Selecting with the mouse: the card is already in view, so don't scroll.
     func click(_ index: Int) {
+        choseCard = true
         let flags = NSEvent.modifierFlags
         if flags.contains(.command) {
             selectionModel.toggle(index, in: visible)
@@ -284,6 +293,7 @@ final class ShelfState: ObservableObject {
     func select(board: UUID?) {
         query.pinboardID = board
         selection = 0
+        choseCard = false
     }
 
     /// Shows only images, or every type again.
@@ -315,6 +325,7 @@ final class ShelfState: ObservableObject {
         reorder.end()
         query = ClipQuery()
         selection = 0
+        choseCard = false
         closePreview()
     }
 }
@@ -368,10 +379,11 @@ struct ShelfView: View {
 
     // MARK: - Top bar
 
-    /// Images and search (with its filters) first, then the pinboard tabs, then actions, faint
+    /// Ask AI, images and search (with its filters) first, then the pinboard tabs, then actions, faint
     /// until the pointer is over them.
     private var topBar: some View {
         HStack(spacing: 8) {
+            if settings.aiEnabled { chatsButton }
             imagesToggle
             searchField
             boardTabs
@@ -476,6 +488,34 @@ struct ShelfView: View {
     /// While a pinboard popover is open, the shelf lets its keys through (Space, Return…).
     private func syncPinboardForm() {
         state.pinboardFormOpen = newBoardShown.value || editingBoard.value != nil || deletingBoard.value != nil
+    }
+
+    /// The AI window: a new chat, and the earlier ones. First in the bar and named, in the colours of
+    /// AI: small among the quiet buttons at the other end it was missed.
+    private var chatsButton: some View {
+        Button { state.onOpenChats(state.chosenItems) } label: {
+            HStack(spacing: 6) {
+                AISymbol(size: 12.5)
+                Text("Ask AI").font(.system(size: 12.5, weight: .semibold))
+                KeyHint(keys: "⌘J")
+            }
+            .padding(.horizontal, 12)
+            .frame(height: 32)
+            .contentShape(Capsule())
+            .aiRim(Capsule(), width: dropTarget.value == "ai" ? 2.5 : 1.5, tint: dropTarget.value == "ai" ? 0.4 : 0.14)
+            .glassCapsule()
+        }
+        .buttonStyle(.plain)
+        .scaleEffect(dropTarget.value == "ai" ? 1.08 : 1)
+        .animation(.spring(response: 0.2, dampingFraction: 0.7), value: dropTarget.value == "ai")
+        .help("Ask AI about the cards you chose, or anything (⌘J). Cards can be dropped here")
+        .onDrop(of: [ClipDrag.type], isTargeted: Binding(get: { dropTarget.value == "ai" }, set: { dropTarget.value = $0 ? "ai" : (dropTarget.value == "ai" ? nil : dropTarget.value) })) { providers in
+            ClipDrag.receive(providers) { id in
+                // One of several picked brings them all.
+                let picked = state.selectedItems
+                state.onOpenChats(picked.contains { $0.id == id } ? picked : [store.item(withID: id)].compactMap { $0 })
+            }
+        }
     }
 
     /// Every shortcut at once, as set in Settings; also ? in the shelf.

@@ -11,10 +11,6 @@ final class AIAccess: ObservableObject {
     let keys: APIKeys
     let store: ClipStore
     @Published private(set) var onDevice = OnDeviceAI.State.unsupported
-    /// First answers of this session, by what was asked: asking the same again neither waits nor pays
-    /// twice. Kept in memory only.
-    private var known: [String: (answer: String, conversation: AIConversation)] = [:]
-    private var knownOrder: [String] = []
     /// Pictures made ready to send while the user is choosing.
     private var pictures: [UUID: Task<Data?, Never>] = [:]
 
@@ -49,7 +45,7 @@ final class AIAccess: ObservableObject {
         }
     }
 
-    var canAsk: Bool { setup == .ready }
+    var canAsk: Bool { settings.aiEnabled && setup == .ready }
 
     /// `prefersKey`: the user chose the key for one answer, though the Mac comes first.
     func usesKey(prefersKey: Bool = false) -> Bool {
@@ -74,9 +70,29 @@ final class AIAccess: ObservableObject {
         guard usesKey(prefersKey: prefersKey) else { return .success(.onDevice) }
         guard let service = keyService else { return .failure(.server("Set up AI in Settings → AI.")) }
         let key = keys.key(for: service)
-        guard !key.isEmpty else { return .failure(.server("The key for \(service.title) couldn't be read from your keychain.")) }
-        return .success(.web(AIClient(service: service, key: key, model: settings.translationModels[service.rawValue] ?? "")))
+        guard !key.isEmpty else { return .failure(.server("The key for \(service.title) couldn't be read. Add it again in Settings → AI.")) }
+        return .success(.web(AIClient(service: service, key: key, model: model(of: service, at: settings.aiSpeed), thorough: settings.aiSpeed == .thorough)))
     }
+
+    /// The model named with the key, when it isn't the service's small one.
+    private func named(_ service: TranslationService) -> String? {
+        settings.translationModels[service.rawValue].flatMap { $0.isEmpty || $0 == service.defaultModel ? nil : $0 }
+    }
+
+    /// Which model answers; nil for the one named in Settings.
+    func model(of service: TranslationService, at speed: AISpeed?) -> String {
+        switch speed {
+        case .fast: service.defaultModel ?? ""
+        case .thorough: named(service) ?? service.thoroughModel ?? ""
+        case nil: named(service) ?? service.defaultModel ?? ""
+        }
+    }
+
+    /// What is picked, or what the model named in Settings comes down to.
+    var speed: AISpeed { settings.aiSpeed ?? (keyService.flatMap(named) == nil ? .fast : .thorough) }
+
+    /// Who answers, as the menu's label says it.
+    func label(_ source: String) -> String { keyService?.title == source && speed == .thorough ? "\(source) · Thorough" : source }
 
     /// Whether AI has anything to go on: a link or a file is only an address or a name.
     static func canAsk(about items: [ClipItem]) -> Bool { items.contains { $0.kind == .text || $0.isImage } }
@@ -101,16 +117,6 @@ final class AIAccess: ObservableObject {
         let task = Task.detached(priority: .userInitiated) { url.flatMap(AIPicture.jpeg(at:)) }
         pictures[item.id] = task
         return task
-    }
-
-    func known(_ question: String) -> (answer: String, conversation: AIConversation)? {
-        known[question].map { ($0.answer, $0.conversation.fork()) }
-    }
-
-    func remember(_ answer: String, _ conversation: AIConversation, for question: String) {
-        if known[question] == nil { knownOrder.append(question) }
-        known[question] = (answer, conversation.fork())
-        if knownOrder.count > 30 { known[knownOrder.removeFirst()] = nil }
     }
 
     // MARK: - Choosing who answers
@@ -153,8 +159,6 @@ struct AIChooser: View {
     @ObservedObject var access: AIAccess
     @ObservedObject var settings: AppSettings
     let title: String
-    /// Asks the same thing anew; nil when there's nothing to ask again.
-    var askAgain: (() -> Void)?
     var changed: () -> Void = {}
     let openSettings: () -> Void
 
@@ -163,18 +167,33 @@ struct AIChooser: View {
             Section("Answered by") {
                 ForEach(access.choices) { choice in
                     Toggle(choice.title, isOn: Binding(get: { choice.on }, set: { _ in
+                        // Already the one: nothing to ask anew.
+                        guard !choice.on else { return }
                         choice.choose?()
                         changed()
                     }))
                     .disabled(choice.choose == nil)
                 }
             }
-            if let askAgain { Button("Ask Again", action: askAgain) }
+            if access.usesKey(), let service = access.keyService {
+                Section("Speed") {
+                    ForEach(AISpeed.allCases) { speed in
+                        Toggle(isOn: Binding(get: { access.speed == speed }, set: { _ in
+                            guard access.speed != speed else { return }
+                            settings.aiSpeed = speed
+                            changed()
+                        })) {
+                            Text(speed.title)
+                            Text(access.model(of: service, at: speed))
+                        }
+                    }
+                }
+            }
             Divider()
             Button("Models and Keys…", action: openSettings)
         } label: {
             HStack(spacing: 4) {
-                Text(title).font(.system(size: 11.5, weight: .medium)).lineLimit(1)
+                Text(access.label(title)).font(.system(size: 11.5, weight: .medium)).lineLimit(1)
                 Image(systemName: "chevron.down").font(.system(size: 8, weight: .bold))
             }
             .foregroundStyle(.secondary)
@@ -183,6 +202,6 @@ struct AIChooser: View {
             .contentShape(Capsule())
         }
         .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize().focusable(false)
-        .help("Choose who answers")
+        .help("Choose who answers, and how fast")
     }
 }
