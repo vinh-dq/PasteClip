@@ -277,3 +277,23 @@ private final class AIStub: URLProtocol {
     #expect(AILanguage.of("Fix bug login trên staging, deploy xong báo team QC test lại flow checkout nha", known: ["vi", "en"]) == "vi")
     #expect(AILanguage.of("Bug fixed", known: ["vi", "en"]) == "en")
 }
+
+@Test func askingAITakesOptionSpaceUnlessTheUserChoseOtherwise() throws {
+    func settings(_ saved: [String: KeyCombo]) throws -> (ai: String?, text: String?) {
+        let defaults = Scratch.defaults()
+        for (key, combo) in saved { defaults.set(try JSONEncoder().encode(combo), forKey: key) }
+        _ = AppSettings(defaults: defaults)
+        // The same after another launch.
+        let settings = AppSettings(defaults: defaults)
+        return (settings.aiHotKey?.display, settings.captureTextHotKey?.display)
+    }
+    let space = KeyCombo.askAI, mine = KeyCombo(keyCode: 0, modifiers: KeyCombo.control, keyName: "A")
+    #expect(try settings([:]) == ("⌥Space", "⌥`"))
+    // Saved as the defaults were, by Reset Shortcuts.
+    #expect(try settings(["aiHotKey": .firstAskAI, "captureTextHotKey": space]) == ("⌥Space", "⌥`"))
+    // AI has a key of its own: copying text keeps the one it had.
+    #expect(try settings(["aiHotKey": mine]) == ("⌃A", "⌥Space"))
+    #expect(try settings(["captureTextHotKey": mine]) == ("⌥Space", "⌃A"))
+    // ⌥Space is taken by something else.
+    #expect(try settings(["translateHotKey": space]) == ("⌃⇧A", "⌥`"))
+}

@@ -78,7 +78,7 @@ private func line(_ text: String, _ rect: CGRect, size: CGFloat = 1000) -> TextR
 @Test func translatingTheScreenTakesShiftCommand2() throws {
     let fresh = AppSettings(defaults: Scratch.defaults())
     #expect(fresh.translateScreenHotKey?.display == "⇧⌘2")
-    #expect(fresh.captureTextHotKey?.display == "⌥Space")
+    #expect(fresh.captureTextHotKey?.display == "⌥`")
     // Someone who saved ⇧⌘2 for copying text (Reset Shortcuts saves every default) gets it moved.
     let defaults = Scratch.defaults()
     defaults.set(try JSONEncoder().encode(KeyCombo.translateScreen), forKey: "captureTextHotKey")

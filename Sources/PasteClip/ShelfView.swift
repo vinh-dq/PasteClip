@@ -497,7 +497,7 @@ struct ShelfView: View {
             HStack(spacing: 6) {
                 AISymbol(size: 12.5)
                 Text("Ask AI").font(.system(size: 12.5, weight: .semibold))
-                KeyHint(keys: "⌘J")
+                if let key = settings.aiHotKey { KeyHint(keys: key.display) }
             }
             .padding(.horizontal, 12)
             .frame(height: 32)
@@ -508,7 +508,7 @@ struct ShelfView: View {
         .buttonStyle(.plain)
         .scaleEffect(dropTarget.value == "ai" ? 1.08 : 1)
         .animation(.spring(response: 0.2, dampingFraction: 0.7), value: dropTarget.value == "ai")
-        .help("Ask AI about the cards you chose, or anything (⌘J). Cards can be dropped here")
+        .help("Ask AI about the cards you chose, or anything\(settings.aiHotKey.map { " (\($0.display))" } ?? ""). Cards can be dropped here")
         .onDrop(of: [ClipDrag.type], isTargeted: Binding(get: { dropTarget.value == "ai" }, set: { dropTarget.value = $0 ? "ai" : (dropTarget.value == "ai" ? nil : dropTarget.value) })) { providers in
             ClipDrag.receive(providers) { id in
                 // One of several picked brings them all.

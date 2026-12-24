@@ -36,9 +36,6 @@ enum Permission: String, CaseIterable, Identifiable {
         }
     }
 
-    /// Opens the window with all of them.
-    static var review: () -> Void = {}
-
     /// Notifications are told later, by `PermissionsModel`.
     var isOn: Bool {
         switch self {
@@ -62,23 +59,38 @@ enum Permission: String, CaseIterable, Identifiable {
         }
     }
 
-    /// Has macOS ask, or opens the right page of System Settings when it has asked before.
+    /// Has macOS ask, which also puts PasteClip in its list, and opens that list when macOS doesn't: turned
+    /// off or refused not long ago, it says nothing at all, and the wait would never end.
     func request() {
         switch self {
-        case .clipboard: Self.openSettings("Privacy_Pasteboard")
+        case .clipboard, .notifications: return openSettings()
         case .paste: Paster.requestTrust()
-        case .notifications: break
-        case .screen:
-            let key = "askedForScreenAccess"
-            if UserDefaults.standard.bool(forKey: key) { return Self.openSettings("Privacy_ScreenCapture") }
-            UserDefaults.standard.set(true, forKey: key)
-            CGRequestScreenCaptureAccess()
+        case .screen: CGRequestScreenCaptureAccess()
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
+            if !isOn, !Self.macOSAsks { openSettings() }
         }
     }
 
-    static func openSettings(_ page: String) {
-        if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?\(page)") { NSWorkspace.shared.open(url) }
+    /// Whether macOS shows its question about a permission now.
+    private static var macOSAsks: Bool {
+        let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]] ?? []
+        return windows.contains { ["universalAccessAuthWarn", "UserNotificationCenter"].contains($0[kCGWindowOwnerName as String] as? String) }
     }
+
+    /// Its page in System Settings.
+    func openSettings() {
+        let page = switch self {
+        case .clipboard: "com.apple.preference.security?Privacy_Pasteboard"
+        case .paste: "com.apple.preference.security?Privacy_Accessibility"
+        case .notifications: "com.apple.Notifications-Settings.extension"
+        case .screen: "com.apple.preference.security?Privacy_ScreenCapture"
+        }
+        if let url = URL(string: "x-apple.systempreferences:" + page) { NSWorkspace.shared.open(url) }
+    }
+
+    /// A list the app can be dragged into when it isn't there.
+    var hasList: Bool { self == .paste || self == .screen }
 
     /// Opens PasteClip again once this one has quit.
     static func reopen() {
@@ -114,6 +126,7 @@ final class PermissionsModel: ObservableObject {
 
     var left: [Permission] { shown.filter { [.off, .waiting].contains(states[$0]) } }
     /// Offered while waiting for the screen too: macOS doesn't always tell a running app.
+    var waiting: Permission? { shown.first { states[$0] == .waiting } }
     var needsReopening: Bool { states[.screen] == .reopen || states[.screen] == .waiting }
 
     func watch() {
@@ -129,7 +142,7 @@ final class PermissionsModel: ObservableObject {
     }
 
     private func look() {
-        if shown.contains(.notifications), Bundle.main.bundleIdentifier != nil {
+        if shown.contains(.notifications), states[.notifications] != .on, Bundle.main.bundleIdentifier != nil {
             UNUserNotificationCenter.current().getNotificationSettings { [weak self] settings in
                 let status = settings.authorizationStatus
                 DispatchQueue.main.async {
@@ -169,8 +182,7 @@ final class PermissionsModel: ObservableObject {
             if states[permission] == .refused {
                 notificationsInSettings = true
                 states[permission] = .waiting
-                if let url = URL(string: "x-apple.systempreferences:com.apple.Notifications-Settings.extension") { NSWorkspace.shared.open(url) }
-                return
+                return permission.openSettings()
             }
             states[permission] = .waiting
             // Not asked again when the first timer is added.
@@ -427,7 +439,8 @@ struct WelcomeView: View {
                 ai
             }
             .padding(.top, 14)
-            footer.padding(.top, 14)
+            // Room for two lines: the window keeps its size.
+            footer.frame(height: 34).padding(.top, 14)
         }
         .padding(24)
         .frame(width: 540)
@@ -455,11 +468,7 @@ struct WelcomeView: View {
         switch model.states[permission] ?? .off {
         case .on: PermissionOn(words: "On")
         case .off: CapsuleButton(title: "Turn On") { model.ask(permission) }
-        case .waiting:
-            HStack(spacing: 8) {
-                ProgressView().controlSize(.small)
-                CapsuleButton(title: "Skip") { model.skip(permission) }
-            }
+        case .waiting: CapsuleButton(title: "Skip") { model.skip(permission) }
         case .refused: CapsuleButton(title: "Turn On") { model.ask(permission) }
         case .reopen: Text("On after reopening").font(.system(size: 12, weight: .medium)).foregroundStyle(.secondary)
         }
@@ -477,21 +486,85 @@ struct WelcomeView: View {
 
     private var footer: some View {
         HStack(spacing: 8) {
-            Text(model.states[.screen] == .waiting ? "Turn on PasteClip where macOS shows it, then reopen it."
-                 : model.states.values.contains(.waiting) ? "Turn on PasteClip in the window macOS opened."
-                 : model.states[.screen] == .reopen ? "macOS needs PasteClip to open again for the screen." : model.left.isEmpty ? "Everything can be changed in Settings." : "macOS asks for each one, one after the other.")
-                .font(.system(size: 12)).foregroundStyle(.secondary).allowsHitTesting(false)
+            if let waiting = model.waiting, waiting.hasList { PermissionDragIcon() }
+            Text(model.waiting.map(PermissionWait.words) ?? (model.states[.screen] == .reopen ? "macOS needs PasteClip to open again for the screen." : model.left.isEmpty ? "Everything can be changed in Settings." : "macOS asks for each one, one after the other."))
+                .font(.system(size: 12)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true).allowsHitTesting(false)
             Spacer(minLength: 8)
-            if model.needsReopening {
+            if let waiting = model.waiting {
+                CapsuleButton(title: "Open Settings", prominent: waiting != .screen) { waiting.openSettings() }
+                if waiting == .screen { CapsuleButton(title: "Reopen", prominent: true) { Permission.reopen() } }
+            } else if model.needsReopening {
                 CapsuleButton(title: "Later", action: close)
                 CapsuleButton(title: "Reopen PasteClip", prominent: true) { Permission.reopen() }
             } else if model.left.isEmpty {
                 CapsuleButton(title: "Start", prominent: true, action: close)
             } else {
                 CapsuleButton(title: "Later", action: close)
-                CapsuleButton(title: "Turn On All", prominent: true) { model.askAll() }.disabled(model.isRunning || model.states.values.contains(.waiting))
+                CapsuleButton(title: "Turn On All", prominent: true) { model.askAll() }.disabled(model.isRunning)
             }
         }
+    }
+}
+
+enum PermissionWait {
+    static func words(_ permission: Permission) -> String {
+        switch permission {
+        case .paste: "Turn on PasteClip in the list. Not there? Drag this icon into it."
+        case .screen: "Turn on PasteClip in the list, then reopen it. Not there? Drag this icon into it."
+        case .clipboard: "Turn on PasteClip in System Settings."
+        case .notifications: "Click Allow where macOS asks, or turn it on in System Settings."
+        }
+    }
+}
+
+/// PasteClip itself, to drag into a list of System Settings it's missing from.
+struct PermissionDragIcon: View {
+    var body: some View {
+        Image(nsImage: NSWorkspace.shared.icon(forFile: Bundle.main.bundlePath)).resizable().frame(width: 32, height: 32)
+            .onDrag { NSItemProvider(contentsOf: Bundle.main.bundleURL) ?? NSItemProvider() }
+            .help("Drag into the list in System Settings").accessibilityLabel("PasteClip, to drag into System Settings")
+    }
+}
+
+/// Settings → General → Permissions: the same, any time.
+struct PermissionsGroup: View {
+    @StateObject private var model: PermissionsModel
+
+    init(settings: AppSettings) {
+        _model = StateObject(wrappedValue: PermissionsModel(Permission.allCases.filter {
+            switch $0 {
+            case .clipboard: !$0.isOn
+            case .notifications: settings.timerEnabled
+            default: true
+            }
+        }))
+    }
+
+    var body: some View {
+        SettingsGroup("Permissions") {
+            ForEach(model.shown) { permission in
+                let state = model.states[permission] ?? .off
+                SettingRow(permission.title, state == .waiting ? PermissionWait.words(permission) : state == .reopen ? "On after PasteClip opens again." : permission.words) {
+                    HStack(spacing: 8) {
+                        switch state {
+                        case .on: PermissionOn(words: "On")
+                        case .off, .refused: Button("Turn On…") { model.ask(permission) }
+                        case .waiting:
+                            if permission.hasList { PermissionDragIcon() }
+                            Button("Open System Settings") { permission.openSettings() }
+                        case .reopen: EmptyView()
+                        }
+                        if permission == .screen, model.needsReopening { Button("Reopen PasteClip") { Permission.reopen() } }
+                    }
+                }
+            }
+        }
+        .onAppear {
+            // Back in front once it's on.
+            model.onChange = { _ in NSApp.activate() }
+            model.watch()
+        }
+        .onDisappear { model.stopWatching() }
     }
 }
 
@@ -518,22 +591,23 @@ struct PermissionCardView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
             Text(title).font(.system(size: 14, weight: .semibold)).allowsHitTesting(false)
-            Text(state == .waiting && permission == .screen ? "Turn on PasteClip in the window macOS opened, then reopen it here."
-                 : state == .waiting ? "Turn on PasteClip in the window macOS opened. It goes on by itself."
+            Text(state == .waiting ? PermissionWait.words(permission)
                  : state == .reopen ? "It's on. macOS needs PasteClip to open again before it can see the screen." : words)
                 .font(.system(size: 12.5)).foregroundStyle(.secondary).frame(maxWidth: .infinity, minHeight: 32, alignment: .topLeading).allowsHitTesting(false)
             HStack(spacing: 6) {
-                if state == .waiting { ProgressView().controlSize(.small) }
+                if state == .waiting, permission.hasList { PermissionDragIcon() }
                 Spacer(minLength: 0)
                 CapsuleButton(title: "Not Now", action: decline)
-                if model.needsReopening {
+                if state == .waiting {
+                    CapsuleButton(title: "Open Settings", prominent: permission != .screen) { permission.openSettings() }
+                    if permission == .screen { CapsuleButton(title: "Reopen", prominent: true) { Permission.reopen() } }
+                } else if model.needsReopening {
                     CapsuleButton(title: "Reopen PasteClip", prominent: true) { Permission.reopen() }
                 } else {
                     CapsuleButton(title: "Allow…", prominent: true) {
                         asked()
                         model.ask(permission)
                     }
-                    .disabled(state == .waiting)
                 }
             }
             .padding(.top, 8)
