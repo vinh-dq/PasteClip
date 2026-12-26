@@ -160,6 +160,9 @@ final class ShelfState: ObservableObject {
     let reorder = ReorderModel()
     let selectionModel = SelectionModel()
     let store: ClipStore
+    private let searchIndex = SearchIndex()
+    let search = SearchText()
+    private var searching: DispatchWorkItem?
     var onPaste: (ClipItem, Bool) -> Void = { _, _ in }
     /// Copies a clip and closes the shelf, as ⌘C does.
     var onCopy: (ClipItem) -> Void = { _ in }
@@ -203,8 +206,17 @@ final class ShelfState: ObservableObject {
                 // from its text adds a clip in front of it, and the edit went with the popup. So does
                 // saving an answer from the card panel.
                 let current = self.panelOpen || (self.previewing && !self.composing) ? self.selectedItem?.id : nil
-                self.visible = query.apply(items)
+                let found = query.apply(items, index: self.searchIndex)
+                // Another letter often finds the same clips: the row needn't be drawn again for it.
+                if found != self.visible { self.visible = found }
                 if let current, let i = self.visible.firstIndex(where: { $0.id == current }) { self.selectionModel.follow(to: i) }
+            }
+            .store(in: &subscriptions)
+        // Set from elsewhere, such as when the shelf closes: the field says so too.
+        $query.map(\.text).removeDuplicates()
+            .sink { [weak self] text in
+                guard let self, self.searching == nil, self.search.text != text else { return }
+                self.search.text = text
             }
             .store(in: &subscriptions)
         // A new search, filter or tab starts a new selection.
@@ -212,8 +224,36 @@ final class ShelfState: ObservableObject {
             .sink { [weak self] _ in self?.selectionModel.clearPicks() }
             .store(in: &subscriptions)
         store.$items
-            .sink { [weak self] items in self?.sourceApps = Self.apps(in: items) }
+            .sink { [weak self] items in
+                self?.sourceApps = Self.apps(in: items)
+                self?.searchIndex.prepare(items)
+            }
             .store(in: &subscriptions)
+    }
+
+    /// Typed in the search field. The row follows a moment after the last letter, so typing never waits for it.
+    func type(_ text: String) {
+        search.text = text
+        searching?.cancel()
+        let work = DispatchWorkItem { [weak self] in self?.applySearch() }
+        searching = work
+        if text.isEmpty { applySearch() } else { DispatchQueue.main.asyncAfter(deadline: .now() + 0.09, execute: work) }
+    }
+
+    /// Finds what is typed now: before a key that acts on what is found.
+    func applySearch() {
+        guard searching != nil else { return }
+        searching?.cancel()
+        if query.text != search.text { query.text = search.text }
+        searching = nil
+    }
+
+    /// Everything again, without a search or a filter.
+    func clearQuery() {
+        searching?.cancel()
+        searching = nil
+        query = ClipQuery()
+        if !search.text.isEmpty { search.text = "" }
     }
 
     private static func apps(in items: [ClipItem]) -> [SourceApp] {
@@ -328,10 +368,50 @@ final class ShelfState: ObservableObject {
 
     func reset() {
         reorder.end()
-        query = ClipQuery()
+        clearQuery()
         selection = 0
         choseCard = false
         closePreview()
+    }
+}
+
+/// What is typed in the search field, which only the field watches: the letter is there at once, and the row, slower to
+/// draw anew, comes after it.
+final class SearchText: ObservableObject {
+    @Published fileprivate(set) var text = ""
+}
+
+private struct SearchField<Filters: View>: View {
+    @ObservedObject var search: SearchText
+    let focused: FocusState<Bool>.Binding
+    let hasFilters: Bool
+    let type: (String) -> Void
+    @ViewBuilder let filters: Filters
+
+    var body: some View {
+        HStack(spacing: 5) {
+            Image(systemName: "magnifyingglass").foregroundStyle(.quiet)
+            TextField("", text: Binding(get: { search.text }, set: { if $0 != search.text { type($0) } }))
+                .textFieldStyle(.plain)
+                .focused(focused)
+                .accessibilityLabel("Search")
+                // The field's own prompt keeps the system's grey, too faint here, whatever colour it's given.
+                .overlay(alignment: .leading) {
+                    if search.text.isEmpty { Text("Search").foregroundStyle(.quiet).allowsHitTesting(false).accessibilityHidden(true) }
+                }
+            if !search.text.isEmpty {
+                Button { type("") } label: { Image(systemName: "xmark.circle.fill") }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(.quiet)
+            }
+            filters
+        }
+        .padding(.leading, 12)
+        .padding(.trailing, 6)
+        // Wider only once there's something to show, not on focus, so the tabs beside it stay put.
+        .frame(width: !search.text.isEmpty || hasFilters ? 280 : 220, height: 32)
+        .modifier(BarControl())
+        .animation(.easeOut(duration: 0.15), value: search.text.isEmpty)
     }
 }
 
@@ -385,6 +465,16 @@ struct ShelfView: View {
         .onChange(of: editingBoard.value?.id) { syncPinboardForm() }
         .onChange(of: deletingBoard.value?.id) { syncPinboardForm() }
         .onChange(of: state.query) { state.selection = 0 }
+        .onChange(of: dropTarget.value) { CardDragMonitor.shared.hint.show(dropHint) }
+    }
+
+    /// What letting go of the dragged clip here does; nil where it changes nothing.
+    private var dropHint: String? {
+        guard let target = dropTarget.value, let clip = CardDragMonitor.shared.dragged else { return nil }
+        if target == "ai" { return "Ask AI about this" }
+        let board = store.pinboards.first { $0.id == clip.pinboardID }
+        if target == "history" { return board.map { "Unpin from \($0.name)" } }
+        return store.pinboards.first { $0.id.uuidString == target && $0.id != board?.id }.map { "Pin to \($0.name)" }
     }
 
     // MARK: - Top bar
@@ -418,29 +508,7 @@ struct ShelfView: View {
     }
 
     private var searchField: some View {
-        HStack(spacing: 5) {
-            Image(systemName: "magnifyingglass").foregroundStyle(.quiet)
-            TextField("", text: $state.query.text)
-                .textFieldStyle(.plain)
-                .focused($searchFocused)
-                .accessibilityLabel("Search")
-                // The field's own prompt keeps the system's grey, too faint here, whatever colour it's given.
-                .overlay(alignment: .leading) {
-                    if state.query.text.isEmpty { Text("Search").foregroundStyle(.quiet).allowsHitTesting(false).accessibilityHidden(true) }
-                }
-            if !state.query.text.isEmpty {
-                Button { state.query.text = "" } label: { Image(systemName: "xmark.circle.fill") }
-                    .buttonStyle(.plain)
-                    .foregroundStyle(.secondary)
-            }
-            filterMenu
-        }
-        .padding(.leading, 12)
-        .padding(.trailing, 6)
-        // Wider only once there's something to show, not on focus, so the tabs beside it stay put.
-        .frame(width: !state.query.text.isEmpty || state.query.hasFilters ? 280 : 220, height: 32)
-        .modifier(BarControl())
-        .animation(.easeOut(duration: 0.15), value: state.query.text.isEmpty)
+        SearchField(search: state.search, focused: $searchFocused, hasFilters: state.query.hasFilters, type: state.type) { filterMenu }
     }
 
     private var boardTabs: some View {
@@ -476,10 +544,14 @@ struct ShelfView: View {
                     }
                 }
             }
+            .slidingFill(state.query.pinboardID) { FlatFill(shape: Capsule()) }
             // One track for all of them, which holds the picked one.
             .padding(2)
-            .background(Capsule().fill(Color.white.opacity(colorScheme == .dark ? 0.07 : 0.3)))
+            // A little sunk, so that what stands on the bar and what lies in it differ.
+            .background(Capsule().fill(colorScheme == .dark ? Color.white.opacity(0.07) : .shade.opacity(0.07)))
         }
+        // More tabs than fit: the track ends round there too, not cut straight through.
+        .clipShape(Capsule())
     }
 
     /// Asks before a pinboard goes: its name, colour and order of clips are lost, its clips stay.
@@ -488,7 +560,7 @@ struct ShelfView: View {
         return VStack(alignment: .leading, spacing: 10) {
             Text("Delete “\(board.name)”?").font(.system(size: 13, weight: .semibold))
             Text(count == 0 ? "It has no clips." : "Its \(count) clip\(count == 1 ? "" : "s") stay in History.")
-                .font(.system(size: 12)).foregroundStyle(.secondary)
+                .font(.system(size: 12)).foregroundStyle(.quiet)
             HStack(spacing: 6) {
                 Spacer()
                 CapsuleButton(title: "Cancel", key: "esc") { deletingBoard.value = nil }
@@ -595,7 +667,8 @@ struct ShelfView: View {
             if let icon { Image(systemName: icon) }
             if let color {
                 // White while a card is over the tab, whose fill is this colour then.
-                Circle().fill(targeted ? Color.white : color).frame(width: 9, height: 9)
+                Circle().fill(targeted ? Color.white : color).frame(width: 8, height: 8)
+                    .overlay(Circle().strokeBorder(Color.black.opacity(targeted ? 0 : 0.14), lineWidth: 0.5))
             }
             Text(title).lineLimit(1)
         }
@@ -604,9 +677,10 @@ struct ShelfView: View {
         .contentShape(Capsule())
         // Charcoal, as the filled buttons: a blue one drew the eye from the selected card, blue too.
         .foregroundStyle(targeted ? .white : selected ? .onInk : .onGlass)
-        .background { if selected || targeted { Capsule().fill(targeted ? tint : .ink) } }
+        .background { if targeted { Capsule().fill(tint) } }
+        .slidesWhenPicked(selected)
         .onTapGesture(perform: action)
-        .fontWeight(selected ? .semibold : .regular)
+        .fontWeight(selected ? .semibold : .medium)
         .scaleEffect(targeted ? 1.1 : 1)
         .animation(.spring(response: 0.2, dampingFraction: 0.7), value: targeted)
         .onDrop(of: [ClipDrag.type, PinboardDrag.type], isTargeted: Binding(
@@ -754,7 +828,7 @@ struct ComposeView: View {
                     .overlay(Capsule().strokeBorder(Color.primary.opacity(0.06), lineWidth: 0.5))
                 Text(destination)
                     .font(.system(size: 11))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(.quiet)
                     .fixedSize(horizontal: false, vertical: true)
                 Spacer()
                 HStack(spacing: 6) {

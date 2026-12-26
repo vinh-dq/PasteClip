@@ -5,6 +5,10 @@ import PasteClipCore
 TextReadingProcess.runIfAsked()
 TextRecognizer.readElsewhere = TextReadingProcess.read
 
+#if DEBUG
+Renders.runIfAsked()
+#endif
+
 let app = NSApplication.shared
 let delegate = AppDelegate()
 app.delegate = delegate

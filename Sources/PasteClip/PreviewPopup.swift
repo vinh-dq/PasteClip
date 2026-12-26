@@ -324,7 +324,7 @@ private struct PreviewCard: View {
                 Text("\(min(fileIndex.value, files.count - 1) + 1) of \(files.count)")
                     .font(.system(size: 11.5, weight: .semibold))
                     .monospacedDigit()
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(.quiet)
                     .padding(.horizontal, 10)
                     .frame(height: 28)
                     .background(Capsule().fill(Color(nsColor: .windowBackgroundColor).opacity(0.7)))
@@ -374,7 +374,7 @@ private struct PreviewCard: View {
             Button { state.closePreview() } label: {
                 Image(systemName: "xmark")
                     .font(.system(size: 9.5, weight: .bold))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(.quiet)
                     .frame(width: 24, height: 24)
                     .contentShape(Circle())
                     .glassCircle()
@@ -410,7 +410,7 @@ private struct PreviewCard: View {
             } else {
                 Text(titleDraft.value.isEmpty ? "Name this clip" : titleDraft.value)
                     .font(.system(size: 12.5, weight: .semibold))
-                    .foregroundStyle(titleDraft.value.isEmpty ? Color.secondary : Color.primary)
+                    .foregroundStyle(titleDraft.value.isEmpty ? Color.quiet : Color.primary)
                     .lineLimit(1)
                     .frame(minWidth: 40, maxWidth: 260, alignment: .leading)
                     .fixedSize(horizontal: titleDraft.value.count < 32, vertical: false)
@@ -420,7 +420,7 @@ private struct PreviewCard: View {
             }
             Text(item.date, format: .relative(presentation: .named, unitsStyle: .abbreviated))
                 .font(.system(size: 11))
-                .foregroundStyle(.secondary)
+                .foregroundStyle(.quiet)
                 .lineLimit(1)
                 .fixedSize()
         }
@@ -545,11 +545,11 @@ private struct PreviewCard: View {
                         if let icon = preview?.icon {
                             Image(nsImage: icon).resizable().interpolation(.high).scaledToFit().padding(4)
                         } else {
-                            Image(systemName: "globe").font(.system(size: 13)).foregroundStyle(.secondary)
+                            Image(systemName: "globe").font(.system(size: 13)).foregroundStyle(.quiet)
                         }
                     }
                     .frame(width: 28, height: 28)
-                    Text(host).font(.system(size: 12)).foregroundStyle(.secondary).lineLimit(1)
+                    Text(host).font(.system(size: 12)).foregroundStyle(.quiet).lineLimit(1)
                 }
                 if let title = preview?.title {
                     Text(title)
@@ -669,7 +669,7 @@ private struct PreviewCard: View {
             if let app = item.sourceName { Text("From \(app)").fontWeight(.medium) }
         }
         .font(.system(size: 11))
-        .foregroundStyle(.secondary)
+        .foregroundStyle(.quiet)
         .padding(.horizontal, 14)
         .frame(height: 30)
         // Faded into the sheet, so it reads over text or a picture.

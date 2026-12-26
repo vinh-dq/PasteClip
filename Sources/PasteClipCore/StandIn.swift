@@ -9,6 +9,8 @@ public final class StandIns: @unchecked Sendable {
     private var until: [TranslationService: Date] = [:]
 
     public func isResting(_ service: TranslationService, now: Date = Date()) -> Bool { lock.withLock { until[service].map { $0 > now } ?? false } }
+    /// When a service that couldn't answer is asked again; nil for one that's asked now.
+    public func rests(_ service: TranslationService, now: Date = Date()) -> Date? { lock.withLock { until[service].flatMap { $0 > now ? $0 : nil } } }
     func limited(_ service: TranslationService, now: Date = Date(), for rest: TimeInterval = StandIns.rest) { lock.withLock { until[service] = now.addingTimeInterval(rest) } }
 
     /// Asks one AI service, and the other when that one can't answer: at once, as waiting for a busy service may

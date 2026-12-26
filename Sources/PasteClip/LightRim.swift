@@ -134,7 +134,9 @@ final class GlowHalo {
         let glow = (NSColor.controlAccentColor.blended(withFraction: 0.3, of: .white) ?? .controlAccentColor)
         switch (kind, isDark) {
         case (.panel, false): return [Glow(radius: 7.2, opacity: 0.6, offsetY: 5.4, inset: 5.4),
-                                      Glow(radius: 0.9, opacity: 0.06, color: shade, offsetY: -0.9),
+                                      Glow(radius: 0.9, opacity: 0.12, color: shade, offsetY: -0.9),
+                                      // Close under it: with the wide one alone it hovered over nothing.
+                                      Glow(radius: 5, opacity: 0.12, color: shade, offsetY: -4, inset: 3),
                                       Glow(radius: 19.8, opacity: 0.22, color: shade, offsetY: -16.2, inset: 9)]
         case (.panel, true): return [Glow(radius: 9, opacity: 0.28, offsetY: 5.4, inset: 7.2),
                                      Glow(radius: 0.9, opacity: 0.3, color: black, offsetY: -0.9),

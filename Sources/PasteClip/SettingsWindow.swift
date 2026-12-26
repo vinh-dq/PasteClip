@@ -185,15 +185,16 @@ struct SettingsView: View {
                 Label("Show Data in Finder", systemImage: "folder").contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .foregroundStyle(.secondary)
+            .foregroundStyle(.quiet)
             .font(.system(size: 12))
             .padding(.horizontal, 12)
             Text(Self.versionText)
                 .font(.system(size: 11))
-                .foregroundStyle(.tertiary)
+                .foregroundStyle(.quiet)
                 .padding(.horizontal, 12)
                 .padding(.top, 6)
         }
+        .slidingFill(page.value) { CapsuleFill(prominent: true) }
         .padding(.horizontal, 10)
         .padding(.top, 4)
         .padding(.bottom, 14)
@@ -259,7 +260,8 @@ private struct SidebarItem: View {
             }
             .padding(.horizontal, 12).frame(height: 32)
             .background(Capsule().fill(Color.primary.opacity(hovering.value && !picked ? 0.07 : 0)))
-            .pickedCapsule(picked)
+            .foregroundStyle(picked ? Color.onInk : .primary)
+            .slidesWhenPicked(picked)
             .contentShape(Capsule())
         }
         .buttonStyle(.plain)
@@ -298,7 +300,7 @@ private struct FeaturesPage: View {
         VStack(alignment: .leading, spacing: 7) {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
                 Text(group.title).font(.system(size: 13, weight: .semibold)).accessibilityAddTraits(.isHeader)
-                Text(group.words).font(.system(size: 11.5)).foregroundStyle(.secondary)
+                Text(group.words).font(.system(size: 11.5)).foregroundStyle(.quiet)
             }
             .padding(.horizontal, 4)
             SettingsGroup(footer: footer) { rows() }
@@ -312,11 +314,11 @@ private struct FeaturesPage: View {
                 .frame(width: 20)
             VStack(alignment: .leading, spacing: 1) {
                 Text(title).font(.system(size: 13))
-                Text(words).font(.system(size: 11.5)).foregroundStyle(.secondary).lineLimit(1)
+                Text(words).font(.system(size: 11.5)).foregroundStyle(.quiet).lineLimit(1)
             }
             Spacer(minLength: 8)
             if let key, isOn?.wrappedValue != false { Text(key.display).font(.system(size: 12)).foregroundStyle(.faint) }
-            if let isOn { Toggle(title, isOn: isOn).toggleStyle(.switch).labelsHidden().accessibilityHint(words) } else {
+            if let isOn { Toggle(title, isOn: isOn).toggleStyle(FlatSwitch()).labelsHidden().accessibilityHint(words) } else {
                 Text("Always on").font(.system(size: 12)).foregroundStyle(.faint)
             }
         }
@@ -418,25 +420,20 @@ private struct RetentionSlider: View {
 
     var body: some View {
         HStack(spacing: 10) {
-            Text(RetentionStep(days: shown).title).font(.system(size: 12.5)).foregroundStyle(.secondary)
-            // Without its step the slider draws no tick marks; the value still lands on one.
-            Slider(value: Binding(
+            Text(RetentionStep(days: shown).title).font(.system(size: 12.5)).foregroundStyle(.quiet)
+            FlatSlider(value: Binding(
                 get: { Double(steps.firstIndex(of: RetentionStep(days: shown)) ?? steps.count - 1) },
                 set: {
                     let step = steps[Int($0.rounded())].rawValue
                     if dragging.value { draggedState.value = step } else { days = step }
                 }
-            ), in: 0...Double(steps.count - 1)) {
-                Text(name)
-            } onEditingChanged: { editing in
+            ), range: 0...Double(steps.count - 1), label: name) { editing in
                 dragging.value = editing
                 if !editing, let step = dragged {
                     days = step
                     draggedState.value = nil
                 }
             }
-            .labelsHidden()
-            .frame(width: 190)
             .accessibilityValue(RetentionStep(days: shown).title)
         }
     }
@@ -467,7 +464,7 @@ private struct ScreenshotsPage: View {
             SettingRow("Screen recording", hasAccess.value ? "Only the area you pick is read, on this Mac."
                        : "Needed to picture the screen.") {
                 if hasAccess.value {
-                    Label("Allowed", systemImage: "checkmark.circle.fill").font(.system(size: 12.5, weight: .medium)).foregroundStyle(.green)
+                    Label("Allowed", systemImage: "checkmark.circle.fill").font(.system(size: 12.5, weight: .medium)).foregroundStyle(.good)
                 } else {
                     Button("Allow…") { PermissionCard.shared.askForScreen() }
                 }
@@ -559,7 +556,7 @@ private struct AIPage: View {
             if settings.aiProvider != .key {
                 SettingRow("Apple Intelligence", stateDetail) {
                     switch state.value {
-                    case .ready: Label("Ready", systemImage: "checkmark.circle.fill").font(.system(size: 12.5, weight: .medium)).foregroundStyle(.green)
+                    case .ready: Label("Ready", systemImage: "checkmark.circle.fill").font(.system(size: 12.5, weight: .medium)).foregroundStyle(.good)
                     case .turnedOff:
                         Button("Open System Settings…") {
                             NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.Siri-Settings.extension")!)
@@ -568,7 +565,7 @@ private struct AIPage: View {
                         Button("Open System Settings…") {
                             NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.Siri-Settings.extension")!)
                         }
-                    case .unsupported: Text("Not available").font(.system(size: 12.5)).foregroundStyle(.secondary)
+                    case .unsupported: Text("Not available").font(.system(size: 12.5)).foregroundStyle(.quiet)
                     }
                 }
             }
@@ -603,13 +600,13 @@ private struct AIPage: View {
         } content: {
             if settings.aiPrompts.isEmpty {
                 Text("None yet. For example: “Write a friendly reply in Japanese, under 5 sentences.”")
-                    .font(.system(size: 12.5)).foregroundStyle(.secondary).settingsRow()
+                    .font(.system(size: 12.5)).foregroundStyle(.quiet).settingsRow()
             }
             ForEach(settings.aiPrompts) { prompt in
                 HStack(spacing: 12) {
                     VStack(alignment: .leading, spacing: 1) {
                         Text(prompt.name).font(.system(size: 13)).lineLimit(1)
-                        Text(prompt.text).font(.system(size: 11.5)).foregroundStyle(.secondary).lineLimit(2)
+                        Text(prompt.text).font(.system(size: 11.5)).foregroundStyle(.quiet).lineLimit(2)
                     }
                     Spacer(minLength: 8)
                     Button("Edit…") { editing.value = prompt }
@@ -656,11 +653,12 @@ private struct AIKeyRow: View {
             Button { if hasKey { settings.aiService = service } else { editingKey.value = true } } label: {
                 HStack(spacing: 10) {
                     Image(systemName: picked ? "checkmark.circle.fill" : "circle").font(.system(size: 17))
-                        .foregroundStyle(picked ? Color.accentColor : Color.secondary).opacity(hasKey ? 1 : 0.4)
+                        .foregroundStyle(picked ? Color.switched : .quiet).opacity(hasKey ? 1 : 0.4)
+                    ServiceLetter(name: service.title)
                     VStack(alignment: .leading, spacing: 1) {
                         Text(service.title).font(.system(size: 13))
-                        Text(hasKey ? "Uses \(model)" + (AIClient.seesPictures(service, model: model) ? "" : ". Reads text only.") : "No key yet")
-                            .font(.system(size: 11.5)).foregroundStyle(.secondary)
+                        Text(hasKey ? model + (AIClient.seesPictures(service, model: model) ? "" : " · reads text only") : "No key yet")
+                            .font(.system(size: 11.5)).foregroundStyle(.quiet)
                     }
                     Spacer(minLength: 0)
                 }
@@ -668,6 +666,7 @@ private struct AIKeyRow: View {
             }
             .buttonStyle(.plain)
             .accessibilityAddTraits(picked ? .isSelected : [])
+            RestingNote(service: service)
             Button("Edit…") { editingKey.value = true }
                 .accessibilityLabel("Edit \(service.title)")
                 .sheet(isPresented: $editingKey.value) {
@@ -675,6 +674,18 @@ private struct AIKeyRow: View {
                 }
         }
         .settingsRow()
+    }
+}
+
+/// A service's first letter on a small tile, to tell them apart at a glance. Not its logo, which isn't ours to use.
+private struct ServiceLetter: View {
+    let name: String
+
+    var body: some View {
+        Text(name.prefix(1).uppercased()).font(.system(size: 13, weight: .semibold)).foregroundStyle(.primary)
+            .frame(width: 27, height: 27)
+            .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Color.primary.opacity(0.07)))
+            .accessibilityHidden(true)
     }
 }
 
@@ -704,7 +715,7 @@ private struct AIPromptEditor: View {
                 .background(RoundedRectangle(cornerRadius: 8).fill(Color(nsColor: .textBackgroundColor)))
                 .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Color.primary.opacity(0.18), lineWidth: 1))
                 .accessibilityLabel("Prompt")
-            Text("Say what to do with the clip, and in which language or how long if it matters.").font(.callout).foregroundStyle(.secondary)
+            Text("Say what to do with the clip, and in which language or how long if it matters.").font(.callout).foregroundStyle(.quiet)
             HStack {
                 Spacer()
                 Button("Cancel") { done(nil) }.keyboardShortcut(.cancelAction)
@@ -849,18 +860,19 @@ private struct ServiceRow: View {
     var body: some View {
         HStack(alignment: .center, spacing: 10) {
             Button(action: select) {
-                HStack(alignment: .top, spacing: 10) {
+                HStack(spacing: 10) {
                     Image(systemName: selected ? "checkmark.circle.fill" : "circle")
                         .font(.system(size: 17))
-                        .foregroundStyle(selected ? Color.accentColor : Color.secondary)
+                        .foregroundStyle(selected ? Color.switched : .quiet)
                         .opacity(service.needsKey && !hasKey ? 0.4 : 1)
+                    ServiceLetter(name: service.title)
                     VStack(alignment: .leading, spacing: 3) {
                         HStack(spacing: 6) {
                             Text(service.title).font(.system(size: 13))
                             if service.isAI { Self.badge("AI", AIColors.accent, words: .primary) }
                             badge
                         }
-                        Text(detail).font(.system(size: 11.5)).foregroundStyle(.secondary)
+                        Text(detail).font(.system(size: 11.5)).foregroundStyle(.quiet)
                             .fixedSize(horizontal: false, vertical: true)
                     }
                     Spacer(minLength: 0)
@@ -893,8 +905,8 @@ private struct ServiceRow: View {
     private var badge: some View {
         let (label, color): (String, Color) = switch service {
         case .google, .bing: ("Free", .green)
-        case .apple: ("Offline", .blue)
-        case .other: service.isLocal ? ("On this Mac", .blue) : ("Your own", .secondary)
+        case .apple: ("Offline", .secondary)
+        case .other: service.isLocal ? ("On this Mac", .secondary) : ("Your own", .secondary)
         default: hasKey ? ("Key saved", .green) : ("API key", .secondary)
         }
         return Self.badge(label, color)
@@ -971,12 +983,12 @@ private struct APIKeyEditor: View {
                     .font(.system(size: 18, weight: .semibold))
                     .foregroundStyle(.white)
                     .frame(width: 40, height: 40)
-                    .background(RoundedRectangle(cornerRadius: 9).fill(service.isAI ? Color.brandFill : Color.accentColor))
+                    .background(RoundedRectangle(cornerRadius: 9).fill(service.isAI ? Color.brandFill : Color.switched))
                 VStack(alignment: .leading, spacing: 3) {
                     Text("\(service.title) API Key").font(.title3.weight(.semibold))
                     Text(hasKey ? "Your key is saved. Change the key or the model, then test again to save the change."
                                 : "PasteClip translates “Hello” with the key to check it, then keeps it encrypted on this Mac.")
-                        .font(.callout).foregroundStyle(.secondary)
+                        .font(.callout).foregroundStyle(.quiet)
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }
@@ -1007,7 +1019,7 @@ private struct APIKeyEditor: View {
                         let kept = draft.value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                         Label(kept ? "Key saved on this Mac. Paste a new one only to replace it." : "New key — Test & Save to keep it",
                               systemImage: kept ? "checkmark.circle.fill" : "pencil.circle")
-                            .foregroundStyle(kept ? Color.green : Color.orange)
+                            .foregroundStyle(kept ? Color.good : Color.orange)
                     }
                 }
                 if service == .microsoft {
@@ -1019,7 +1031,7 @@ private struct APIKeyEditor: View {
                         EmptyView()
                     } note: {
                         Text("The Azure region of your Translator resource. Leave empty for a global one.")
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(.quiet)
                     }
                 }
                 if let defaultModel = service.defaultModel {
@@ -1034,7 +1046,7 @@ private struct APIKeyEditor: View {
                     } note: {
                         Text("\(defaultModel) is the default: fast and cheap. Pick another from the list, or type any model name \(service.title) offers. "
                              + "The list comes from \(service.title) once there's a key.")
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(.quiet)
                     }
                 }
             }
@@ -1043,7 +1055,7 @@ private struct APIKeyEditor: View {
             Group {
                 if testing.value {
                     HStack(spacing: 8) { ProgressView().controlSize(.small); Text("Testing the key…") }
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(.quiet)
                 } else if let message = error.value {
                     Label(message, systemImage: "xmark.octagon.fill")
                         .foregroundStyle(.red)
@@ -1179,6 +1191,23 @@ private struct ServiceEditor: View {
     }
 }
 
+/// Beside a service that couldn't answer: when it's asked again. Nothing while all is well.
+private struct RestingNote: View {
+    let service: TranslationService
+
+    var body: some View {
+        TimelineView(.periodic(from: .now, by: 5)) { now in
+            if let until = StandIns.shared.rests(service, now: now.date) {
+                HStack(spacing: 5) {
+                    BusyDot()
+                    Text("Not answering, asked again at \(until.formatted(date: .omitted, time: .shortened))").font(.system(size: 11)).foregroundStyle(.quiet)
+                }
+                .fixedSize()
+            }
+        }
+    }
+}
+
 /// Who answers when the service picked can't. Picking one agrees to what is asked being sent there.
 private struct BackupRow: View {
     let service: TranslationService
@@ -1303,7 +1332,7 @@ private struct OtherServiceEditor: View {
                 VStack(alignment: .leading, spacing: 3) {
                     Text(isSaved ? "Edit Service" : "Other Service").font(.title3.weight(.semibold))
                     Text("Works with any service or app that is compatible with OpenAI's API.")
-                        .font(.callout).foregroundStyle(.secondary)
+                        .font(.callout).foregroundStyle(.quiet)
                 }
             }
             .padding(20)
@@ -1313,13 +1342,13 @@ private struct OtherServiceEditor: View {
                     TextField(typed?.host ?? "My AI", text: $name.value).focused($focus, equals: .name)
                         .roomyField(focused: focus == .name, monospaced: false).onSubmit(test)
                 } accessory: { EmptyView() } note: {
-                    Text("What you want to call it.").foregroundStyle(.secondary)
+                    Text("What you want to call it.").foregroundStyle(.quiet)
                 }
                 EditorRow("Address") {
                     TextField("https://ai.example.com/v1", text: $address.value).focused($focus, equals: .address)
                         .roomyField(focused: focus == .address).onSubmit(test)
                 } accessory: { EmptyView() } note: {
-                    Text(addressNote).foregroundStyle(.secondary)
+                    Text(addressNote).foregroundStyle(.quiet)
                 }
                 EditorRow("API key") {
                     Group {
@@ -1331,7 +1360,7 @@ private struct OtherServiceEditor: View {
                         .buttonStyle(.borderless).help(showsKey.value ? "Hide the key" : "Show the key")
                 } note: {
                     Text(usesSavedKey ? "Key saved on this Mac. Paste a new one only to replace it."
-                         : hasKey ? "The saved key was for another address, and isn't sent to this one. Leave empty if it needs none." : "Leave empty if it needs none.").foregroundStyle(.secondary)
+                         : hasKey ? "The saved key was for another address, and isn't sent to this one. Leave empty if it needs none." : "Leave empty if it needs none.").foregroundStyle(.quiet)
                 }
                 EditorRow("Model") {
                     TextField("Model name", text: $model.value).focused($focus, equals: .model)
@@ -1340,12 +1369,12 @@ private struct OtherServiceEditor: View {
                     ModelButton(service: service, names: names.value, isUpdating: refreshing.value, isFresh: listedFor.value == listSource, canUpdate: typed != nil,
                                 pick: { model.value = $0 }, update: refresh)
                 } note: {
-                    Text("Type its name, or pick it from the service's own list.").foregroundStyle(.secondary)
+                    Text("Type its name, or pick it from the service's own list.").foregroundStyle(.quiet)
                 }
                 EditorRow("Pictures") {
                     HStack(spacing: 10) {
-                        Toggle("This model can see pictures", isOn: $seesPictures.value).toggleStyle(.switch).controlSize(.small).labelsHidden()
-                        Text("This model can see pictures").font(.callout).foregroundStyle(.secondary)
+                        Toggle("This model can see pictures", isOn: $seesPictures.value).toggleStyle(FlatSwitch()).controlSize(.small).labelsHidden()
+                        Text("This model can see pictures").font(.callout).foregroundStyle(.quiet)
                         Spacer(minLength: 0)
                     }
                 } accessory: { EmptyView() } note: { EmptyView() }
@@ -1359,7 +1388,7 @@ private struct OtherServiceEditor: View {
                         ProgressView().controlSize(.small)
                         Text(typed?.isLocal == true ? "Testing… A model on this Mac can take a minute to load." : "Testing…")
                     }
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(.quiet)
                 } else if let message = error.value {
                     Label(message, systemImage: "xmark.octagon.fill").foregroundStyle(.red).lineLimit(3).help(message)
                 }
@@ -1499,7 +1528,7 @@ private struct ModelButton: View {
                 .overlay {
                     if found.isEmpty || isUpdating {
                         Text(isUpdating ? "Getting the list…" : names.isEmpty ? "No list yet" : "No model by that name")
-                            .font(.system(size: 12)).foregroundStyle(.secondary)
+                            .font(.system(size: 12)).foregroundStyle(.quiet)
                     }
                 }
                 Divider()
@@ -1531,7 +1560,7 @@ private struct ModelRow: View {
             HStack(spacing: 8) {
                 Text(name).font(.system(size: 12.5)).lineLimit(1).truncationMode(.middle)
                 Spacer(minLength: 0)
-                if isDefault { Text("Default").font(.system(size: 11)).foregroundStyle(.secondary) }
+                if isDefault { Text("Default").font(.system(size: 11)).foregroundStyle(.quiet) }
             }
             .padding(.horizontal, 8).frame(height: 26)
             .background(RoundedRectangle(cornerRadius: 6).fill(Color.primary.opacity(hovering.value ? 0.08 : 0)))
@@ -1599,7 +1628,7 @@ private struct PrivacyPage: View {
             Button("Add App…", action: addApp)
         } content: {
             if settings.excludedBundleIDs.isEmpty {
-                Text("No apps are ignored.").font(.system(size: 13)).foregroundStyle(.secondary).settingsRow()
+                Text("No apps are ignored.").font(.system(size: 13)).foregroundStyle(.quiet).settingsRow()
             }
             ForEach(settings.excludedBundleIDs, id: \.self) { id in
                 HStack(spacing: 10) {
@@ -1785,7 +1814,7 @@ private struct NotesKeyList: View {
                 HStack {
                     Text(row.0).font(.system(size: 12))
                     Spacer()
-                    Text(row.1).font(.system(size: 11, weight: .semibold, design: .rounded)).foregroundStyle(.secondary)
+                    Text(row.1).font(.system(size: 11, weight: .semibold, design: .rounded)).foregroundStyle(.quiet)
                 }
             }
         }
@@ -1886,20 +1915,20 @@ private struct ShortcutField: View {
                 Button { combo = nil } label: {
                     Image(systemName: "xmark.circle.fill").font(.system(size: 13)).frame(width: 22, height: 26).contentShape(Rectangle())
                 }
-                .buttonStyle(.plain).foregroundStyle(.tertiary)
+                .buttonStyle(.plain).foregroundStyle(.quiet)
                 .opacity(hovering.value ? 1 : 0)
                 .help("Remove shortcut").accessibilityLabel("Remove shortcut")
             }
             Button { recording.value ? stop() : start() } label: {
                 Group {
                     if recording.value {
-                        Text("Type shortcut…").font(.system(size: 12.5, weight: .medium)).foregroundStyle(.white)
-                            .padding(.horizontal, 12).frame(height: 27).background(Capsule().fill(Color.accentColor))
+                        Text("Type shortcut…").font(.system(size: 12.5, weight: .medium)).foregroundStyle(.onInk)
+                            .padding(.horizontal, 12).frame(height: 27).background(CapsuleFill(prominent: true))
                     } else if let combo {
                         KeyCaps(keys: combo.caps)
                     } else {
-                        Text("Add…").font(.system(size: 12.5, weight: .medium)).foregroundStyle(.secondary)
-                            .padding(.horizontal, 12).frame(height: 27).background(Capsule().fill(Color.primary.opacity(0.07)))
+                        Text("Add…").font(.system(size: 12.5, weight: .medium))
+                            .padding(.horizontal, 12).frame(height: 27).background(RaisedFill(shape: Capsule()))
                     }
                 }
                 .contentShape(Rectangle())

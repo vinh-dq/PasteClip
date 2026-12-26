@@ -10,6 +10,8 @@ enum AIColors {
     static let symbol = "sparkles"
 
     static let accent = Color.brand
+    /// Inside a box with such an edge: a warm white, or a warm grey on a dark panel. The orange itself laid thin over it came out muddy.
+    static let warm = Color(nsColor: NSColor(name: nil) { NSColor.hex($0.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua ? 0x352F31 : 0xFFFAF7) })
     private static let pale = Color(nsColor: NSColor(name: nil) { NSColor.hex($0.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua ? light.dark : light.light) })
     private static let base = (light: 0xEB7449, dark: 0xF28A62), light = (light: 0xFFA585, dark: 0xFFBFA6)
 

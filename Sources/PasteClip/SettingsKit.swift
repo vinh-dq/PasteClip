@@ -24,7 +24,7 @@ struct SettingsPageView<Content: View>: View {
             VStack(alignment: .leading, spacing: 0) {
                 Text(title).font(.system(size: 22, weight: .semibold))
                     .accessibilityAddTraits(.isHeader)
-                Text(subtitle).font(.system(size: 13)).foregroundStyle(.secondary).padding(.top, 2)
+                Text(subtitle).font(.system(size: 13)).foregroundStyle(.quiet).padding(.top, 2)
                 VStack(alignment: .leading, spacing: 20) { content }.padding(.top, 16)
             }
             .frame(width: SettingsMetrics.content, alignment: .leading)
@@ -86,7 +86,7 @@ struct SettingsGroup<Content: View, Accessory: View>: View {
     }
 
     private func small(_ text: String) -> some View {
-        Text(text).font(.system(size: 11.5)).foregroundStyle(.secondary)
+        Text(text).font(.system(size: 11.5)).foregroundStyle(.quiet)
             .fixedSize(horizontal: false, vertical: true)
     }
 }
@@ -122,7 +122,7 @@ struct SettingRow<Control: View>: View {
             VStack(alignment: .leading, spacing: 1) {
                 Text(title).font(.system(size: 13))
                 if let detail {
-                    Text(detail).font(.system(size: 11.5)).foregroundStyle(.secondary)
+                    Text(detail).font(.system(size: 11.5)).foregroundStyle(.quiet)
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }
@@ -146,14 +146,86 @@ struct SettingToggle: View {
 
     var body: some View {
         SettingRow(title, detail) {
-            Toggle(title, isOn: $isOn).toggleStyle(.switch).labelsHidden()
+            Toggle(title, isOn: $isOn).toggleStyle(FlatSwitch()).labelsHidden()
                 .accessibilityHint(detail ?? "")
         }
     }
 }
 
+/// A switch, flat, in charcoal when on. macOS darkens the colour its own is given: black on a light page, and on a dark
+/// one no different from off.
+struct FlatSwitch: ToggleStyle {
+    func makeBody(configuration: Configuration) -> some View { Face(configuration: configuration) }
+
+    private struct Face: View {
+        let configuration: Configuration
+        @Environment(\.isEnabled) private var isEnabled
+        @Environment(\.controlSize) private var size
+        @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+        var body: some View {
+            let on = configuration.isOn, height: CGFloat = size == .small ? 18 : 22, width = height * 1.73
+            // The row says what it's for.
+            Button { configuration.isOn.toggle() } label: {
+                Capsule().fill(on ? Color.switched : Color.primary.opacity(0.14))
+                    .overlay(Capsule().strokeBorder(Color.primary.opacity(on ? 0 : 0.06), lineWidth: 0.5))
+                    .overlay(alignment: on ? .trailing : .leading) {
+                        Circle().fill(.white).shadow(color: .black.opacity(0.2), radius: 1, y: 0.5).padding(2)
+                    }
+                    .frame(width: width, height: height)
+                    .contentShape(Capsule())
+                    .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: on)
+            }
+            .buttonStyle(.plain)
+            .opacity(isEnabled ? 1 : 0.45)
+            .accessibilityRepresentation { Toggle(isOn: configuration.$isOn) { configuration.label } }
+        }
+    }
+}
+
+/// A slider, flat, as the switch is and for the same reason: on a dark page macOS drew what is set no lighter than the rest.
+struct FlatSlider: View {
+    @Binding var value: Double
+    let range: ClosedRange<Double>
+    let label: String
+    /// Told before the first change of a drag, and after its last.
+    var editing: (Bool) -> Void = { _ in }
+    @StateObject private var dragging = ViewState(false)
+    private static let knob: CGFloat = 18
+
+    var body: some View {
+        GeometryReader { room in
+            let way = max(room.size.width - Self.knob, 1), span = range.upperBound - range.lowerBound
+            let x = way * min(max((value - range.lowerBound) / span, 0), 1)
+            ZStack(alignment: .leading) {
+                Capsule().fill(Color.primary.opacity(0.12)).frame(height: 4)
+                Capsule().fill(Color.switched).frame(width: x + Self.knob / 2, height: 4)
+                Circle().fill(.white).shadow(color: .black.opacity(0.22), radius: 1.5, y: 0.5)
+                    .overlay(Circle().strokeBorder(Color.black.opacity(0.08), lineWidth: 0.5))
+                    .frame(width: Self.knob, height: Self.knob).offset(x: x)
+            }
+            .frame(maxHeight: .infinity)
+            .contentShape(Rectangle())
+            .gesture(DragGesture(minimumDistance: 0)
+                .onChanged { drag in
+                    if !dragging.value {
+                        dragging.value = true
+                        editing(true)
+                    }
+                    value = range.lowerBound + span * min(max((drag.location.x - Self.knob / 2) / way, 0), 1)
+                }
+                .onEnded { _ in
+                    dragging.value = false
+                    editing(false)
+                })
+        }
+        .frame(width: 190, height: 22)
+        .accessibilityRepresentation { Slider(value: $value, in: range) { Text(label) } }
+    }
+}
+
 /// A few short choices side by side instead of a menu: all in sight, one click. The picked one is
-/// filled with the accent colour, like a tab of the shelf.
+/// filled with charcoal, like a tab of the shelf.
 struct PillPicker<Value: Hashable>: View {
     let label: String
     let values: [Value]
@@ -167,13 +239,15 @@ struct PillPicker<Value: Hashable>: View {
                 Button { selection = value } label: {
                     Text(title(value)).font(.system(size: 12.5, weight: .medium)).lineLimit(1).fixedSize()
                         .padding(.horizontal, 12).frame(height: 25)
-                        .pickedCapsule(on)
+                        .foregroundStyle(on ? Color.onInk : Color.primary)
+                        .slidesWhenPicked(on)
                         .contentShape(Capsule())
                 }
                 .buttonStyle(.plain)
                 .accessibilityAddTraits(on ? .isSelected : [])
             }
         }
+        .slidingFill(selection) { CapsuleFill(prominent: true) }
         .padding(3)
         .background(Capsule().fill(Color.primary.opacity(0.07)))
         .accessibilityElement(children: .contain)
@@ -191,10 +265,8 @@ struct SettingSlider: View {
 
     var body: some View {
         HStack(spacing: 10) {
-            Text(shown).font(.system(size: 12.5)).monospacedDigit().foregroundStyle(.secondary)
-            // Without its step the slider draws no tick marks; the value still lands on one.
-            Slider(value: Binding(get: { value }, set: { value = ($0 / step).rounded() * step }), in: range) { Text(label) }
-                .labelsHidden().frame(width: 190)
+            Text(shown).font(.system(size: 12.5)).monospacedDigit().foregroundStyle(.quiet)
+            FlatSlider(value: Binding(get: { value }, set: { value = ($0 / step).rounded() * step }), range: range, label: label)
         }
     }
 }
@@ -213,7 +285,7 @@ struct SettingsButtonStyle: ButtonStyle {
                 .font(.system(size: 12.5, weight: .medium)).lineLimit(1).fixedSize()
                 .foregroundStyle(configuration.role == .destructive ? TimerWidget.alert : Color.primary)
                 .padding(.horizontal, 12).frame(height: 27)
-                .background(Capsule().fill(Color.primary.opacity(configuration.isPressed ? 0.16 : hovering.value && isEnabled ? 0.11 : 0.07)))
+                .background(RaisedFill(shape: Capsule(), hovering: isEnabled && (hovering.value || configuration.isPressed)))
                 .contentShape(Capsule())
                 .opacity(isEnabled ? 1 : 0.45)
                 .onHover { hovering.value = $0 }

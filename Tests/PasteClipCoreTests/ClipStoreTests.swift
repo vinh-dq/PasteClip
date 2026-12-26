@@ -550,6 +550,23 @@ private func ops(in contents: [[String: Data]]?) throws -> [[String: Any]] {
     #expect(!q.matches(item))
 }
 
+@Test func searchFollowsAClipThatChanges() {
+    let index = SearchIndex()
+    var item = ClipItem(kind: .text, text: "Lemonade"), q = ClipQuery()
+    q.text = "lemon"
+    #expect(q.apply([item], index: index).count == 1)
+    item.text = "Orange juice"
+    #expect(q.apply([item], index: index).isEmpty)
+    item.title = "Lemons"
+    #expect(q.apply([item], index: index).count == 1)
+    // A file's name comes with its accents apart, typed words with theirs together.
+    let file = ClipItem(kind: .file, filePaths: ["/tmp/" + "한글 Đường.txt".decomposedStringWithCanonicalMapping])
+    for words in ["한글", "đường", "duong txt"] {
+        q.text = words
+        #expect(q.apply([file], index: index).count == 1, "\(words)")
+    }
+}
+
 @Test func queryFiltersByTypeAppDateAndBoard() {
     let board = UUID()
     var a = ClipItem(kind: .link, text: "https://a.com", sourceBundleID: "com.apple.Safari")

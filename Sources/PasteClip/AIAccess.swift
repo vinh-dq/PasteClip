@@ -183,11 +183,35 @@ final class AIAccess: ObservableObject {
     }
 }
 
+/// Who answered: "Gemini", or "Gemini for GLM" when it stood in, with a dot to notice it by.
+struct ServiceName: View {
+    let name: String
+    let insteadOf: String?
+    /// A green dot while the one chosen answers, not only an amber one when another stands in.
+    var tellsWell = false
+
+    var body: some View {
+        HStack(spacing: 5) {
+            if insteadOf != nil { BusyDot() } else if tellsWell { Circle().fill(Color(nsColor: .hex(0x34B35A))).frame(width: 7, height: 7) }
+            Text(name).foregroundStyle(insteadOf == nil ? Color.quiet : .primary) + Text(insteadOf.map { " for \($0)" } ?? "")
+        }
+        .lineLimit(1)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(insteadOf.map { "\(name), as \($0) isn't answering" } ?? name)
+    }
+}
+
+struct BusyDot: View {
+    var body: some View { Circle().fill(Color(nsColor: .hex(0xE5A21A))).frame(width: 7, height: 7) }
+}
+
 /// The name of who answers, and a menu to have someone else do it.
 struct AIChooser: View {
     @ObservedObject var access: AIAccess
     @ObservedObject var settings: AppSettings
     let title: String
+    /// The service chosen, which this one stands in for.
+    var insteadOf: String?
     var changed: () -> Void = {}
     let openSettings: () -> Void
 
@@ -223,15 +247,15 @@ struct AIChooser: View {
             Button("Models and Keys…", action: openSettings)
         } label: {
             HStack(spacing: 4) {
-                Text(access.label(title)).font(.system(size: 11.5, weight: .medium)).lineLimit(1)
+                ServiceName(name: access.label(title), insteadOf: insteadOf).font(.system(size: 12, weight: .medium))
                 Image(systemName: "chevron.down").font(.system(size: 8, weight: .bold))
             }
-            .foregroundStyle(.secondary)
-            .padding(.horizontal, 10).frame(height: 26)
+            .foregroundStyle(.quiet)
+            .padding(.horizontal, 11).frame(height: 28)
             .background(RaisedFill(shape: Capsule()))
             .contentShape(Capsule())
         }
         .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize().focusable(false)
-        .help("Choose who answers, and how fast")
+        .help(insteadOf.map { "\($0) is busy, out of requests, or can't be reached, so \(title) answered" } ?? "Choose who answers, and how fast")
     }
 }

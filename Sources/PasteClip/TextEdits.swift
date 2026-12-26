@@ -430,7 +430,7 @@ struct TextEditView: View {
             case .consent(let service):
                 Text("Send this text to \(service)?").font(.system(size: 14, weight: .semibold))
                 Text("\(service) answers with your key, so what you ask about leaves this Mac. You’re asked only once.")
-                    .font(.system(size: 12.5)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true).padding(.top, 4)
+                    .font(.system(size: 12.5)).foregroundStyle(.quiet).fixedSize(horizontal: false, vertical: true).padding(.top, 4)
                 Spacer(minLength: 0)
                 buttons("") {
                     CapsuleButton(title: "Not Now", key: "Esc") { model.press(.stop) }

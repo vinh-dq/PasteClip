@@ -24,7 +24,8 @@ struct AnswerWords: View, Equatable {
             ForEach(Array(blocks.enumerated()), id: \.offset) { _, block in
                 switch block {
                 case .text(let words):
-                    LaidOutText(text: words, markdown: markdown, scale: scale, quiet: quiet)
+                    // About 80 letters to a line at most: across a wide window the eye lost its line. Tables and code take the room there is.
+                    LaidOutText(text: words, markdown: markdown, scale: scale, quiet: quiet).frame(maxWidth: 600 * scale, alignment: .leading)
                 case .code(let code, let language):
                     framed(language.isEmpty ? "Code" : language, copies: AnswerCopy(code: code)) {
                         Text(code).font(.system(size: 12.5 * scale, design: .monospaced)).lineSpacing(3 * scale).textSelection(.enabled).fixedSize()
@@ -42,7 +43,7 @@ struct AnswerWords: View, Equatable {
     private func framed(_ title: String, copies: AnswerCopy, @ViewBuilder content: () -> some View) -> some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack {
-                Text(title).font(.system(size: 11, weight: .medium)).foregroundStyle(.secondary)
+                Text(title).font(.system(size: 11, weight: .medium)).foregroundStyle(.quiet)
                 Spacer(minLength: 0)
                 BlockCopyButton { copy(copies) }
             }
@@ -311,7 +312,7 @@ private struct AnswerTable: View {
                 }
             }
             if rows.count > Self.most {
-                Text("\(rows.count - Self.most) more rows. Copy takes them all.").font(.system(size: 11.5)).foregroundStyle(.secondary)
+                Text("\(rows.count - Self.most) more rows. Copy takes them all.").font(.system(size: 11.5)).foregroundStyle(.quiet)
                     .padding(.horizontal, 12).padding(.vertical, 8)
             }
         }

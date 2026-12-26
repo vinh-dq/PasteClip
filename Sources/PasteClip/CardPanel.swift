@@ -284,43 +284,60 @@ struct CardPanelView: View {
     @ObservedObject var settings: AppSettings
     let tone: GlowTone
     @FocusState private var focus: Field?
-    @Environment(\.colorScheme) private var colorScheme
 
     private enum Field { case first, second }
-    static let cornerRadius: CGFloat = 22
-    static let width: CGFloat = 364
+    /// Its buttons' corners (14) and the room around them (10), so the two run side by side.
+    static let cornerRadius: CGFloat = 24
+    /// Four tiles, or two columns, come out at whole points.
+    static let width: CGFloat = 366
 
     /// As tall as what the clip has to offer, and the same from then on: nothing moves when the
     /// answer takes the place of the buttons.
     static func size(for model: CardPanelModel) -> NSSize {
         guard model.selectedText == nil else { return NSSize(width: width, height: height(of: model.screen, for: model)) }
-        var height: CGFloat = 20 + 58 + 38 + 58
-        if model.showsAI { height += 92 }
-        if !model.languages.isEmpty { height += 36 }
-        // An answer or a translation needs room to be read.
-        if model.showsAI { height = max(height, self.height(of: .more, for: model)) }
-        return NSSize(width: width, height: model.languages.isEmpty ? height : max(height, 302))
+        return NSSize(width: width, height: model.showsAI && model.canAsk ? max(homeHeight(for: model), height(of: .more, for: model)) : homeHeight(for: model))
     }
+
+    private static func homeHeight(for model: CardPanelModel) -> CGFloat {
+        var height: CGFloat = 20 + tileHeight + 8 + lineHeight + 8 + 1 + 4 + toolHeight
+        if model.showsAI { height += aiHeight + 8 }
+        if !model.languages.isEmpty { height += lineHeight }
+        return height
+    }
+
+    // Everything to press or type in is one of three heights: 34 for rows and fields, 28 for what stands in a line,
+    // 24 for a round button at the end of one. Words are 13, 12 or 11 points.
+    static let rowHeight: CGFloat = 34, pillHeight: CGFloat = 28
+    static let tileHeight: CGFloat = 58, toolHeight: CGFloat = 44
+    private static let lineHeight: CGFloat = 37, headerHeight: CGFloat = 28
+    private static let aiHeight: CGFloat = 7 + rowHeight + 5 + pillHeight + 6
+    /// A header and the field under it, with the panel's own edges.
+    private static let topHeight: CGFloat = 20 + headerHeight + 8 + rowHeight + 8
 
     /// For selected text: as tall as what is on it, added up from the pieces below.
     private static func height(of screen: CardPanelModel.Screen, for model: CardPanelModel) -> CGFloat {
         guard model.canAsk else { return 132 }
-        let top: CGFloat = 20 + 26 + 8 + 32 + 8
-        func rows(_ buttons: [PanelButton]) -> CGFloat { CGFloat((buttons.count + 1) / 2) * (cellHeight + 6) - 6 }
+        func rows(_ buttons: [PanelButton]) -> CGFloat { CGFloat((buttons.count + 1) / 2) * (rowHeight + 6) - 6 }
         switch screen {
-        case .edit: return top + rows(model.edits) + (model.editLanguages.isEmpty ? 0 : rowHeight) + footHeight
-        case .style: return 20 + 26 + 8 + 92 + 8 + 28 + 10 + 32 + footHeight
-        case .newPrompt: return 258
-        default:
-            return top + rows(model.asks) + rowHeight + (model.hasSides ? footHeight : 0)
+        case .edit: return topHeight + rows(model.edits) + (model.editLanguages.isEmpty ? 0 : pillsHeight) + footHeight
+        case .style: return 20 + headerHeight + 8 + 92 + 8 + pillHeight + 8 + rowHeight + footHeight
+        case .newPrompt: return 260
+        default: return topHeight + rows(model.asks) + pillsHeight + (model.hasSides ? footHeight : 0)
         }
+    }
+
+    /// How tall the rows of `more` are for clips, whose panel stays as tall as its first screen: a few rows share
+    /// what is left, up to a point, instead of leaving it empty under them.
+    static func cellHeight(for model: CardPanelModel) -> CGFloat {
+        guard model.selectedText == nil, model.screen == .more, model.canAsk else { return rowHeight }
+        let spare = size(for: model).height - height(of: .more, for: model)
+        return rowHeight + min(6, max(0, spare / CGFloat((model.asks.count + 1) / 2))).rounded(.down)
     }
 
     static func tallest(for model: CardPanelModel) -> CGFloat { max(height(of: .more, for: model), model.hasSides ? height(of: .edit, for: model) : 0) }
 
-    static let cellHeight: CGFloat = 36
     /// A row of pills under its name.
-    private static let rowHeight: CGFloat = 62
+    private static let pillsHeight: CGFloat = 58
     private static let footHeight: CGFloat = 26
 
     var body: some View {
@@ -356,17 +373,24 @@ struct CardPanelView: View {
     private var home: some View {
         VStack(spacing: 0) {
             HStack(spacing: 6) { ForEach(model.tiles) { PanelTile(button: $0, prominent: $0.id == "paste", focus: model.focus) } }
-            if model.showsAI { aiBox.padding(.top, 8) }
-            if !model.languages.isEmpty { line("Translate", model.languages).padding(.top, 5) }
-            line("Pin to", model.boards).padding(.top, model.languages.isEmpty ? 6 : 1)
-            Spacer(minLength: 0)
-            Rectangle().fill(Color.primary.opacity(0.08)).frame(height: 1)
-            HStack(spacing: 0) { ForEach(model.tools) { PanelTool(button: $0, focus: model.focus) } }.padding(.top, 5)
+            // The room left over is shared by the gaps: all of it over the line looked as if something were missing there.
+            Spacer(minLength: 8)
+            if model.showsAI {
+                aiBox
+                Spacer(minLength: 8)
+            }
+            if !model.languages.isEmpty { line("Translate", model.languages) }
+            line("Pin to", model.boards)
+            Spacer(minLength: 8)
+            LinearGradient(stops: [.init(color: .clear, location: 0), .init(color: .primary.opacity(0.1), location: 0.12),
+                                   .init(color: .primary.opacity(0.1), location: 0.88), .init(color: .clear, location: 1)], startPoint: .leading, endPoint: .trailing)
+                .frame(height: 1).padding(.bottom, 4)
+            HStack(spacing: 0) { ForEach(model.tools) { PanelTool(button: $0, focus: model.focus) } }
         }
     }
 
     private var aiBox: some View {
-        VStack(spacing: 7) {
+        VStack(spacing: 5) {
             if model.canAsk {
                 askField("Ask AI about \(model.noun)…", raised: true)
                 HStack(spacing: 4) {
@@ -375,13 +399,14 @@ struct CardPanelView: View {
                     if let more = model.chips.last { PanelMore(button: more, focus: model.focus) }
                 }
                 // Under the field's key.
-                .padding(.trailing, 4)
+                .padding(.trailing, 5)
             } else {
-                setup.frame(height: 67)
+                setup.padding(.horizontal, 5).frame(height: Self.aiHeight - 13)
             }
         }
-        .padding(8)
-        .aiRim(RoundedRectangle(cornerRadius: 16, style: .continuous), glow: focus == .first ? 0.38 : 0.16)
+        .padding(.horizontal, 7).padding(.top, 7).padding(.bottom, 6)
+        .aiRim(RoundedRectangle(cornerRadius: 14, style: .continuous), glow: focus == .first ? 0.38 : 0.16)
+        .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(AIColors.warm))
         .animation(.easeOut(duration: 0.18), value: focus)
     }
 
@@ -389,8 +414,8 @@ struct CardPanelView: View {
         HStack(spacing: 8) {
             AISymbol(size: 15)
             VStack(alignment: .leading, spacing: 1) {
-                Text(model.setup == .downloading ? "AI isn't ready yet" : "Set up AI").font(.system(size: 12.5, weight: .semibold))
-                Text(setupDetail).font(.system(size: 11)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                Text(model.setup == .downloading ? "AI isn't ready yet" : "Set up AI").font(.system(size: 13, weight: .semibold))
+                Text(setupDetail).font(.system(size: 11)).foregroundStyle(.quiet).fixedSize(horizontal: false, vertical: true)
             }
             Spacer(minLength: 0)
             ForEach(model.setupButtons) { PanelPill(button: $0, focus: model.focus) }
@@ -430,7 +455,7 @@ struct CardPanelView: View {
                     row("Translate") {
                         // As wide as the panel when they fit.
                         ViewThatFits(in: .horizontal) {
-                            HStack(spacing: 6) { ForEach(model.editLanguages) { PanelPill(button: $0, focus: model.focus, typing: typing, fills: true) } }.frame(height: 30)
+                            SnugRow(spacing: 6) { ForEach(model.editLanguages) { PanelPill(button: $0, focus: model.focus, typing: typing, fills: true) } }.frame(height: Self.pillHeight + 4)
                             PillRow(buttons: model.editLanguages, focus: model.focus, typing: typing)
                         }
                     }
@@ -446,21 +471,23 @@ struct CardPanelView: View {
     private var style: some View {
         VStack(alignment: .leading, spacing: 0) {
             header("How do you write?", detail: "").padding(.bottom, 8)
-            TextField("Paste two or three messages you wrote, or describe it: “Short sentences. No emoji.”", text: $model.field, axis: .vertical)
-                .textFieldStyle(.plain).font(.system(size: 13)).lineLimit(1...4).focused($focus, equals: .first)
+            TextField("", text: $model.field, axis: .vertical)
+                .textFieldStyle(.plain).lineLimit(1...4).focused($focus, equals: .first)
+                .prompt("Paste two or three messages you wrote, or describe it: “Short sentences. No emoji.”", showing: model.field.isEmpty, alignment: .topLeading)
+                .font(.system(size: 13))
                 .onAppear { DispatchQueue.main.async { focus = .first } }
                 .padding(12).frame(maxWidth: .infinity).frame(height: 92, alignment: .topLeading)
-                .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Color.field))
+                .background(FieldFill(shape: RoundedRectangle(cornerRadius: 14, style: .continuous)))
                 .contentShape(Rectangle()).onTapGesture { focus = .first }
-            HStack(spacing: 5) {
+            HStack(spacing: 6) {
                 ForEach(WritingStyle.examples, id: \.self) { words in
                     PanelPill(button: PanelButton(id: "style-" + words, title: words) { model.field = WritingStyle.adding(words, to: model.field) }, focus: model.focus)
                 }
             }
-            .frame(height: 28).padding(.vertical, 8)
-            finish("Save and Use", ready: !isBlank(model.field)).padding(.bottom, 2)
+            .frame(height: Self.pillHeight).padding(.vertical, 8)
+            finish("Save and Use", ready: !isBlank(model.field))
             Text("Also used when AI writes a reply. Change it in Settings → AI.").font(.system(size: 11)).foregroundStyle(.quiet)
-                .padding(.leading, 5).frame(height: 24)
+                .padding(.leading, 6).frame(height: Self.footHeight, alignment: .bottom)
         }
     }
 
@@ -468,11 +495,13 @@ struct CardPanelView: View {
         VStack(spacing: 8) {
             header("New prompt", detail: "")
             plainField("Name, such as “Reply to customer”", text: $model.field, field: .first)
-            TextField("What to ask, such as “Write a friendly reply in Japanese, under 5 sentences.”", text: $model.secondField, axis: .vertical)
-                .textFieldStyle(.plain).font(.system(size: 13)).lineLimit(5...8).focused($focus, equals: .second)
+            TextField("", text: $model.secondField, axis: .vertical)
+                .textFieldStyle(.plain).lineLimit(5...8).focused($focus, equals: .second)
+                .prompt("What to ask, such as “Write a friendly reply in Japanese, under 5 sentences.”", showing: model.secondField.isEmpty, alignment: .topLeading)
+                .font(.system(size: 13))
                 .onSubmit { model.submit() }
                 .padding(12).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-                .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Color.field))
+                .background(FieldFill(shape: RoundedRectangle(cornerRadius: 14, style: .continuous)))
             finish("Save Prompt", ready: !isBlank(model.field) && !isBlank(model.secondField))
         }
     }
@@ -490,7 +519,7 @@ struct CardPanelView: View {
 
     /// Ends a small form. Dimmed until it's filled in; pressing it before then does nothing.
     private func finish(_ title: String, ready: Bool) -> some View {
-        PanelEnding(button: PanelButton(id: "finish", title: title) { model.submit() }, prominent: true, focus: model.focus).opacity(ready ? 1 : 0.5)
+        PanelEnding(button: PanelButton(id: "finish", title: title) { model.submit() }, prominent: ready, waiting: !ready, focus: model.focus)
     }
 
     private func isBlank(_ text: String) -> Bool { text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
@@ -500,22 +529,21 @@ struct CardPanelView: View {
         return HStack(spacing: 8) {
             if back {
                 Button { model.back() } label: {
-                    Image(systemName: "chevron.left").font(.system(size: 10.5, weight: .bold))
-                        .frame(width: 24, height: 24).background(RaisedFill(shape: Circle())).contentShape(Circle())
+                    Image(systemName: "chevron.left").font(.system(size: 11, weight: .bold))
+                        .frame(width: Self.headerHeight, height: Self.headerHeight).background(RaisedFill(shape: Circle())).contentShape(Circle())
                 }
                 .buttonStyle(.plain).focusable(false).help("Back (Esc)").accessibilityLabel("Back")
             } else if !sides {
-                AISymbol(size: 13).frame(width: 24, height: 24)
+                AISymbol(size: 13).frame(width: Self.headerHeight, height: Self.headerHeight)
             }
             if sides { PanelSides(edits: model.screen == .edit) { model.switchSide() } } else { Text(title).font(.system(size: 13, weight: .semibold)).lineLimit(1) }
             Spacer(minLength: 8)
             if choosing, model.selectedText != nil, model.screen == .more {
                 QuietButton(symbol: "bubble.left.and.bubble.right", help: "AI chats") { model.actions.openChats() }
             }
-            if choosing { AIChooser(access: model.access, settings: settings, title: model.access.provider, openSettings: model.actions.openSettings) } else { Text(detail).font(.system(size: 11.5)).foregroundStyle(.secondary).lineLimit(1) }
+            if choosing { AIChooser(access: model.access, settings: settings, title: model.access.provider, openSettings: model.actions.openSettings) } else { Text(detail).font(.system(size: 11)).foregroundStyle(.quiet).lineLimit(1) }
         }
-        .padding(.horizontal, sides ? 0 : 2)
-        .frame(height: 26)
+        .frame(height: Self.headerHeight)
     }
 
     /// A number is then a letter like any other, and Return sends what is typed.
@@ -523,9 +551,10 @@ struct CardPanelView: View {
 
     /// What there is to pick, in two columns.
     private func cells(_ buttons: [PanelButton]) -> some View {
-        VStack(spacing: 6) {
+        let height = Self.cellHeight(for: model)
+        return VStack(spacing: 6) {
             ForEach(CardPanelModel.paired(buttons), id: \.first?.id) { pair in
-                HStack(spacing: 6) { ForEach(pair) { PanelCell(button: $0, focus: model.focus, typing: typing, isWide: pair.count == 1) } }
+                HStack(spacing: 6) { ForEach(pair) { PanelCell(button: $0, focus: model.focus, typing: typing, isWide: pair.count == 1, height: height) } }
             }
         }
     }
@@ -534,20 +563,19 @@ struct CardPanelView: View {
     private func row<Pills: View>(_ title: String, add: PanelButton? = nil, @ViewBuilder pills: () -> Pills) -> some View {
         VStack(alignment: .leading, spacing: 2) {
             HStack(spacing: 0) {
-                Text(title).font(.system(size: 11.5, weight: .medium)).foregroundStyle(.quiet).padding(.leading, 6)
+                Text(title).font(.system(size: 11, weight: .medium)).foregroundStyle(.quiet).padding(.leading, 6)
                 Spacer(minLength: 0)
                 if let add {
                     PanelButtonBody(button: add, focus: model.focus, shape: Circle(), fill: .clear, hoverFill: .primary.opacity(0.08)) { _ in
-                        Image(systemName: "plus").font(.system(size: 11, weight: .medium)).foregroundStyle(.quiet).frame(width: 22, height: 22)
+                        Image(systemName: "plus").font(.system(size: 11, weight: .medium)).foregroundStyle(.quiet).frame(width: 24, height: 24)
                     }
-                    .padding(.trailing, 2)
                 }
             }
-            .frame(height: 20)
+            .frame(height: 18)
             // In line with the buttons above: a row that scrolls keeps 2 pt for its shadows.
             pills().padding(.horizontal, title == "Translate" ? 0 : -2)
         }
-        .padding(.top, 9).frame(height: Self.rowHeight, alignment: .top)
+        .padding(.top, 6).frame(height: Self.pillsHeight, alignment: .top)
     }
 
     /// What becomes of the answer, and the key to the other side.
@@ -559,28 +587,30 @@ struct CardPanelView: View {
             Text("\(settings.aiHotKey?.display ?? "⇥") for \(other)").fontWeight(.medium)
         }
         .font(.system(size: 11)).foregroundStyle(.quiet)
-        .padding(.horizontal, 5).frame(height: Self.footHeight, alignment: .bottom)
+        .padding(.horizontal, 6).frame(height: Self.footHeight, alignment: .bottom)
     }
 
     private func askField(_ prompt: String, raised: Bool = false) -> some View {
         HStack(spacing: 8) {
             AISymbol()
-            TextField(prompt, text: $model.field).textFieldStyle(.plain).tint(.brand).font(.system(size: 13))
+            TextField("", text: $model.field).textFieldStyle(.plain).tint(.brand)
                 .focused($focus, equals: .first)
+                .prompt(prompt, showing: model.field.isEmpty)
+                .font(.system(size: 13))
                 .onAppear { if model.takeFocus() { DispatchQueue.main.async { focus = .first } } }
             if isBlank(model.field) {
-                KeyHint(keys: "A").opacity(focus == .first ? 0 : 1)
+                KeyHint(keys: "A", color: .faint).frame(width: 24).opacity(focus == .first ? 0 : 1)
             } else {
                 Button { model.submit() } label: {
-                    Image(systemName: "arrow.up").font(.system(size: 10.5, weight: .bold)).foregroundStyle(.white)
-                        .frame(width: 22, height: 22).background(Circle().fill(Color.brandFill))
+                    Image(systemName: "arrow.up").font(.system(size: 11, weight: .bold)).foregroundStyle(.white)
+                        .frame(width: 24, height: 24).background(Circle().fill(Color.brandFill))
                 }
                 .buttonStyle(.plain).focusable(false).accessibilityLabel("Ask")
             }
         }
-        .padding(.leading, 12).padding(.trailing, 6)
-        .frame(height: 32)
-        .background(Capsule().fill(raised && colorScheme == .dark ? Color(nsColor: .textBackgroundColor).opacity(0.85) : .field))
+        .padding(.leading, 11).padding(.trailing, 5)
+        .frame(height: Self.rowHeight)
+        .background(FieldFill(shape: Capsule(), edged: raised))
         // On the first screen the box around it wears the colour.
         .aiRim(Capsule(), width: raised ? 0 : 1.05, glow: !raised && focus == .first && model.screen != .edit ? 0.38 : 0)
         .contentShape(Capsule())
@@ -588,9 +618,11 @@ struct CardPanelView: View {
     }
 
     private func plainField(_ prompt: String, text: Binding<String>, field: Field) -> some View {
-        TextField(prompt, text: text).textFieldStyle(.plain).font(.system(size: 13)).focused($focus, equals: field)
-            .padding(.horizontal, 14).frame(height: 34)
-            .background(Capsule().fill(Color.field))
+        TextField("", text: text).textFieldStyle(.plain).focused($focus, equals: field)
+            .prompt(prompt, showing: text.wrappedValue.isEmpty)
+            .font(.system(size: 13))
+            .padding(.horizontal, 12).frame(height: Self.rowHeight)
+            .background(FieldFill(shape: Capsule()))
             .overlay(Capsule().strokeBorder(Color.accentColor.opacity(focus == field ? 0.7 : 0), lineWidth: 1.05))
             .onAppear {
                 DispatchQueue.main.async {
@@ -603,11 +635,21 @@ struct CardPanelView: View {
 
     private func line(_ title: String, _ buttons: [PanelButton]) -> some View {
         HStack(spacing: 6) {
-            Text(title).font(.system(size: 12)).foregroundStyle(.secondary).frame(width: 58, alignment: .leading)
+            Text(title).font(.system(size: 12, weight: .medium)).foregroundStyle(.quiet).frame(width: 58, alignment: .leading)
             PillRow(buttons: buttons, focus: model.focus)
         }
-        .padding(.leading, 8)
-        .frame(height: 32)
+        .padding(.leading, 6)
+        .frame(height: Self.lineHeight)
+    }
+}
+
+/// Inside a field to type in: a hairline keeps it from melting into a light panel.
+private struct FieldFill<S: InsettableShape>: View {
+    let shape: S
+    var edged = true
+
+    var body: some View {
+        shape.fill(Color.field).overlay { if edged { shape.strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.5) } }
     }
 }
 
@@ -621,20 +663,23 @@ struct PillRow: View {
 
     var body: some View {
         ScrollView(.horizontal) {
-            HStack(spacing: 5) { ForEach(buttons) { PanelPill(button: $0, focus: focus, typing: typing) } }.padding(2)
+            HStack(spacing: 6) { ForEach(buttons) { PanelPill(button: $0, focus: focus, typing: typing) } }.padding(2)
         }
         .scrollIndicators(.never)
-        .frame(height: 30)
+        .scrollClipDisabled()
+        .frame(height: CardPanelView.pillHeight + 4)
         // More to scroll to fades out at the edge rather than being cut through a word.
         .onScrollGeometryChange(for: [Bool].self) { [$0.contentOffset.x > 1, $0.contentSize.width - $0.contentOffset.x - $0.containerSize.width > 1] } action: { _, new in
             fades.value = new
         }
         .mask {
             HStack(spacing: 0) {
-                LinearGradient(colors: [.black.opacity(fades.value[0] ? 0 : 1), .black], startPoint: .leading, endPoint: .trailing).frame(width: 26)
+                LinearGradient(colors: [.black.opacity(fades.value[0] ? 0 : 1), .black], startPoint: .leading, endPoint: .trailing).frame(width: 18)
                 Color.black
-                LinearGradient(colors: [.black, .black.opacity(fades.value[1] ? 0 : 1)], startPoint: .leading, endPoint: .trailing).frame(width: 34)
+                LinearGradient(colors: [.black, .black.opacity(fades.value[1] ? 0 : 1)], startPoint: .leading, endPoint: .trailing).frame(width: 24)
             }
+            // The row cuts nothing off by itself: the pills' shadows reach a little past it.
+            .padding(.vertical, -4).padding(.leading, -3)
         }
     }
 }
@@ -647,6 +692,10 @@ struct PanelButtonBody<Label: View, S: InsettableShape>: View {
     /// Nil for the plain look of a button here (`RaisedFill`).
     var fill: Color?
     var hoverFill = Color.primary.opacity(0.13)
+    /// Filled with this: the one that stands out, or is on.
+    var lit: Color?
+    /// Where its key goes, from its top right corner; nil for a button that shows it itself.
+    var keyInset: CGFloat?
     @ViewBuilder let label: (Bool) -> Label
     @StateObject private var hovering = ViewState(false)
 
@@ -654,17 +703,21 @@ struct PanelButtonBody<Label: View, S: InsettableShape>: View {
         Button(action: button.perform) {
             label(hovering.value)
                 .background {
-                    if let fill { shape.fill(hovering.value ? hoverFill : fill) } else { RaisedFill(shape: shape, hovering: hovering.value) }
+                    if let lit { FlatFill(shape: shape, tint: lit, hovering: hovering.value) } else if let fill { shape.fill(hovering.value ? hoverFill : fill) } else { RaisedFill(shape: shape, hovering: hovering.value) }
                 }
                 .overlay(shape.strokeBorder(Color.accentColor, lineWidth: focus.highlighted == button.id ? 2 : 0))
                 .overlay(alignment: .topTrailing) {
-                    if focus.showsKeys, !button.showsKey, let key = button.key {
-                        KeyCap(key, size: 16).offset(x: 3, y: -3).allowsHitTesting(false).transition(.opacity)
+                    // Small print inside the corner: as white keys sticking out of it they were cut by the panel's edge
+                    // and drew the eye from the buttons.
+                    if let keyInset, focus.showsKeys, let key = button.key {
+                        (key == "Space" ? Text(Image(systemName: "space")) : Text(key)).font(.system(size: 10, weight: .semibold, design: .rounded)).lineLimit(1).fixedSize()
+                            .foregroundStyle(lit != nil ? Color.onInk.opacity(0.8) : hovering.value && button.color != nil ? .white : .quiet)
+                            .padding(.top, keyInset).padding(.trailing, keyInset + 1).allowsHitTesting(false).transition(.opacity)
                     }
                 }
                 .contentShape(shape)
         }
-        .buttonStyle(.plain)
+        .buttonStyle(PressedStyle())
         .focusable(false)
         .onHover { inside in withAnimation(.easeOut(duration: 0.12)) { hovering.value = inside } }
         .help([button.explained ?? button.title, button.key.map { "(\($0))" }].compactMap { $0 }.joined(separator: " "))
@@ -680,13 +733,14 @@ struct PanelTile: View {
 
     var body: some View {
         PanelButtonBody(button: button, focus: focus, shape: RoundedRectangle(cornerRadius: 14, style: .continuous),
-                        fill: prominent ? .ink : nil, hoverFill: .ink.opacity(0.85)) { _ in
-            VStack(spacing: 5) {
-                Image(systemName: button.symbol ?? "").font(.system(size: 15, weight: .medium)).frame(height: 18)
-                Text(button.title).font(.system(size: 11.5, weight: .semibold)).lineLimit(1).minimumScaleFactor(0.8)
+                        lit: prominent ? .ink : nil, keyInset: 5) { _ in
+            VStack(spacing: 4) {
+                // “Aa” fills its whole height where the others are drawn: a point smaller, it looks as big.
+                Image(systemName: button.symbol ?? "").font(.system(size: button.symbol == "textformat" ? 14 : 15, weight: .semibold)).frame(height: 18)
+                Text(button.title).font(.system(size: 12, weight: .semibold)).lineLimit(1).minimumScaleFactor(0.8)
             }
             .foregroundStyle(prominent ? Color.onInk : Color.primary)
-            .frame(maxWidth: .infinity).frame(height: 58)
+            .frame(maxWidth: .infinity).frame(height: CardPanelView.tileHeight)
         }
     }
 }
@@ -736,8 +790,15 @@ struct PanelChip: View {
 
     var body: some View {
         PanelButtonBody(button: button, focus: focus, shape: Capsule(), fill: .clear, hoverFill: AIColors.accent.opacity(0.18)) { _ in
-            Text(button.title).font(.system(size: 12.5, weight: .medium)).foregroundStyle(button.color ?? .primary).lineLimit(1)
-                .frame(maxWidth: .infinity).frame(height: 28)
+            Text(button.title).font(.system(size: 12, weight: .medium)).foregroundStyle(button.color ?? .primary).lineLimit(1)
+                // Beside its name, without taking room: nothing moves as ⌘ goes down.
+                .overlay(alignment: .trailing) {
+                    if focus.showsKeys, let key = button.key {
+                        Text(key).font(.system(size: 10, weight: .semibold, design: .rounded)).foregroundStyle(.quiet).fixedSize()
+                            .offset(x: 11).transition(.opacity)
+                    }
+                }
+                .frame(maxWidth: .infinity).frame(height: CardPanelView.pillHeight)
         }
     }
 }
@@ -749,7 +810,7 @@ struct PanelMore: View {
 
     var body: some View {
         PanelButtonBody(button: button, focus: focus, shape: Circle()) { _ in
-            Image(systemName: button.symbol ?? "ellipsis").font(.system(size: 11, weight: .semibold)).foregroundStyle(.secondary)
+            Image(systemName: button.symbol ?? "ellipsis").font(.system(size: 11, weight: .semibold)).foregroundStyle(.quiet)
                 .frame(width: 24, height: 24)
         }
     }
@@ -765,7 +826,7 @@ private struct PanelKeys: View {
         if button.showsKey, let key = button.key {
             HStack(spacing: 4) {
                 if button.takesReturn { Image(systemName: "return").font(.system(size: 9, weight: .medium)) }
-                Text(key).font(.system(size: 10)).monospacedDigit()
+                Text(key).font(.system(size: 10, weight: .medium, design: .rounded)).monospacedDigit()
             }
             .foregroundStyle(.faint).fixedSize()
             .opacity(typing ? 0 : 1).animation(.easeOut(duration: 0.12), value: typing)
@@ -781,17 +842,20 @@ struct PanelPill: View {
     var fills = false
 
     var body: some View {
-        PanelButtonBody(button: button, focus: focus, shape: Capsule(), fill: button.on ? button.color ?? .ink : nil,
-                        hoverFill: (button.color ?? .ink).opacity(0.85)) { _ in
+        PanelButtonBody(button: button, focus: focus, shape: Capsule(), lit: button.on ? button.color ?? .ink : nil) { _ in
             HStack(spacing: 5) {
-                if let symbol = button.symbol { Image(systemName: symbol).font(.system(size: 10, weight: .semibold)) }
-                if let color = button.color { Circle().fill(button.on ? Color.white : color).frame(width: 7, height: 7) }
+                if let symbol = button.symbol { Image(systemName: symbol).font(.system(size: 11, weight: .semibold)) }
+                if let color = button.color {
+                    Circle().fill(button.on ? Color.white : color).frame(width: 8, height: 8)
+                        .overlay(Circle().strokeBorder(Color.black.opacity(button.on ? 0 : 0.14), lineWidth: 0.5))
+                }
                 if !button.title.isEmpty { Text(button.title).lineLimit(1).fixedSize() }
                 PanelKeys(button: button, typing: typing)
             }
             .font(.system(size: 12, weight: .medium))
             .foregroundStyle(button.on ? button.color == nil ? Color.onInk : .white : .primary)
-            .padding(.horizontal, 10).frame(maxWidth: fills ? .infinity : nil).frame(height: 26)
+            .padding(.horizontal, button.title.isEmpty ? 0 : 11).frame(minWidth: CardPanelView.pillHeight, maxWidth: fills ? .infinity : nil)
+            .frame(height: CardPanelView.pillHeight)
         }
     }
 }
@@ -801,15 +865,17 @@ struct PanelTool: View {
     let focus: PanelFocus
 
     var body: some View {
-        // Delete turns red only under the pointer: a red mark all the time would draw the eye first.
+        // Delete is red all the time, so that it isn't pressed for its neighbour, and filled with it under the pointer.
         PanelButtonBody(button: button, focus: focus, shape: RoundedRectangle(cornerRadius: 12, style: .continuous), fill: .clear,
-                        hoverFill: button.color ?? .primary.opacity(0.08)) { hovering in
+                        hoverFill: button.color ?? .primary.opacity(0.07), keyInset: 3) { hovering in
+            let own = button.color.map { _ in hovering ? Color.white : .danger }
             VStack(spacing: 3) {
                 Image(systemName: button.symbol ?? "").font(.system(size: 13, weight: .medium)).frame(height: 16)
-                Text(button.title).font(.system(size: 10.5, weight: .medium)).lineLimit(1)
+                    .foregroundStyle(own ?? .primary.opacity(button.on || hovering ? 1 : 0.82))
+                Text(button.title).font(.system(size: 11, weight: .medium)).lineLimit(1)
+                    .foregroundStyle(own ?? (button.on || hovering ? .primary : .quiet))
             }
-            .foregroundStyle(hovering && button.color != nil ? Color.white : button.on || hovering ? .primary : .secondary)
-            .frame(maxWidth: .infinity).frame(height: 44)
+            .frame(maxWidth: .infinity).frame(height: CardPanelView.toolHeight)
         }
     }
 }
@@ -822,20 +888,22 @@ struct PanelCell: View {
     let typing: Bool
     /// Has a row to itself, with room for a few words more.
     let isWide: Bool
+    let height: CGFloat
 
     var body: some View {
         PanelButtonBody(button: button, focus: focus, shape: RoundedRectangle(cornerRadius: 12, style: .continuous)) { _ in
-            HStack(spacing: 9) {
-                Image(systemName: button.symbol ?? "").font(.system(size: 13, weight: .medium)).foregroundStyle(.quiet).frame(width: 18)
+            HStack(spacing: 8) {
+                // “Translate” is drawn half as wide again as the others and touched its name.
+                Image(systemName: button.symbol ?? "").font(.system(size: button.symbol == "translate" ? 11 : 13, weight: .medium)).foregroundStyle(.quiet).frame(width: 20)
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
                     Text(button.title).font(.system(size: 13, weight: .medium)).foregroundStyle(.primary)
-                    if isWide, let detail = button.detail { Text(detail).font(.system(size: 11.5)).foregroundStyle(.quiet) }
+                    if isWide, let detail = button.detail { Text(detail).font(.system(size: 12)).foregroundStyle(.quiet) }
                 }
                 .lineLimit(1)
                 Spacer(minLength: 0)
                 PanelKeys(button: button, typing: typing)
             }
-            .padding(.horizontal, 11).frame(maxWidth: .infinity).frame(height: CardPanelView.cellHeight)
+            .padding(.leading, 9).padding(.trailing, 12).frame(maxWidth: .infinity).frame(height: height)
         }
     }
 }
@@ -848,7 +916,7 @@ private struct PanelSides: View {
     var body: some View {
         HStack(spacing: 0) {
             side("Ask", on: !edits) { AISymbol(size: 11) }
-            side("Edit", on: edits) { Image(systemName: "pencil").font(.system(size: 11.5, weight: .semibold)) }
+            side("Edit", on: edits) { Image(systemName: "pencil").font(.system(size: 11, weight: .semibold)) }
         }
         .padding(2)
         .background(Capsule().fill(Color.primary.opacity(0.07)))
@@ -875,13 +943,14 @@ private struct PanelSides: View {
 struct PanelEnding: View {
     let button: PanelButton
     let prominent: Bool
-    var height: CGFloat = 32
+    /// Not to be pressed yet.
+    var waiting = false
+    var height = CardPanelView.rowHeight
     let focus: PanelFocus
 
     var body: some View {
-        PanelButtonBody(button: button, focus: focus, shape: Capsule(), fill: prominent ? .ink : nil,
-                        hoverFill: .ink.opacity(0.85)) { _ in
-            Text(button.title).font(.system(size: 12.5, weight: .semibold)).foregroundStyle(prominent ? Color.onInk : Color.primary)
+        PanelButtonBody(button: button, focus: focus, shape: Capsule(), fill: waiting ? .primary.opacity(0.07) : nil, hoverFill: .primary.opacity(0.07), lit: prominent ? .ink : nil) { _ in
+            Text(button.title).font(.system(size: 13, weight: .semibold)).foregroundStyle(prominent ? Color.onInk : waiting ? .faint : .primary)
                 .padding(.horizontal, 15).frame(maxWidth: .infinity).frame(height: height)
         }
     }

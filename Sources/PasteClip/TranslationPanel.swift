@@ -284,7 +284,7 @@ final class TranslationController {
     private func copyAndClose() {
         guard model.shown != nil else { return NSSound.beep() }
         copy()
-        if !model.pinned { hide() }
+        if model.pinned { model.copied.tell() } else { hide() }
     }
 
     private func paste() {
@@ -558,6 +558,7 @@ final class TranslationModel: ObservableObject {
     @Published private(set) var usesAI = false
     /// Stays on screen after pasting and when another app is clicked; the next text shows in it.
     @Published var pinned = false
+    let copied = CopiedMark()
     /// ⌘ is held: the buttons show their keys.
     @Published var showsKeys = false
     private(set) var consentShown = Date.distantPast
@@ -1160,7 +1161,7 @@ private struct AppleLanguageDownload: View {
                     Text("Download \(Translator.name(of: source)) and \(Translator.name(of: target))").font(.headline)
                     Text("Apple translates on this Mac once both languages are downloaded. Choose Download when macOS asks; "
                          + "it can take a few minutes, and the translation appears when it's done.")
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(.quiet)
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }
@@ -1258,7 +1259,7 @@ struct TranslationView: View {
             QuietButton(symbol: "xmark", help: "Close (Esc)", action: onClose)
             Text(sourceName)
                 .font(.system(size: 12.5, weight: .medium))
-                .foregroundStyle(.secondary)
+                .foregroundStyle(.quiet)
                 .lineLimit(1)
                 .frame(maxWidth: 120, alignment: .leading)
                 .fixedSize()
@@ -1288,6 +1289,7 @@ struct TranslationView: View {
                     .help(Translator.name(of: language) + (i < 9 ? " (\(i + 1))" : ""))
             }
         }
+        .slidingFill(model.target) { RaisedFill(shape: Capsule(), dark: 0.11) }
     }
 
     private var sourceName: String {
@@ -1316,7 +1318,7 @@ struct TranslationView: View {
                         if model.text.isEmpty {
                             Text("Type to translate")
                                 .font(.system(size: 12.5))
-                                .foregroundStyle(.tertiary)
+                                .foregroundStyle(.faint)
                                 .padding(EdgeInsets(top: SourceEditor.inset.height, leading: SourceEditor.inset.width, bottom: 0, trailing: 0))
                                 .allowsHitTesting(false)
                         }
@@ -1324,7 +1326,7 @@ struct TranslationView: View {
                 if model.edited {
                     Button(action: model.revert) {
                         Label("Revert", systemImage: "arrow.uturn.backward").font(.system(size: 11, weight: .medium))
-                            .foregroundStyle(.secondary).padding(.horizontal, 10).frame(height: 22).contentShape(Rectangle())
+                            .foregroundStyle(.quiet).padding(.horizontal, 10).frame(height: 22).contentShape(Rectangle())
                     }
                     .buttonStyle(.plain).focusable(false).help("Back to the text as it came").padding(.bottom, 3)
                 }
@@ -1334,7 +1336,7 @@ struct TranslationView: View {
         } else {
             Text(model.text.prefix(400).split(whereSeparator: \.isWhitespace).joined(separator: " "))
                 .font(.system(size: 12.5))
-                .foregroundStyle(hoveringText.value ? .primary : .secondary)
+                .foregroundStyle(hoveringText.value ? Color.primary : .quiet)
                 .lineLimit(1)
                 .truncationMode(.tail)
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -1358,7 +1360,7 @@ struct TranslationView: View {
         case .idle:
             Text("The translation appears here.")
                 .font(.system(size: 13))
-                .foregroundStyle(.tertiary)
+                .foregroundStyle(.faint)
                 .frame(maxWidth: .infinity, minHeight: 22, alignment: .leading)
         case .working:
             if let previous = model.previous {
@@ -1368,7 +1370,7 @@ struct TranslationView: View {
             } else {
                 HStack(spacing: 8) {
                     ProgressView().controlSize(.small)
-                    Text("Translating…").foregroundStyle(.secondary)
+                    Text("Translating…").foregroundStyle(.quiet)
                 }
                 .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
             }
@@ -1379,16 +1381,16 @@ struct TranslationView: View {
                     .animation(.easeOut(duration: 0.12), value: model.pending || tuner.working)
                 if model.shortened {
                     Text("Only the first \(Translator.maxLength.formatted()) characters were translated.")
-                        .font(.caption).foregroundStyle(.secondary).padding(.horizontal, Self.indent)
+                        .font(.caption).foregroundStyle(.quiet).padding(.horizontal, Self.indent)
                 }
                 if let note = model.note {
-                    Text(note).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true).padding(.horizontal, Self.indent)
+                    Text(note).font(.caption).foregroundStyle(.quiet).fixedSize(horizontal: false, vertical: true).padding(.horizontal, Self.indent)
                 }
             }
         case .failed(let message, let retryable):
             VStack(alignment: .leading, spacing: 8) {
                 Label(message, systemImage: "exclamationmark.triangle")
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(.quiet)
                     .fixedSize(horizontal: false, vertical: true)
                 // Only where another go could turn out differently.
                 HStack(spacing: 6) {
@@ -1405,7 +1407,7 @@ struct TranslationView: View {
             VStack(alignment: .leading, spacing: 10) {
                 Label("To translate \(Translator.name(of: source)) into \(Translator.name(of: target)) on this Mac, "
                       + "Apple needs both languages downloaded.", systemImage: "arrow.down.circle")
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(.quiet)
                     .fixedSize(horizontal: false, vertical: true)
                 HStack(spacing: 6) {
                     CapsuleButton(title: model.requestedDownload(from: source, to: target) ? "Download Progress…" : "Download…") {
@@ -1416,7 +1418,7 @@ struct TranslationView: View {
                 }
                 if model.requestedDownload(from: source, to: target) {
                     Text("The translation appears here as soon as the download is done.")
-                        .font(.caption).foregroundStyle(.secondary)
+                        .font(.caption).foregroundStyle(.quiet)
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -1466,6 +1468,7 @@ struct TranslationView: View {
             Group {
                 PanelBarButton(title: "Copy", key: model.showsKeys ? "C" : nil,
                                help: "Copy the translation and keep it as a clip (⌘C or Return)", action: onCopy)
+                    .modifier(TellsCopied(mark: model.copied))
                 PanelBarButton(title: "Paste", key: "⌘↩", prominent: true, help: "Paste into the app (⌘Return)", action: onPaste)
             }
             .disabled(model.shown == nil || tuner.working)
@@ -1499,25 +1502,22 @@ struct TranslationView: View {
                 Button("Models and Keys…", action: openSettings)
             } label: {
                 HStack(spacing: 4) {
-                    Text(model.serviceName).font(.system(size: 11.5)).lineLimit(1)
-                    Image(systemName: "chevron.down").font(.system(size: 7.5, weight: .bold))
+                    // Nothing about who it stands in for once AI has made a version of its own.
+                    ServiceName(name: model.serviceName, insteadOf: tuner.maker == nil && model.standIn != nil ? model.asked.title : nil, tellsWell: true).font(.system(size: 12, weight: .medium))
+                    Image(systemName: "chevron.down").font(.system(size: 8, weight: .bold))
                 }
-                .foregroundStyle(.secondary)
-                .frame(height: 22)
-                .contentShape(Rectangle())
+                .foregroundStyle(.quiet)
+                .padding(.horizontal, 10).frame(height: 26)
+                .background(RaisedFill(shape: Capsule()))
+                .contentShape(Capsule())
             }
             .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize().focusable(false)
-            .help("Who translates (↑ ↓), and which AI is asked")
-            // Why it isn't the one from Settings; nothing about it once AI has made a version of its own.
-            if model.standIn != nil, tuner.maker == nil {
-                Text("\(model.asked.title) isn't answering").font(.system(size: 11.5)).foregroundStyle(.tertiary).lineLimit(1).allowsHitTesting(false)
-                    .help("It's busy, limiting requests, or can't be reached. Settings → \(model.asked.isAI ? "AI" : "Translation") can turn this off")
-            }
+            .help(model.standIn != nil && tuner.maker == nil
+                ? "\(model.asked.title) is busy, limiting requests, or can't be reached. Settings → \(model.asked.isAI ? "AI" : "Translation") can turn this off" : "Who translates (↑ ↓), and which AI is asked")
             Spacer(minLength: 0)
             if tuner.versions.count > 1 { versions }
         }
-        .padding(.leading, Self.indent)
-        .frame(height: 22)
+        .frame(height: 26).padding(.top, 4)
     }
 
     /// Steps through the versions AI made; the first is the service's own.
@@ -1525,7 +1525,7 @@ struct TranslationView: View {
         HStack(spacing: 3) {
             step("chevron.left", "Previous version", -1)
             Text("\(tuner.index + 1)/\(tuner.versions.count)").font(.system(size: 11.5, weight: .medium)).monospacedDigit()
-                .foregroundStyle(.secondary)
+                .foregroundStyle(.quiet)
             step("chevron.right", "Next version", 1)
         }
         .disabled(tuner.working)
@@ -1534,7 +1534,7 @@ struct TranslationView: View {
     private func step(_ symbol: String, _ help: String, _ delta: Int) -> some View {
         let can = tuner.versions.indices.contains(tuner.index + delta)
         return Button { tuner.step(delta) } label: {
-            Image(systemName: symbol).font(.system(size: 9, weight: .bold)).foregroundStyle(.secondary)
+            Image(systemName: symbol).font(.system(size: 9, weight: .bold)).foregroundStyle(.quiet)
                 .frame(width: 22, height: 22).contentShape(Circle())
         }
         .buttonStyle(.plain).focusable(false).disabled(!can).opacity(can ? 1 : 0.35).help(help).accessibilityLabel(help)
@@ -1552,12 +1552,13 @@ private struct LanguageChip: View {
     var body: some View {
         Button(action: action) {
             Text(code).font(.system(size: 12.5, weight: .semibold))
-                .foregroundStyle(selected ? Color.primary : Color.secondary)
+                .foregroundStyle(selected ? Color.primary : Color.quiet)
                 .padding(.horizontal, 11)
                 .frame(height: 26)
-                .background { if selected { RaisedFill(shape: Capsule(), dark: 0.11) } else { Capsule().fill(Color.primary.opacity(hovering.value ? 0.06 : 0)) } }
+                .background { if !selected { Capsule().fill(Color.primary.opacity(hovering.value ? 0.06 : 0)) } }
+                .slidesWhenPicked(selected)
                 // Over the name rather than beside it, so nothing shifts when ⌘ is pressed.
-                .overlay(alignment: .topTrailing) { KeyBadge(key: key).offset(x: 3) }
+                .overlay(alignment: .topTrailing) { KeyBadge(key: key) }
                 .contentShape(Capsule())
         }
         .buttonStyle(.plain)
@@ -1573,10 +1574,9 @@ private struct KeyBadge: View {
 
     var body: some View {
         if let key {
-            Text(key).font(.system(size: 9, weight: .semibold, design: .rounded)).foregroundStyle(Color.primary)
-                .frame(minWidth: 14, minHeight: 14)
-                .background(RoundedRectangle(cornerRadius: 4, style: .continuous).fill(Color(nsColor: .controlBackgroundColor)))
-                .overlay(RoundedRectangle(cornerRadius: 4, style: .continuous).strokeBorder(Color.primary.opacity(0.15), lineWidth: 0.5))
+            // Small print inside the corner, as on the card's panel.
+            Text(key).font(.system(size: 10, weight: .semibold, design: .rounded)).foregroundStyle(.quiet).fixedSize()
+                .padding(.top, 1).padding(.trailing, 3)
                 .allowsHitTesting(false)
         }
     }
@@ -1593,8 +1593,8 @@ struct QuietButton: View {
 
     var body: some View {
         Button(action: action) {
-            Image(systemName: symbol).font(.system(size: 10.5, weight: .semibold))
-                .foregroundStyle(on ? Color.onInk : Color.secondary)
+            Image(systemName: symbol).font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(on ? Color.onInk : Color.quiet)
                 .frame(width: 26, height: 26)
                 .background(Circle().fill(on ? Color.ink : Color.primary.opacity(hovering.value && isEnabled ? 0.09 : 0)))
                 .contentShape(Circle())
@@ -1603,6 +1603,39 @@ struct QuietButton: View {
         .onHover { inside in withAnimation(.easeOut(duration: 0.12)) { hovering.value = inside } }
         .help(help).accessibilityLabel(help)
         .accessibilityAddTraits(on ? .isSelected : [])
+    }
+}
+
+/// Something was copied and the window, being pinned, stayed: its Copy button says so for a moment.
+final class CopiedMark: ObservableObject {
+    @Published private(set) var shown = false
+    private var end: DispatchWorkItem?
+
+    func tell() {
+        end?.cancel()
+        shown = true
+        let work = DispatchWorkItem { [weak self] in self?.shown = false }
+        end = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.4, execute: work)
+    }
+}
+
+/// “✓ Copied” in place of a button's words, which keep their room: nothing beside it moves.
+struct TellsCopied: ViewModifier {
+    @ObservedObject var mark: CopiedMark
+
+    func body(content: Content) -> some View {
+        content.opacity(mark.shown ? 0 : 1)
+            .overlay {
+                if mark.shown {
+                    HStack(spacing: 4) {
+                        Image(systemName: "checkmark").font(.system(size: 10, weight: .bold))
+                        Text("Copied").font(.system(size: 12, weight: .semibold))
+                    }
+                    .foregroundStyle(.good).fixedSize().allowsHitTesting(false).transition(.opacity)
+                }
+            }
+            .animation(.easeOut(duration: 0.14), value: mark.shown)
     }
 }
 
@@ -1622,17 +1655,21 @@ struct PanelBarButton: View {
             HStack(spacing: 6) {
                 if symbol == AIColors.symbol { AISymbol() } else if let symbol { Image(systemName: symbol).font(.system(size: 12, weight: .medium)) }
                 if let title { Text(title).font(.system(size: 13, weight: .semibold)) }
-                if prominent, let key { Text(key).font(.system(size: 11, weight: .medium)).opacity(0.7) }
+                if prominent, let key { Text(key).font(.system(size: 11, weight: .medium, design: .rounded)).opacity(0.75) }
             }
-            .foregroundStyle(prominent ? Color.onInk : Color.primary)
+            .foregroundStyle(!isEnabled ? .faint : prominent ? Color.onInk : Color.primary)
             .padding(.horizontal, title == nil ? 10 : 14)
             .frame(height: 34)
-            .background(Capsule().fill(prominent ? Color.ink.opacity(hovering.value && isEnabled ? 0.85 : 1)
-                                       : Color.primary.opacity(hovering.value && isEnabled ? 0.09 : 0)))
+            .background {
+                // Nothing to press yet: a quiet place for it, not a faded one with words nobody can read.
+                if prominent, isEnabled { FlatFill(shape: Capsule(), hovering: hovering.value) } else {
+                    Capsule().fill(Color.primary.opacity(prominent ? 0.07 : hovering.value && isEnabled ? 0.09 : 0))
+                }
+            }
             .overlay(alignment: .topTrailing) { if !prominent { KeyBadge(key: key) } }
             .contentShape(Capsule())
         }
-        .buttonStyle(.plain).focusable(false).fixedSize().opacity(isEnabled ? 1 : 0.4)
+        .buttonStyle(PressedStyle()).focusable(false).fixedSize()
         .onHover { inside in withAnimation(.easeOut(duration: 0.12)) { hovering.value = inside } }
         .help(help).accessibilityLabel(title ?? help)
     }

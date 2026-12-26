@@ -29,14 +29,14 @@ struct ShortcutsSheet: View {
             HStack {
                 Text("Shortcuts").font(.system(size: 13, weight: .semibold))
                 Spacer()
-                Text("Esc closes").font(.system(size: 11)).foregroundStyle(.tertiary)
+                Text("Esc closes").font(.system(size: 11)).foregroundStyle(.quiet)
             }
             HStack(alignment: .top, spacing: 36) {
                 column("From any app", anywhere)
                 column("In the shelf", inShelf)
             }
             Text("The ones from any app can be changed in Settings › Shortcuts.")
-                .font(.system(size: 11)).foregroundStyle(.tertiary)
+                .font(.system(size: 11)).foregroundStyle(.quiet)
         }
         .padding(.horizontal, 24)
         .padding(.vertical, 20)
@@ -50,7 +50,7 @@ struct ShortcutsSheet: View {
     private func column(_ title: String, _ rows: [(String, String?)]) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             Text(title.uppercased()).font(.system(size: 10, weight: .semibold)).tracking(0.8)
-                .foregroundStyle(.secondary).padding(.bottom, 2)
+                .foregroundStyle(.quiet).padding(.bottom, 2)
             ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
                 if let keys = row.1, !keys.isEmpty {
                     HStack(spacing: 12) {

@@ -180,7 +180,7 @@ final class ShelfController {
         state.deletedHint.value = 0
         guard let first = store.undoDelete().first else { return }
         // Deleted under another tab or search: the history shows it.
-        if !state.visible.contains(where: { $0.id == first.id }) { state.query = ClipQuery() }
+        if !state.visible.contains(where: { $0.id == first.id }) { state.clearQuery() }
         if let index = state.visible.firstIndex(where: { $0.id == first.id }) { state.selectionModel.select(index, scroll: true) }
     }
 
@@ -347,6 +347,7 @@ final class ShelfController {
         if panel.frame != target { panel.setFrame(target, display: false) }
         panel.alphaValue = 0
         panel.sharingType = settings.hideDuringScreenSharing ? .none : .readOnly
+        CardDragMonitor.shared.hint.sharingType = panel.sharingType
         panel.makeKeyAndOrderFront(nil)
         // The search field waits for a click (or ⌘F): typing doesn't search until then.
         panel.makeFirstResponder(nil)
@@ -738,6 +739,8 @@ final class ShelfController {
         let cmd = event.modifierFlags.contains(.command)
         let shift = event.modifierFlags.contains(.shift)
         let plain = isHeld(settings.plainTextModifier, in: event)
+        // Return, an arrow or a shortcut acts on what is found for all that is typed, not for the letters before.
+        if !flags(event).isSubset(of: .shift) || [36, 76, 48, 53, 123, 124, 125, 126].contains(Int(event.keyCode)) { state.applySearch() }
 
         if matches(settings.nextPinboardKey, event) { state.cycleBoard(1); return true }
         if matches(settings.previousPinboardKey, event) { state.cycleBoard(-1); return true }
@@ -766,14 +769,14 @@ final class ShelfController {
         case 44 where shift && !cmd && !(panel.firstResponder is NSText):  // ? with the search unfocused
             state.shortcutsShown.toggle()
             return true
-        case 49 where state.query.text.isEmpty || !(panel.firstResponder is NSText):  // Space, unless typing a search
+        case 49 where state.search.text.isEmpty || !(panel.firstResponder is NSText):  // Space, unless typing a search
             state.togglePreview()
             return true
         case 36, 76:                                                   // Return / Enter
             paste(state.selectedItems, plainText: plain)
             return true
         // ⌘⌫ deletes the clips; in a search being typed it clears that, as in any text field.
-        case 51 where cmd && (state.query.text.isEmpty || !(panel.firstResponder is NSText)):
+        case 51 where cmd && (state.search.text.isEmpty || !(panel.firstResponder is NSText)):
             // Held down (clearing the search, say), it stops there rather than deleting clip after clip.
             guard !event.isARepeat else { return true }
             delete(state.selectedItems)
@@ -792,12 +795,12 @@ final class ShelfController {
             return typing && !(panel.firstResponder is NSText)
         }
         // Editing keys belong to the search field, which takes the shelf's typing.
-        if chars == "z", !shift, store.canUndoDelete, state.query.text.isEmpty || !(panel.firstResponder is NSText) {
+        if chars == "z", !shift, store.canUndoDelete, state.search.text.isEmpty || !(panel.firstResponder is NSText) {
             undoDelete()
             return true
         }
         let searchSelection = (panel.firstResponder as? NSTextView)?.selectedRange().length ?? 0
-        if ["v", "x", "z"].contains(chars) || (chars == "c" && searchSelection > 0) || (chars == "a" && !state.query.text.isEmpty) {
+        if ["v", "x", "z"].contains(chars) || (chars == "c" && searchSelection > 0) || (chars == "a" && !state.search.text.isEmpty) {
             return EditCommands.perform(event)
         }
         switch chars {

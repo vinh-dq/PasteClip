@@ -186,8 +186,10 @@ struct TranslationAskField: View {
     var body: some View {
         HStack(spacing: 8) {
             AISymbol()
-            TextField("Change it, or ask about it…", text: $tuner.field)
-                .textFieldStyle(.plain).tint(.brand).font(.system(size: 13)).focused($typing)
+            TextField("", text: $tuner.field)
+                .textFieldStyle(.plain).tint(.brand).focused($typing)
+                .prompt("Change it, or ask about it…", showing: tuner.field.isEmpty)
+                .font(.system(size: 13))
             if !tuner.field.isEmpty {
                 Button { tuner.submit() } label: {
                     Image(systemName: "arrow.up").font(.system(size: 11, weight: .bold)).foregroundStyle(.white)
@@ -235,7 +237,7 @@ struct TranslationTunerView: View {
                 .disabled(tuner.working)
                 if let failure = tuner.failure {
                     VStack(alignment: .leading, spacing: 7) {
-                        Label(failure, systemImage: "exclamationmark.circle").font(.system(size: 12.5)).foregroundStyle(.secondary)
+                        Label(failure, systemImage: "exclamationmark.circle").font(.system(size: 12.5)).foregroundStyle(.quiet)
                             .fixedSize(horizontal: false, vertical: true)
                         HStack(spacing: 5) {
                             CapsuleButton(title: "Try Again") { tuner.retry() }
@@ -255,7 +257,7 @@ struct TranslationTunerView: View {
                 Text(note.question).font(.system(size: 12.5, weight: .semibold)).lineLimit(1)
                 Spacer(minLength: 4)
                 Button(action: dismiss) {
-                    Image(systemName: "xmark").font(.system(size: 9, weight: .bold)).foregroundStyle(.secondary)
+                    Image(systemName: "xmark").font(.system(size: 9, weight: .bold)).foregroundStyle(.quiet)
                         .frame(width: 20, height: 20).contentShape(Rectangle())
                 }
                 .buttonStyle(.plain).focusable(false).help("Dismiss (Esc)").accessibilityLabel("Dismiss")
@@ -311,7 +313,7 @@ struct ConsentRow: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text("Send \(noun) to \(service)?").font(.system(size: 13, weight: .semibold))
                 Text("\(service) answers with your key, so the text leaves this Mac. You're asked only once.")
-                    .font(.system(size: 11.5)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    .font(.system(size: 11.5)).foregroundStyle(.quiet).fixedSize(horizontal: false, vertical: true)
             }
             Spacer(minLength: 4)
             CapsuleButton(title: "Not Now", action: decline)

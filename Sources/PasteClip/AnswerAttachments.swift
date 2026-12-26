@@ -180,7 +180,7 @@ struct AttachmentTile: View {
                 PageTile(name: attachment.name, page: page, isReading: attachment.isReading, removable: remove != nil)
             } else {
                 HStack(spacing: 7) {
-                    Image(systemName: "doc.text").font(.system(size: 13, weight: .medium)).foregroundStyle(.secondary)
+                    Image(systemName: "doc.text").font(.system(size: 13, weight: .medium)).foregroundStyle(.quiet)
                     Text(attachment.name).font(.system(size: 12)).lineLimit(2).multilineTextAlignment(.leading)
                 }
                 .padding(.horizontal, 10).frame(maxWidth: 190, alignment: .leading).frame(height: min(height, 48))
@@ -221,7 +221,7 @@ struct SiteIcon: View {
             Image(nsImage: icon).resizable().interpolation(.high).aspectRatio(contentMode: .fit).frame(width: size, height: size)
                 .clipShape(RoundedRectangle(cornerRadius: size * 0.24, style: .continuous))
         } else {
-            Image(systemName: "globe").font(.system(size: size * 0.7, weight: .medium)).foregroundStyle(.secondary).frame(width: size, height: size)
+            Image(systemName: "globe").font(.system(size: size * 0.7, weight: .medium)).foregroundStyle(.quiet).frame(width: size, height: size)
         }
     }
 }
@@ -243,13 +243,13 @@ private struct PageTile: View {
             // One place for both, so the words don't move once it's read.
             ZStack {
                 if isReading { ProgressView().controlSize(.small) } else if page.problem != nil {
-                    Image(systemName: "exclamationmark.circle").font(.system(size: 15, weight: .medium)).foregroundStyle(.secondary)
+                    Image(systemName: "exclamationmark.circle").font(.system(size: 15, weight: .medium)).foregroundStyle(.quiet)
                 } else { SiteIcon(link: page.link, size: 24) }
             }
             .frame(width: 24, height: 24)
             VStack(alignment: .leading, spacing: 1) {
                 Text(name).font(.system(size: 12, weight: .semibold)).lineLimit(1).truncationMode(.tail)
-                Text(detail).font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(page.problem == nil ? 1 : 2)
+                Text(detail).font(.system(size: 11)).foregroundStyle(.quiet).lineLimit(page.problem == nil ? 1 : 2)
                     .multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
             }
         }
@@ -287,7 +287,7 @@ struct AttachMenu: View {
                 }
             }
         } label: {
-            Image(systemName: "plus").font(.system(size: 13, weight: .semibold)).foregroundStyle(.secondary)
+            Image(systemName: "plus").font(.system(size: 13, weight: .semibold)).foregroundStyle(.quiet)
                 .frame(width: 24, height: 24).contentShape(Circle())
         }
         .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize().focusable(false)
@@ -350,7 +350,7 @@ struct AnswerStart: View {
                 VStack(spacing: 4) {
                     Text("Ask anything").font(.system(size: 16, weight: .semibold))
                     Text("Paste a link, a picture or text with ⌘V, or start from a recent clip.")
-                        .font(.system(size: 12.5)).foregroundStyle(.secondary).multilineTextAlignment(.center)
+                        .font(.system(size: 12.5)).foregroundStyle(.quiet).multilineTextAlignment(.center)
                 }
                 if full {
                     HStack(spacing: 8) {
@@ -378,7 +378,7 @@ private struct StartClip: View {
                     Image(nsImage: picture).resizable().aspectRatio(contentMode: .fill).frame(width: 30, height: 24)
                         .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
                 } else {
-                    Image(systemName: AttachMenu.symbol(item)).font(.system(size: 11, weight: .medium)).foregroundStyle(.secondary)
+                    Image(systemName: AttachMenu.symbol(item)).font(.system(size: 11, weight: .medium)).foregroundStyle(.quiet)
                 }
                 Text(AttachMenu.name(item, length: 40)).font(.system(size: 12)).lineLimit(1)
             }
@@ -406,7 +406,7 @@ struct PromptList: View {
                 Button { model.insert(prompt) } label: {
                     HStack(spacing: 8) {
                         Text(prompt.name).font(.system(size: 12.5, weight: .medium)).fixedSize()
-                        Text(prompt.text.split(whereSeparator: \.isWhitespace).joined(separator: " ")).font(.system(size: 11.5)).foregroundStyle(.secondary).lineLimit(1)
+                        Text(prompt.text.split(whereSeparator: \.isWhitespace).joined(separator: " ")).font(.system(size: 11.5)).foregroundStyle(.quiet).lineLimit(1)
                         Spacer(minLength: 0)
                     }
                     .padding(.horizontal, 10).frame(height: 30)
@@ -417,7 +417,7 @@ struct PromptList: View {
                 .onHover { if $0 { model.promptIndex = i } }
             }
             Button(action: openSettings) {
-                Text(prompts.isEmpty ? "No saved prompts yet. Add one in Settings…" : "Edit prompts…").font(.system(size: 11.5)).foregroundStyle(.secondary)
+                Text(prompts.isEmpty ? "No saved prompts yet. Add one in Settings…" : "Edit prompts…").font(.system(size: 11.5)).foregroundStyle(.quiet)
                     .padding(.horizontal, 10).frame(maxWidth: .infinity, alignment: .leading).frame(height: 26).contentShape(Rectangle())
             }
             .buttonStyle(.plain).focusable(false)

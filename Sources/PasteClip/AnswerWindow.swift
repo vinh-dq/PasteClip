@@ -124,6 +124,7 @@ final class AnswerWindows {
 final class AnswerDesk: ObservableObject {
     @Published private(set) var current: AnswerModel
     @Published var pinned = false
+    let copied = CopiedMark()
     let history: AnswerHistory
     var paste: (AnswerCopy) -> Void = { _ in }
     var close: () -> Void = {}
@@ -214,7 +215,7 @@ final class AnswerDesk: ObservableObject {
     func copyAnswer() {
         guard current.canUse else { return NSSound.beep() }
         current.copy(current.copyableAnswer)
-        if !pinned { close() }
+        if pinned { copied.tell() } else { close() }
     }
 }
 
@@ -618,7 +619,7 @@ private struct AnswerList: View {
                 if desk.isSearching {
                     search.padding(.leading, 4)
                 } else {
-                    Text("Chats").font(.system(size: 11.5, weight: .semibold)).foregroundStyle(.secondary).padding(.leading, 4).allowsHitTesting(false)
+                    Text("Chats").font(.system(size: 11.5, weight: .semibold)).foregroundStyle(.quiet).padding(.leading, 4).allowsHitTesting(false)
                     Spacer(minLength: 0)
                     if !history.all.isEmpty { QuietButton(symbol: "magnifyingglass", help: "Search chats (⌘F)") { desk.isSearching = true } }
                     QuietButton(symbol: "square.and.pencil", help: "New chat (⌘N)") { desk.newChat() }
@@ -629,10 +630,10 @@ private struct AnswerList: View {
                 LazyVStack(alignment: .leading, spacing: 2) {
                     let days = days
                     if days.isEmpty, desk.isSearching {
-                        Text("No chats found").font(.system(size: 12)).foregroundStyle(.secondary).padding(.leading, 9).padding(.top, 4)
+                        Text("No chats found").font(.system(size: 12)).foregroundStyle(.quiet).padding(.leading, 9).padding(.top, 4)
                     }
                     ForEach(days, id: \.name) { day in
-                        Text(day.name).font(.system(size: 10.5, weight: .medium)).foregroundStyle(.tertiary)
+                        Text(day.name).font(.system(size: 11, weight: .medium)).foregroundStyle(.faint)
                             .padding(.leading, 9).padding(.top, day.name == days.first?.name ? 0 : 8).frame(height: day.name == days.first?.name ? 16 : 24)
                         ForEach(day.chats) { model in
                             AnswerRow(model: model, on: model === desk.current, line: desk.query.isEmpty ? nil : desk.foundLine(in: model),
@@ -649,7 +650,7 @@ private struct AnswerList: View {
             ZStack {
                 if history.removed != nil {
                     HStack(spacing: 8) {
-                        Text("Chat removed").font(.system(size: 12)).foregroundStyle(.secondary)
+                        Text("Chat removed").font(.system(size: 12)).foregroundStyle(.quiet)
                         Button("Undo") { _ = desk.undoRemove() }.buttonStyle(.plain).focusable(false)
                             .font(.system(size: 12, weight: .semibold)).foregroundStyle(.primary).help("Undo (⌘Z)")
                     }
@@ -666,10 +667,10 @@ private struct AnswerList: View {
 
     private var search: some View {
         HStack(spacing: 6) {
-            Image(systemName: "magnifyingglass").font(.system(size: 10.5, weight: .semibold)).foregroundStyle(.secondary)
-            TextField("Search chats", text: $desk.query).textFieldStyle(.plain).font(.system(size: 12.5)).focused($typing)
+            Image(systemName: "magnifyingglass").font(.system(size: 10.5, weight: .semibold)).foregroundStyle(.quiet)
+            TextField("", text: $desk.query).textFieldStyle(.plain).focused($typing).prompt("Search chats", showing: desk.query.isEmpty).font(.system(size: 12))
             Button { desk.endSearch() } label: {
-                Image(systemName: "xmark.circle.fill").font(.system(size: 11)).foregroundStyle(.secondary).frame(width: 20, height: 26).contentShape(Rectangle())
+                Image(systemName: "xmark.circle.fill").font(.system(size: 11)).foregroundStyle(.quiet).frame(width: 20, height: 26).contentShape(Rectangle())
             }
             .buttonStyle(.plain).focusable(false).help("End search (Esc)").accessibilityLabel("End search")
         }
@@ -698,12 +699,12 @@ private struct AnswerRow: View {
             HStack(spacing: 6) {
                 VStack(alignment: .leading, spacing: 1) {
                     Text(name).font(.system(size: 12.5, weight: on ? .semibold : .regular)).lineLimit(1).truncationMode(.tail)
-                    if let line { Text(line).font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(1).truncationMode(.tail) }
+                    if let line { Text(line).font(.system(size: 11)).foregroundStyle(.quiet).lineLimit(1).truncationMode(.tail) }
                 }
                 Spacer(minLength: 0)
                 // Another one still being answered.
                 if model.working, !on, !hovering.value { AISymbol(size: 10) }
-                if model.isPinned, !hovering.value { Image(systemName: "pin.fill").font(.system(size: 9)).foregroundStyle(.secondary) }
+                if model.isPinned, !hovering.value { Image(systemName: "pin.fill").font(.system(size: 9)).foregroundStyle(.quiet) }
             }
             .padding(.leading, 9).padding(.trailing, hovering.value ? (model.isNew ? 28 : 52) : 9).frame(height: line == nil ? 30 : 42)
             .background {
@@ -719,13 +720,13 @@ private struct AnswerRow: View {
                 HStack(spacing: 0) {
                     if !model.isNew {
                         Button(action: pin) {
-                            Image(systemName: model.isPinned ? "pin.fill" : "pin").font(.system(size: 10, weight: .medium)).foregroundStyle(.secondary)
+                            Image(systemName: model.isPinned ? "pin.fill" : "pin").font(.system(size: 10, weight: .medium)).foregroundStyle(.quiet)
                                 .frame(width: 24, height: 30).contentShape(Rectangle())
                         }
                         .help(model.isPinned ? "Unpin (⇧⌘P)" : "Pin: kept, first in the list (⇧⌘P)").accessibilityLabel(model.isPinned ? "Unpin" : "Pin")
                     }
                     Button(action: remove) {
-                        Image(systemName: "xmark").font(.system(size: 8.5, weight: .bold)).foregroundStyle(.secondary)
+                        Image(systemName: "xmark").font(.system(size: 8.5, weight: .bold)).foregroundStyle(.quiet)
                             .frame(width: 26, height: 30).contentShape(Rectangle())
                     }
                     .help("Remove from the list").accessibilityLabel("Remove")
@@ -822,7 +823,7 @@ struct AnswerView: View {
             Text("Send \(model.noun) to \(model.source)?").font(.system(size: 15, weight: .semibold))
             Text((access.onDevice == .downloading ? "The model on this Mac isn't ready yet. " : "")
                  + "\(model.source) answers with your key, so what you ask about leaves this Mac. You're asked only once.")
-                .font(.system(size: 13)).foregroundStyle(.secondary).multilineTextAlignment(.center)
+                .font(.system(size: 13)).foregroundStyle(.quiet).multilineTextAlignment(.center)
                 .fixedSize(horizontal: false, vertical: true).frame(maxWidth: 340)
             HStack(spacing: 6) {
                 PanelEnding(button: PanelButton(id: "agree", title: "Send") { model.agree() }, prominent: true, focus: reader.focus).fixedSize()
@@ -839,7 +840,7 @@ struct AnswerView: View {
     private var footer: some View {
         VStack(alignment: .leading, spacing: 10) {
             if let refusal = model.refusal {
-                Label(refusal, systemImage: "exclamationmark.circle").font(.system(size: 12)).foregroundStyle(.secondary).padding(.leading, 8)
+                Label(refusal, systemImage: "exclamationmark.circle").font(.system(size: 12)).foregroundStyle(.quiet).padding(.leading, 8)
             } else if model.pageMissing {
                 // In the place of the questions, which can't be asked of it.
                 HStack(spacing: 6) {
@@ -917,8 +918,10 @@ struct AnswerView: View {
     private var line: some View {
         HStack(alignment: .bottom, spacing: 6) {
             AttachMenu(model: model, store: access.store, prompts: settings.aiPrompts, returned: desk.focusField).frame(height: 34).disabled(!access.canAsk)
-            TextField(prompt, text: $model.field, axis: .vertical)
-                .textFieldStyle(.plain).tint(.brand).font(.system(size: 13 * scale)).lineLimit(1...5).focused($typing)
+            TextField("", text: $model.field, axis: .vertical)
+                .textFieldStyle(.plain).tint(.brand).lineLimit(1...5).focused($typing)
+                .prompt(prompt, showing: model.field.isEmpty)
+                .font(.system(size: 13 * scale))
                 .disabled(!access.canAsk)
                 // In a low window the answer gives way, not the lines being typed.
                 .fixedSize(horizontal: false, vertical: true)
@@ -951,10 +954,7 @@ private struct AnswerHeader: View {
                 // In line with the text under it.
                 .padding(.leading, 8)
             Spacer(minLength: 8)
-            if let chosen = model.standsInFor {
-                Text("\(chosen) isn't answering").font(.system(size: 11.5)).foregroundStyle(.secondary).lineLimit(1).allowsHitTesting(false)
-            }
-            AIChooser(access: access, settings: settings, title: model.source, changed: { model.providerChanged() }, openSettings: { desk.openSettings() })
+            AIChooser(access: access, settings: settings, title: model.source, insteadOf: model.standsInFor, changed: { model.providerChanged() }, openSettings: { desk.openSettings() })
             QuietButton(symbol: desk.pinned ? "pin.fill" : "pin", help: desk.pinned ? "Unpin (⌘P)" : "Keep on screen after pasting (⌘P)", on: desk.pinned) {
                 desk.pinned.toggle()
             }
@@ -1066,6 +1066,7 @@ private struct AnswerButtons: View {
     var body: some View {
         Group {
             PanelBarButton(title: "Copy", key: focus.showsKeys ? "C" : nil, help: "Copy the answer and keep it as a clip (⌘C)") { desk.copyAnswer() }
+                .modifier(TellsCopied(mark: desk.copied))
             PanelBarButton(title: "Paste", key: "⌘↩", prominent: true, help: "Paste into the app (⌘Return, ⇧⌘Return without formatting)") { desk.pasteAnswer() }
         }
         .disabled(!model.canUse)
@@ -1092,7 +1093,7 @@ private struct AnswerSource: View {
                 QuietButton(symbol: "arrow.up.right", help: "Open in the browser") { NSWorkspace.shared.open(link) }.padding(.trailing, -6)
             }
         }
-        .font(.system(size: 12)).foregroundStyle(.secondary)
+        .font(.system(size: 12)).foregroundStyle(.quiet)
         .padding(.horizontal, 8).frame(height: 24)
         .padding(.bottom, 8)
         .overlay(alignment: .bottom) { Rectangle().fill(Color.primary.opacity(0.09)).frame(height: 1).padding(.horizontal, 8) }
@@ -1236,7 +1237,7 @@ private struct AnswerThread: View {
             failed(failure)
         } else if turn.answer.isEmpty {
             HStack(spacing: 10) {
-                Text("Stopped.").font(.system(size: 13)).foregroundStyle(.secondary)
+                Text("Stopped.").font(.system(size: 13)).foregroundStyle(.quiet)
                 Button("Ask Again") { model.askAgain() }.buttonStyle(SettingsButtonStyle())
             }
         } else {
@@ -1251,7 +1252,7 @@ private struct AnswerThread: View {
             if let question = model.asked(turn) {
                 VStack(alignment: .leading, spacing: 4) {
                     if let quote = turn.quote {
-                        Text(quote.split(whereSeparator: \.isWhitespace).joined(separator: " ")).font(.system(size: 11.5 * scale)).foregroundStyle(.secondary).lineLimit(1).truncationMode(.tail)
+                        Text(quote.split(whereSeparator: \.isWhitespace).joined(separator: " ")).font(.system(size: 11.5 * scale)).foregroundStyle(.quiet).lineLimit(1).truncationMode(.tail)
                             .padding(.leading, 8)
                             .overlay(alignment: .leading) { Capsule().fill(Color.primary.opacity(0.22)).frame(width: 2) }
                             .help(quote)
@@ -1278,7 +1279,7 @@ private struct AnswerThread: View {
 
     private func failed(_ message: String) -> some View {
         VStack(alignment: .leading, spacing: 9) {
-            Label(message, systemImage: "exclamationmark.circle").font(.system(size: 13)).foregroundStyle(.secondary)
+            Label(message, systemImage: "exclamationmark.circle").font(.system(size: 13)).foregroundStyle(.quiet)
                 .fixedSize(horizontal: false, vertical: true)
             HStack(spacing: 6) {
                 Button("Try Again") { model.retry() }
@@ -1356,7 +1357,7 @@ private struct QuestionEdit: View {
             AskedAttachments(all: turn.attachments.filter { if case .text = $0.content { !editsText || model.opens(turn) } else { true } }, scale: scale)
             VStack(alignment: .leading, spacing: 6) {
                 if let text = model.editing?.text {
-                    Text("Text").font(.system(size: 11, weight: .medium)).foregroundStyle(.secondary)
+                    Text("Text").font(.system(size: 11, weight: .medium)).foregroundStyle(.quiet)
                     TextEditor(text: self.text).textEditorStyle(.plain).scrollContentBackground(.hidden).scrollIndicators(.never).tint(.brand)
                         .font(.system(size: 12.5 * scale)).focused($place, equals: .text)
                         // The editor's own margin, so its words are in line with the question's.
@@ -1364,12 +1365,12 @@ private struct QuestionEdit: View {
                         .frame(height: min(max(AskedText.height(text + " ", size: 12.5 * scale, width: 400 * scale), 18 * scale) + 4, 150 * scale))
                         .accessibilityLabel("Text it's about")
                     Rectangle().fill(Color.primary.opacity(0.09)).frame(height: 1)
-                    Text("Question").font(.system(size: 11, weight: .medium)).foregroundStyle(.secondary)
+                    Text("Question").font(.system(size: 11, weight: .medium)).foregroundStyle(.quiet)
                 }
                 TextField("", text: words, axis: .vertical).textFieldStyle(.plain).tint(.brand).labelsHidden()
                     .font(.system(size: 13 * scale)).lineLimit(1...8).focused($place, equals: .words).fixedSize(horizontal: false, vertical: true)
                 HStack(spacing: 6) {
-                    Text("Replaces what follows").font(.system(size: 11)).foregroundStyle(.secondary).help("⌘Z brings it back")
+                    Text("Replaces what follows").font(.system(size: 11)).foregroundStyle(.quiet).help("⌘Z brings it back")
                     Spacer(minLength: 0)
                     SuggestionChip(title: "Cancel") { model.cancelEdit() }.help("Leave it as it was (Esc)")
                     Button { model.sendEdit() } label: {
@@ -1409,7 +1410,7 @@ private struct QuotedPart: View {
 
     var body: some View {
         HStack(alignment: .center, spacing: 8) {
-            Text(words.split(whereSeparator: \.isWhitespace).joined(separator: " ")).font(.system(size: 12)).foregroundStyle(.secondary)
+            Text(words.split(whereSeparator: \.isWhitespace).joined(separator: " ")).font(.system(size: 12)).foregroundStyle(.quiet)
                 .lineLimit(2).multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
                 .padding(.leading, 10)
                 .overlay(alignment: .leading) { Capsule().fill(Color.primary.opacity(0.22)).frame(width: 2.5) }
@@ -1478,11 +1479,11 @@ private struct SlowAnswer: View {
 
     var body: some View {
         if live.isReading {
-            Text("Reading the page…").font(.system(size: 13)).foregroundStyle(.secondary).transition(.opacity)
+            Text("Reading the page…").font(.system(size: 13)).foregroundStyle(.quiet).transition(.opacity)
         } else if live.waited > 0 {
             VStack(alignment: .leading, spacing: 9) {
                 Text("\(model.source == "On this Mac" ? "This Mac" : model.source) is taking longer than usual · \(live.waited) s")
-                    .font(.system(size: 13)).monospacedDigit().foregroundStyle(.secondary)
+                    .font(.system(size: 13)).monospacedDigit().foregroundStyle(.quiet)
                 HStack(spacing: 6) {
                     if model.offersFast { Button("Switch to Fast") { model.useFast() }.help("From now on. Pick Thorough again under the name at the top") }
                     if model.offersMac { Button("Answer on This Mac") { model.answerHere() } }
@@ -1527,12 +1528,12 @@ private struct AnswerDone: View {
                     }
                     if last { QuietButton(symbol: "arrow.clockwise", help: "Ask again") { model.askAgain() } }
                     if turn.isCut == true {
-                        Text(turn.brokeOff.map { "Cut off: \($0) stopped answering" } ?? "Cut off: longer than the service answers at once").font(.system(size: 11.5)).foregroundStyle(.secondary).padding(.leading, 4)
+                        Text(turn.brokeOff.map { "Cut off: \($0) stopped answering" } ?? "Cut off: longer than the service answers at once").font(.system(size: 11.5)).foregroundStyle(.quiet).padding(.leading, 4)
                     }
                     if last, turn.brokeOff != nil, let other = model.backupName {
                         CapsuleButton(title: "Ask \(other)", help: "Ask the same again, this time \(other)") { model.askAgain() }.padding(.leading, 6)
                     }
-                    if turn.stopped { Text("Stopped").font(.system(size: 11.5)).foregroundStyle(.secondary).padding(.leading, 4) }
+                    if turn.stopped { Text("Stopped").font(.system(size: 11.5)).foregroundStyle(.quiet).padding(.leading, 4) }
                 }
             }
             .frame(height: 26).padding(.leading, -7)
