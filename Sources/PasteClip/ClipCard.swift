@@ -4,8 +4,8 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 /// One clip in the shelf: its content edge to edge, a small label with its name (or, without
-/// one, the app it came from) at the top, and its details at the bottom: always there, quietly,
-/// under text, and while the pointer is over a picture, which they would cover. Text sits on a
+/// one, the app it came from) at the top, and its details at the bottom. A picture lies whole between
+/// the two; only a colour fills its card, and shows its details under the pointer. Text sits on a
 /// faint wash of its app's colour. `Equatable` so SwiftUI skips redrawing it unless what it shows changed; the selection
 /// ring and quick-paste number are drawn by `CardsRow` on top.
 struct ClipCard: View, Equatable {
@@ -49,10 +49,6 @@ struct ClipCard: View, Equatable {
                 // still take the pointer and clicks over the cards beside it.
                 .allowsHitTesting(false)
             label.padding(9)
-            kindMark
-                .frame(maxWidth: .infinity, alignment: .topTrailing)
-                .padding(.top, 13)
-                .padding(.trailing, 14)
             if fileCount > 1 {
                 // Always shown, so a glance tells that this clip holds several files.
                 fileCountChip
@@ -63,8 +59,8 @@ struct ClipCard: View, Equatable {
             }
             details
                 .frame(maxHeight: .infinity, alignment: .bottom)
-                .opacity(onPaper ? 1 : hovering.value && !renaming ? 1 : 0)
-                .offset(y: onPaper || hovering.value ? 0 : 4)
+                .opacity(!isColor || (hovering.value && !renaming) ? 1 : 0)
+                .offset(y: !isColor || hovering.value ? 0 : 4)
         }
         .frame(width: Self.size.width, height: Self.size.height)
         .background(wash)
@@ -87,6 +83,9 @@ struct ClipCard: View, Equatable {
     }
 
     // MARK: - Label
+
+    /// Under a picture: a touch off the card's own colour, so that a white one has an edge.
+    private static let sheet = Color(nsColor: NSColor(name: nil) { $0.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua ? .hex(0x1F1F23) : .hex(0xF3F3F5) })
 
     /// "Image" for a single copied image file, otherwise the clip kind.
     private var kindLabel: String {
@@ -120,36 +119,37 @@ struct ClipCard: View, Equatable {
     /// paste stack say so too. On a pinboard, the label takes the pinboard's colour.
     private var label: some View {
         let tinted = board != nil && !renaming
+        // On the card itself nothing is behind the words: a grey pill there made them fainter.
+        let pill = tinted || renaming || isColor
         return HStack(spacing: 5) {
             appIcon
             if renaming {
                 TitleField(item: item, store: store, placeholder: "Name this clip", onEnd: onEndRenaming)
             } else if let title = item.title {
                 Text(title)
-                    .font(.system(size: 11.5, weight: .semibold))
+                    .font(.system(size: 12, weight: .semibold))
                     .foregroundStyle(tinted ? Color.white : Color.primary)
                     .lineLimit(1)
             } else {
                 Text(item.sourceName ?? kindLabel)
-                    .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(tinted ? Color.white.opacity(0.9) : Color.secondary)
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(tinted ? Color.white : Color.primary)
                     .lineLimit(1)
             }
             Group {
                 if inStack { Image(systemName: "square.stack.3d.up.fill") }
             }
             .font(.system(size: 8.5))
-            .foregroundStyle(tinted ? Color.white.opacity(0.9) : Color.secondary)
+            .foregroundStyle(tinted ? Color.white.opacity(0.9) : Color.quiet)
         }
         .padding(.leading, 3)
         .padding(.trailing, 9)
         .frame(height: 22)
-        .background(Capsule().fill(tinted ? board!.color : Color(nsColor: .windowBackgroundColor).opacity(renaming ? 1 : 0.86)))
+        .background { if pill { Capsule().fill(tinted ? board!.color : Color(nsColor: .windowBackgroundColor).opacity(renaming ? 1 : 0.86)) } }
         .help(board.map { "On \($0.name)" } ?? "")
-        .overlay(Capsule().strokeBorder(renaming ? Color.accentColor : Color.primary.opacity(0.06), lineWidth: renaming ? 1.05 : 0.5))
-        .shadow(color: .black.opacity(0.08), radius: 1.5, y: 0.5)
-        // As wide as what it says, up to clear of the kind mark.
-        .frame(maxWidth: Self.size.width - 50, alignment: .leading)
+        .overlay { if pill { Capsule().strokeBorder(renaming ? Color.accentColor : Color.primary.opacity(0.06), lineWidth: renaming ? 1.05 : 0.5) } }
+        // As wide as what it says, up to clear of the tick when several are selected.
+        .frame(maxWidth: Self.size.width - 42, alignment: .leading)
     }
 
     @ViewBuilder
@@ -165,29 +165,8 @@ struct ClipCard: View, Equatable {
         }
     }
 
-    /// The kind of clip, faintly, in the top corner.
-    private var kindMark: some View {
-        Image(systemName: symbol)
-            .font(.system(size: 10.5, weight: .medium))
-            .foregroundStyle(Color.secondary.opacity(onPicture ? 1 : 0.7))
-            // On a picture, a disc like the label's capsule: white on its own was lost on a light one.
-            .background {
-                if onPicture {
-                    Circle().fill(Color(nsColor: .windowBackgroundColor).opacity(0.86)).frame(width: 22, height: 22)
-                        .overlay(Circle().strokeBorder(Color.primary.opacity(0.06), lineWidth: 0.5))
-                }
-            }
-            .help(kindLabel)
-    }
-
-    /// The card shows a picture or a colour under its label and details.
-    private var onPicture: Bool {
-        switch item.kind {
-        case .image, .color: return true
-        case .file: return hasThumbnail
-        default: return false
-        }
-    }
+    /// A colour fills its whole card, under its label and details.
+    private var isColor: Bool { item.kind == .color }
 
     /// Text or a link, on the card's own sheet rather than a picture or a colour.
     private var onPaper: Bool { item.kind == .text || item.kind == .link }
@@ -197,7 +176,7 @@ struct ClipCard: View, Equatable {
     @ViewBuilder
     private var wash: some View {
         if onPaper, let tint = board?.color ?? AppTint.wash(for: item) {
-            LinearGradient(stops: [.init(color: tint.opacity(colorScheme == .dark ? 0.24 : 0.15), location: 0),
+            LinearGradient(stops: [.init(color: tint.opacity(colorScheme == .dark ? 0.16 : 0.1), location: 0),
                                    .init(color: tint.opacity(0), location: 0.5)], startPoint: .top, endPoint: .bottom)
         }
     }
@@ -266,24 +245,22 @@ struct ClipCard: View, Equatable {
         return codeish.count * 2 >= lines.count
     }
 
-    /// The whole picture, as wide as the card, over a blurred copy of itself that fills the rest.
+    /// The whole picture between the label and the details, as a print lying on the card. Filling it out
+    /// with a blurred copy of itself left a murky grey around a wide one.
     private func picture(_ image: NSImage) -> some View {
-        ZStack {
-            Image(nsImage: image)
-                .resizable()
-                .scaledToFill()
-                .frame(width: Self.size.width, height: Self.size.height)
-                .blur(radius: 22)
-                .saturation(1.3)
-                .opacity(0.85)
-            Image(nsImage: image)
-                .resizable()
-                .interpolation(.high)
-                .scaledToFit()
-                .frame(width: Self.size.width, height: Self.size.height)
-        }
-        .frame(width: Self.size.width, height: Self.size.height)
-        .clipped()
+        let shape = RoundedRectangle(cornerRadius: 9, style: .continuous)
+        return Image(nsImage: image)
+            .resizable()
+            .interpolation(.high)
+            .scaledToFit()
+            .clipShape(shape)
+            .overlay(shape.strokeBorder(Color.primary.opacity(0.1), lineWidth: 0.5))
+            .shadow(color: .black.opacity(0.12), radius: 4, y: 2)
+            .padding(.horizontal, 12)
+            .padding(.top, Self.labelHeight + 2)
+            .padding(.bottom, 38)
+            .frame(width: Self.size.width, height: Self.size.height)
+            .background(Self.sheet)
     }
 
     /// The site's icon and name, the page's title, and its picture small at the bottom when
@@ -366,10 +343,6 @@ struct ClipCard: View, Equatable {
 
     // MARK: - Details
 
-    private var hasThumbnail: Bool {
-        fileCount <= 1 && item.filePaths?.first.flatMap(thumbnails.thumbnail(for:)) != nil
-    }
-
     /// Size, length or file name. Beside it, when it was copied.
     private var detail: String? {
         switch item.kind {
@@ -394,23 +367,20 @@ struct ClipCard: View, Equatable {
             if item.hasFormatting { Image(systemName: "textformat").help("Keeps formatting") }
             if let detail { Text(detail).lineLimit(1).truncationMode(.middle) }
             Spacer(minLength: 4)
-            // On paper the time is in the card's corner, where Translate and Ask AI take its place (see CardCorner).
-            if !onPaper {
+            // On the others the time is in the card's corner, where Translate and Ask AI take its place (see CardCorner).
+            if isColor {
                 Text(item.date, format: .relative(presentation: .named, unitsStyle: .abbreviated)).lineLimit(1).fixedSize()
             }
         }
         .font(.system(size: 10.5, weight: .medium).monospacedDigit())
-        .foregroundStyle(onPicture ? Color.white : Color.secondary.opacity(onPaper && !hovering.value ? 0.8 : 1))
+        .foregroundStyle(isColor ? Color.white : .quiet)
         .padding(.leading, 14)
         // Room for the time, or the buttons in the corner.
-        .padding(.trailing, onPaper || translatable ? 72 : 14)
+        .padding(.trailing, !isColor || translatable ? 76 : 14)
         .padding(.vertical, 10)
         .background {
-            if onPicture {
+            if isColor {
                 LinearGradient(colors: [.black.opacity(0), .black.opacity(0.45)], startPoint: .top, endPoint: .bottom)
-            } else if !onPaper {
-                LinearGradient(colors: [Color(nsColor: .textBackgroundColor).opacity(0), Color(nsColor: .textBackgroundColor)],
-                               startPoint: .top, endPoint: .center)
             }
         }
     }
@@ -741,20 +711,17 @@ enum PinboardDrag {
     }
 }
 
-/// The light around a card, as around the panels: on a dark screen a faint halo over its shadow,
-/// on a light one a white halo and only a faint shadow, so the card looks lit, not sunk in.
+/// A soft shadow below a card, whose own edge stays sharp: a white halo all round it looked smeared.
 private struct CardGlow: ViewModifier {
     @Environment(\.colorScheme) private var colorScheme
 
     func body(content: Content) -> some View {
         if colorScheme == .dark {
             content
-                .shadow(color: .black.opacity(0.12), radius: 8, y: 3.6)
-                .shadow(color: .white.opacity(0.08), radius: 4.5)
+                .shadow(color: .black.opacity(0.34), radius: 5, y: 4)
         } else {
             content
-                .shadow(color: .white.opacity(0.9), radius: 5.4)
-                .shadow(color: Color(red: 0.16, green: 0.12, blue: 0.35).opacity(0.06), radius: 9, y: 4.5)
+                .shadow(color: Color(red: 0.08, green: 0.08, blue: 0.16).opacity(0.15), radius: 5, y: 4)
         }
     }
 }

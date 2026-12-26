@@ -14,7 +14,7 @@ final class AnswerWindows {
     private var blank: AnswerModel?
     private var windows: [AnswerWindow] = []
     private var aiOff: AnyCancellable?
-    var paste: (String) -> Void = { _ in }
+    var paste: (AnswerCopy) -> Void = { _ in }
     var openSettings: () -> Void = {}
 
     init(access: AIAccess) {
@@ -36,7 +36,7 @@ final class AnswerWindows {
     /// Asks, or goes back to the conversation if the same was asked before and answered by the same model.
     func show(_ request: AnswerRequest) {
         access.refresh()
-        if let known = history.all.first(where: { !$0.isFromBefore && $0.request.key == request.key && ($0.source == access.provider() || request.action == .readText) && ($0.working || !$0.answer.isEmpty) }) {
+        if let known = history.all.first(where: { !$0.isFromBefore && $0.request.key == request.key && ($0.source == access.provider || request.action == .readText) && ($0.working || !$0.answer.isEmpty) }) {
             return open(known)
         }
         let model = AnswerModel(request, access: access, history: history)
@@ -125,7 +125,7 @@ final class AnswerDesk: ObservableObject {
     @Published private(set) var current: AnswerModel
     @Published var pinned = false
     let history: AnswerHistory
-    var paste: (String) -> Void = { _ in }
+    var paste: (AnswerCopy) -> Void = { _ in }
     var close: () -> Void = {}
     var openSettings: () -> Void = {}
     /// The chat not started yet.
@@ -204,14 +204,16 @@ final class AnswerDesk: ObservableObject {
         if !current.decline() { remove(current) }
     }
 
-    func pasteAnswer() {
+    /// `plain`: its words alone, for a place that shouldn't take its look.
+    func pasteAnswer(plain: Bool = false) {
         guard current.canUse else { return NSSound.beep() }
-        paste(current.plainAnswer)
+        let answer = current.copyableAnswer
+        paste(plain ? AnswerCopy(answer.plain, markdown: false) : answer)
     }
 
     func copyAnswer() {
         guard current.canUse else { return NSSound.beep() }
-        current.copy(current.plainAnswer)
+        current.copy(current.copyableAnswer)
         if !pinned { close() }
     }
 }
@@ -325,8 +327,12 @@ final class AnswerWindow {
 
     /// Pictures, files and long texts go along with the question; other text goes into it.
     private func pasteIn() {
-        if let load = AnswerAttachment.pasted(.general) {
-            return model.attach(load)
+        // In a question being changed there's only room for words.
+        if model.typesEdit { _ = NSApp.sendAction(#selector(NSTextView.pasteAsPlainText(_:)), to: panel.firstResponder, from: nil); return }
+        if let pasted = AnswerAttachment.pasted(.general, longText: model.pageMissing ? 80 : AnswerAttachment.longText) {
+            pasted.links.forEach { model.attach($0) }
+            if let load = pasted.load { model.attach(load) }
+            return
         }
         if !(panel.firstResponder is NSTextView), let field = Self.field(in: panel.contentView) { panel.makeFirstResponder(field) }
         NSApp.sendAction(#selector(NSTextView.pasteAsPlainText(_:)), to: panel.firstResponder, from: nil)
@@ -381,6 +387,12 @@ final class AnswerWindow {
             desk.togglePin(model)
             return true
         }
+        // Larger or smaller words. + is ⇧= on most keyboards, and a key of its own beside the digits.
+        if flags == .command || flags == [.command, .shift], let size = Self.textSize(for: chars, from: access.settings.aiTextSize) {
+            access.settings.aiTextSize = size
+            reader.showTextSize()
+            return true
+        }
         // The chat just removed, while Undo is offered and nothing was typed since.
         if flags == .command, chars == "z", desk.history.removed != nil, !model.hasQuestion || desk.typesQuery, desk.undoRemove() { return true }
         if desk.isSearching, desk.typesQuery {
@@ -396,7 +408,31 @@ final class AnswerWindow {
             }
             guard flags == .command, ["n", "p", "w", "f"].contains(chars) else { return EditCommands.perform(event) }
         }
-        if let prompts = model.prompts, flags.isEmpty {
+        // A question being changed: Return asks it anew, Esc leaves all as it was.
+        if model.editing != nil {
+            if event.keyCode == 53 {
+                model.cancelEdit()
+                desk.focusField()
+                return true
+            }
+            // The text it's about has lines of its own: there ⌘Return asks.
+            if model.typesEdit, isReturn, model.editing?.inText == true, !flags.contains(.command) { return false }
+            if model.typesEdit, isReturn {
+                if flags == .shift || flags == .option { editor?.insertNewlineIgnoringFieldEditor(nil) } else {
+                    model.sendEdit()
+                    desk.focusField()
+                }
+                return true
+            }
+            // From the question to the text it's about, and back.
+            if event.keyCode == 48, model.editing?.text != nil {
+                model.editing?.inText.toggle()
+                return true
+            }
+            // They move the cursor in it.
+            if model.typesEdit, [125, 126].contains(event.keyCode) { return false }
+        }
+        if let prompts = model.prompts, flags.isEmpty, !model.typesEdit {
             switch event.keyCode {
             case 53: model.field = ""; return true
             case 125 where !prompts.isEmpty: model.promptIndex = min(model.promptIndex + 1, prompts.count - 1); return true
@@ -417,8 +453,13 @@ final class AnswerWindow {
                 if Date().timeIntervalSince(model.consentShown) > 0.6 { model.agree() }
             } else if flags == .command {
                 desk.pasteAnswer()
+            } else if flags == [.command, .shift] {
+                desk.pasteAnswer(plain: true)
             } else if flags == .shift || flags == .option, let editor {
                 editor.insertNewlineIgnoringFieldEditor(nil)
+            } else if !model.hasQuestion, model.quote != nil || !model.attachments.isEmpty {
+                // Nothing to ask yet about the part picked, or only a page that couldn't be read.
+                NSSound.beep()
             } else if !model.hasQuestion {
                 // While an answer is coming there's nothing to copy yet, and nothing was typed.
                 if !model.working, !model.isNew { desk.copyAnswer() }
@@ -451,8 +492,12 @@ final class AnswerWindow {
             case "f":
                 if desk.isSearching { desk.endSearch() } else { desk.isSearching = true }
                 return true
-            // With nothing typed to take back, the chat just removed.
-            case "z" where !model.hasQuestion && desk.undoRemove(): return true
+            // With nothing typed to take back, the chat just removed, or what a changed question replaced.
+            case "z" where !model.hasQuestion && !model.typesEdit && (desk.undoRemove() || model.undoEdit()): return true
+            case "e":
+                guard let last = model.lastQuestion else { NSSound.beep(); return true }
+                model.edit(last)
+                return true
             case "n":
                 desk.isSearching = false
                 desk.newChat()
@@ -467,11 +512,20 @@ final class AnswerWindow {
             }
         }
         // Typing goes to the field, wherever the last click left the cursor.
-        if editor == nil, flags.isSubset(of: .shift), !chars.isEmpty, let field = Self.field(in: panel.contentView) {
+        if editor == nil, flags.isSubset(of: .shift), !chars.isEmpty, model.editing == nil, let field = Self.field(in: panel.contentView) {
             panel.makeFirstResponder(field)
             field.currentEditor()?.selectedRange = NSRange(location: (field.stringValue as NSString).length, length: 0)
         }
         return false
+    }
+
+    private static func textSize(for chars: String, from size: AITextSize) -> AITextSize? {
+        switch chars {
+        case "+", "=": size.step(1)
+        case "-", "_": size.step(-1)
+        case "0": .standard
+        default: nil
+        }
     }
 
     /// Focused at once rather than through SwiftUI, or the first letter would be lost.
@@ -487,9 +541,21 @@ final class AnswerWindow {
 final class AnswerReader: ObservableObject {
     let focus = PanelFocus()
     @Published var focusRequest = 0
+    let picked = PickedWords()
     /// Pages to scroll by, on or back.
     let pages = PassthroughSubject<Double, Never>()
     func turnPage(_ pages: Double) { self.pages.send(pages) }
+
+    /// The size of the words is told for a moment after it was changed, also when it can't go further.
+    @Published private(set) var tellsTextSize = false
+    private var untell: DispatchWorkItem?
+    func showTextSize() {
+        untell?.cancel()
+        tellsTextSize = true
+        let work = DispatchWorkItem { [weak self] in self?.tellsTextSize = false }
+        untell = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.1, execute: work)
+    }
 }
 
 // MARK: - View
@@ -690,11 +756,12 @@ struct AnswerView: View {
     var body: some View {
         VStack(spacing: 8) {
             AnswerHeader(desk: desk, model: model, access: access, settings: settings)
-            if !model.isChat { AnswerSource(request: model.request, line: model.subjectLine, store: access.store).allowsHitTesting(false) }
+            // Over the answer it's told by the question itself.
+            if !model.isChat, model.asksConsent { AnswerSource(request: model.request, line: model.subjectLine, store: access.store) }
             if model.asksConsent {
                 consent
             } else {
-                if model.isNew { AnswerStart(model: model, access: access) { desk.openSettings() } } else { AnswerThread(model: model, reader: reader) }
+                if model.isNew { AnswerStart(model: model, access: access) { desk.openSettings() } } else { AnswerThread(model: model, reader: reader, scale: scale).environment(\.pickedWords, reader.picked) }
                 footer
             }
         }
@@ -708,6 +775,16 @@ struct AnswerView: View {
             }
         }
         .animation(.easeOut(duration: 0.15), value: dropping.value)
+        .overlay(alignment: .top) {
+            if reader.tellsTextSize {
+                Text(settings.aiTextSize == .largest ? "Text \(settings.aiTextSize.percent), the largest" : settings.aiTextSize == .smallest ? "Text \(settings.aiTextSize.percent), the smallest" : "Text \(settings.aiTextSize.percent)")
+                    .font(.system(size: 12, weight: .semibold)).monospacedDigit().padding(.horizontal, 13).frame(height: 28)
+                    .background(RaisedFill(shape: Capsule(), dark: 0.16)).background(PanelBacking().clipShape(Capsule()))
+                    .padding(.top, 50).allowsHitTesting(false).transition(.opacity)
+            }
+        }
+        .animation(.easeOut(duration: 0.15), value: reader.tellsTextSize)
+        .overlay { PickedBar(picked: reader.picked, model: model) { desk.focusField() } }
         .onDrop(of: [ClipDrag.type, .fileURL, .image, .plainText], isTargeted: $dropping.value, perform: take)
         // Walking through the chats found, the cursor stays with the search.
         .onAppear { if !desk.isSearching { DispatchQueue.main.async { typing = true } } }
@@ -737,6 +814,8 @@ struct AnswerView: View {
         return true
     }
 
+    private var scale: Double { settings.aiTextSize.scale }
+
     private var consent: some View {
         VStack(spacing: 8) {
             Spacer()
@@ -747,6 +826,9 @@ struct AnswerView: View {
                 .fixedSize(horizontal: false, vertical: true).frame(maxWidth: 340)
             HStack(spacing: 6) {
                 PanelEnding(button: PanelButton(id: "agree", title: "Send") { model.agree() }, prominent: true, focus: reader.focus).fixedSize()
+                if access.onDevice == .ready {
+                    PanelEnding(button: PanelButton(id: "mac", title: "Keep on This Mac") { model.keepOnMac() }, prominent: false, focus: reader.focus).fixedSize()
+                }
                 PanelEnding(button: PanelButton(id: "decline", title: "Not Now") { desk.decline() }, prominent: false, focus: reader.focus).fixedSize()
             }
             .padding(.top, 8)
@@ -758,7 +840,13 @@ struct AnswerView: View {
         VStack(alignment: .leading, spacing: 10) {
             if let refusal = model.refusal {
                 Label(refusal, systemImage: "exclamationmark.circle").font(.system(size: 12)).foregroundStyle(.secondary).padding(.leading, 8)
-            } else if !model.isNew || model.attachments.contains(where: { $0.jpeg != nil }) {
+            } else if model.pageMissing {
+                // In the place of the questions, which can't be asked of it.
+                HStack(spacing: 6) {
+                    SuggestionChip(title: "Try Again") { model.readAgain() }
+                    SuggestionChip(title: "Open in Browser") { model.missingPages.forEach { NSWorkspace.shared.open($0) } }
+                }
+            } else if model.offersAsks {
                 // In a narrow window the last ones give way.
                 ViewThatFits(in: .horizontal) {
                     suggestions(model.suggestions)
@@ -795,18 +883,22 @@ struct AnswerView: View {
 
     private var prompt: String {
         guard access.canAsk else { return "Set up AI in Settings to ask" }
-        if !model.attachments.isEmpty { return "Ask about it, or just press Return…" }
+        if model.pageMissing { return "Paste the page's text to ask about it…" }
+        if model.quote != nil { return "Ask about this part…" }
+        if model.attachments.contains(where: \.isReadable) { return "Ask about it, or just press Return…" }
         return model.isNew ? settings.aiPrompts.isEmpty ? "Ask anything…" : "Ask anything, or / for your prompts…" : model.isChat ? "Ask a follow-up…" : "Ask anything about \(model.noun)…"
     }
 
     private var field: some View {
         let shape = RoundedRectangle(cornerRadius: 17, style: .continuous)
         return VStack(alignment: .leading, spacing: 0) {
+            if let quote = model.quote { QuotedPart(words: quote) { model.quote = nil } }
             if !model.attachments.isEmpty || model.attaching > 0 {
                 ScrollView(.horizontal) {
                     HStack(spacing: 8) {
                         ForEach(model.attachments) { item in AttachmentTile(attachment: item) { model.detach(item) } }
-                        if model.attaching > 0 { ProgressView().controlSize(.small).frame(width: 48, height: 48) }
+                        // A link shows by itself that it's being read.
+                        if model.attaching > model.attachments.count(where: \.isReading) { ProgressView().controlSize(.small).frame(width: 48, height: 48) }
                     }
                         .padding(.top, 8).padding(.trailing, 8)
                 }
@@ -826,11 +918,12 @@ struct AnswerView: View {
         HStack(alignment: .bottom, spacing: 6) {
             AttachMenu(model: model, store: access.store, prompts: settings.aiPrompts, returned: desk.focusField).frame(height: 34).disabled(!access.canAsk)
             TextField(prompt, text: $model.field, axis: .vertical)
-                .textFieldStyle(.plain).tint(.brand).font(.system(size: 13)).lineLimit(1...5).focused($typing)
+                .textFieldStyle(.plain).tint(.brand).font(.system(size: 13 * scale)).lineLimit(1...5).focused($typing)
                 .disabled(!access.canAsk)
                 // In a low window the answer gives way, not the lines being typed.
                 .fixedSize(horizontal: false, vertical: true)
-                .padding(.vertical, 9)
+                // One line stays as high as the buttons beside it, whatever the size of the words.
+                .padding(.vertical, max(5, 9 - (scale - 1) * 8))
             // One place for both, so nothing moves: stops an answer, sends what's typed.
             let stops = model.working && isBlank
             Button { stops ? model.stop() : model.submit() } label: {
@@ -970,7 +1063,7 @@ private struct AnswerButtons: View {
     var body: some View {
         Group {
             PanelBarButton(title: "Copy", key: focus.showsKeys ? "C" : nil, help: "Copy the answer and keep it as a clip (⌘C)") { desk.copyAnswer() }
-            PanelBarButton(title: "Paste", key: "⌘↩", prominent: true, help: "Paste into the app (⌘Return)") { desk.pasteAnswer() }
+            PanelBarButton(title: "Paste", key: "⌘↩", prominent: true, help: "Paste into the app (⌘Return, ⇧⌘Return without formatting)") { desk.pasteAnswer() }
         }
         .disabled(!model.canUse)
     }
@@ -988,15 +1081,25 @@ private struct AnswerSource: View {
             Text(line).lineLimit(1).truncationMode(.tail)
             Spacer(minLength: 0)
         }
+        // The window is moved by it; only the arrow is a button.
+        .allowsHitTesting(false)
+        .padding(.trailing, request.link == nil ? 0 : 26)
+        .overlay(alignment: .trailing) {
+            if let link = request.link {
+                QuietButton(symbol: "arrow.up.right", help: "Open in the browser") { NSWorkspace.shared.open(link) }.padding(.trailing, -6)
+            }
+        }
         .font(.system(size: 12)).foregroundStyle(.secondary)
         .padding(.horizontal, 8).frame(height: 24)
         .padding(.bottom, 8)
         .overlay(alignment: .bottom) { Rectangle().fill(Color.primary.opacity(0.09)).frame(height: 1).padding(.horizontal, 8) }
-        .accessibilityElement(children: .combine)
+        .accessibilityElement(children: .contain)
     }
 
     @ViewBuilder private var mark: some View {
-        if request.items.count == 1, let item = request.items.first, item.isImage, let url = store.pictureURL(for: item),
+        if let link = request.link {
+            SiteIcon(link: link, size: 16)
+        } else if request.items.count == 1, let item = request.items.first, item.isImage, let url = store.pictureURL(for: item),
            let picture = FileThumbnails.image(at: url.path, maxPixels: 120) {
             Image(nsImage: picture).resizable().aspectRatio(contentMode: .fill).frame(width: 30, height: 22)
                 .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
@@ -1014,12 +1117,18 @@ private struct AnswerSource: View {
 private struct AnswerThread: View {
     @ObservedObject var model: AnswerModel
     let reader: AnswerReader
+    let scale: Double
+    /// How far down the conversation was when its words changed size: what was being read stays in sight.
+    @StateObject private var keeps = ViewState<Double?>(nil)
     @StateObject private var position = ViewState(ScrollPosition(edge: .top))
     @StateObject private var place = ViewState(Place())
     /// Where the last question is, from the top of the conversation.
     @StateObject private var questionTop = ViewState(CGFloat(0))
     /// The newest answer is being kept in sight; until the user scrolls.
     @StateObject private var following = ViewState(false)
+    /// The question being changed that was brought into view.
+    @StateObject private var shownEdit = ViewState<UUID?>(nil)
+    @Environment(\.pickedWords) private var picked
 
     private struct Place: Equatable {
         var offset: CGFloat = 0, page: CGFloat = 0, height: CGFloat = 0
@@ -1030,11 +1139,13 @@ private struct AnswerThread: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 12) {
-                ForEach(model.turns) { turn in
-                    row(turn, last: turn.id == model.turns.last?.id)
+                let edited = model.editing.flatMap { editing in model.turns.firstIndex { $0.id == editing.id } } ?? .max
+                ForEach(Array(model.turns.enumerated()), id: \.element.id) { i, turn in
+                    // What gives way to the new answer is dimmed while the question is changed.
+                    row(turn, last: turn.id == model.turns.last?.id, isEdited: i == edited, fades: i >= edited, gone: i > edited)
                 }
                 // Typed meanwhile: they go out one by one.
-                ForEach(model.queued) { bubble($0).opacity(0.45) }
+                ForEach(model.queued) { bubble($0).opacity(0.45).frame(maxWidth: .infinity, alignment: .trailing) }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, 8).padding(.vertical, 6)
@@ -1046,9 +1157,14 @@ private struct AnswerThread: View {
         .scrollIndicators(.never)
         .scrollPosition($position.value)
         .onScrollGeometryChange(for: Place.self) { Place(offset: $0.contentOffset.y, page: $0.containerSize.height, height: $0.contentSize.height) } action: { _, new in
+            if new.offset != place.value.offset || new.page != place.value.page { picked?.clear() }
             let grew = new.height != place.value.height || new.page != place.value.page
             place.value = new
-            if grew { follow() }
+            if grew, let share = keeps.value {
+                keeps.value = nil
+                let y = min(max(share * new.height, 0), max(new.height - new.page, 0))
+                DispatchQueue.main.async { position.value.scrollTo(y: y) }
+            } else if grew { follow() }
         }
         .onScrollPhaseChange { _, phase in if phase == .interacting || phase == .tracking { following.value = false } }
         // It fades out only at an edge with more past it, so the first and last lines are never dimmed.
@@ -1066,20 +1182,50 @@ private struct AnswerThread: View {
             let y = min(max(here.offset + here.page * 0.85 * pages, 0), max(here.height - here.page, 0))
             withAnimation(.easeOut(duration: 0.18)) { position.value.scrollTo(y: y) }
         }
+        .onChange(of: scale) {
+            // While the newest answer is followed, it stays followed.
+            if !following.value, place.value.height > 0 { keeps.value = place.value.offset / place.value.height }
+        }
         .onAppear { following.value = model.turns.count > 1 }
+        .onChange(of: model.editing?.id) {
+            following.value = false
+            shownEdit.value = nil
+            picked?.clear()
+        }
         .onChange(of: model.turns.last?.id) {
             following.value = model.turns.count > 1
             if following.value { follow() } else { position.value.scrollTo(edge: .top) }
         }
     }
 
-    @ViewBuilder private func row(_ turn: AnswerModel.Turn, last: Bool) -> some View {
-        if turn.question != nil || !turn.attachments.isEmpty {
-            bubble(turn)
+    @ViewBuilder private func row(_ turn: AnswerModel.Turn, last: Bool, isEdited: Bool, fades: Bool, gone: Bool) -> some View {
+        if model.asked(turn) != nil || !turn.attachments.isEmpty {
+            Group {
+                if isEdited {
+                    QuestionEdit(model: model, turn: turn, scale: scale)
+                        // The question may be out of sight, over a long answer or half past the edge: it comes into view.
+                        .onGeometryChange(for: CGRect.self) { $0.frame(in: .named("thread")) } action: { old, new in
+                            // Once as it opens and as it grows, not while the user scrolls.
+                            guard shownEdit.value != turn.id || old.height != new.height else { return }
+                            shownEdit.value = turn.id
+                            guard new.minY < place.value.offset + 6 || new.maxY > place.value.offset + place.value.page - 20 else { return }
+                            // Not where `follow` stops: going there again, after AppKit scrolled along with a selection, does nothing.
+                            let y = max(new.minY - 8, 0)
+                            DispatchQueue.main.async { position.value.scrollTo(y: y) }
+                        }
+                } else {
+                    AskedQuestion(canEdit: model.asked(turn) != nil && !model.working && model.canType, copy: model.asked(turn) == nil ? nil : { model.copyQuestion(turn) }) { model.edit(turn) } question: { bubble(turn) }
+                        .opacity(gone ? 0.35 : 1)
+                }
+            }
                 .onGeometryChange(for: CGFloat.self) { $0.frame(in: .named("thread")).minY } action: { if last { questionTop.value = $0 } }
         }
+        said(turn, last: last).opacity(fades ? 0.35 : 1).allowsHitTesting(!fades)
+    }
+
+    @ViewBuilder private func said(_ turn: AnswerModel.Turn, last: Bool) -> some View {
         if last, model.working {
-            if model.writing { LiveAnswer(live: model.live, markdown: model.isMarkdown(turn)) } else {
+            if model.writing { LiveAnswer(live: model.live, markdown: model.isMarkdown(turn), scale: scale) } else {
                 AIWaiting()
                 SlowAnswer(live: model.live, model: model)
             }
@@ -1091,24 +1237,30 @@ private struct AnswerThread: View {
                 Button("Ask Again") { model.askAgain() }.buttonStyle(SettingsButtonStyle())
             }
         } else {
-            AnswerDone(turn: turn, last: last, model: model)
+            AnswerDone(turn: turn, last: last, model: model, scale: scale)
         }
     }
 
     private func bubble(_ turn: AnswerModel.Turn) -> some View {
         VStack(alignment: .trailing, spacing: 5) {
-            if !turn.attachments.isEmpty {
-                HStack(spacing: 6) { ForEach(turn.attachments.prefix(4)) { AttachmentTile(attachment: $0, height: 84) } }
-            }
-            if let question = turn.question {
-                Text(question).font(.system(size: 12.5, weight: .medium)).textSelection(.enabled)
+            if model.opens(turn) { AskedMaterial(model: model, scale: scale) }
+            AskedAttachments(all: turn.attachments, scale: scale)
+            if let question = model.asked(turn) {
+                VStack(alignment: .leading, spacing: 4) {
+                    if let quote = turn.quote {
+                        Text(quote.split(whereSeparator: \.isWhitespace).joined(separator: " ")).font(.system(size: 11.5 * scale)).foregroundStyle(.secondary).lineLimit(1).truncationMode(.tail)
+                            .padding(.leading, 8)
+                            .overlay(alignment: .leading) { Capsule().fill(Color.primary.opacity(0.22)).frame(width: 2) }
+                            .help(quote)
+                    }
+                    Text(question).font(.system(size: 12.5 * scale, weight: .medium)).textSelection(.enabled)
+                }
                     .padding(.horizontal, 13).padding(.vertical, 6)
                     // Quiet and without colour: only the field wears AI's.
                     .background(RoundedRectangle(cornerRadius: 15, style: .continuous).fill(Color.primary.opacity(0.08)))
-                    .frame(maxWidth: 380, alignment: .trailing)
+                    .frame(maxWidth: 380 * scale, alignment: .trailing)
             }
         }
-        .frame(maxWidth: .infinity, alignment: .trailing)
     }
 
     /// Scrolls along with a later answer, but never past its question, so it's read from its start.
@@ -1127,6 +1279,7 @@ private struct AnswerThread: View {
                 .fixedSize(horizontal: false, vertical: true)
             HStack(spacing: 6) {
                 Button("Try Again") { model.retry() }
+                if let page = model.unreadPage { Button("Open in Browser") { NSWorkspace.shared.open(page) } }
                 if let service = model.offersKey { Button("Use \(service.title)") { model.retry(withKey: true) } }
                 if model.offersMac { Button("Answer on This Mac") { model.answerHere() } }
             }
@@ -1136,19 +1289,201 @@ private struct AnswerThread: View {
     }
 }
 
+/// A question, with a pencil beside it under the pointer. Its room is always there, so nothing moves.
+private struct AskedQuestion<Question: View>: View {
+    let canEdit: Bool
+    var copy: (() -> Void)?
+    let edit: () -> Void
+    @ViewBuilder let question: Question
+    @StateObject private var hovering = ViewState(false)
+    @StateObject private var copied = ViewState(false)
+
+    var body: some View {
+        // Beside the question, which is under what it's about.
+        HStack(alignment: .bottom, spacing: 0) {
+            QuietButton(symbol: copied.value ? "checkmark" : "doc.on.doc", help: "Copy this question") {
+                copy?()
+                copied.value = true
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { copied.value = false }
+            }
+            .opacity(copy != nil && hovering.value ? 1 : 0).allowsHitTesting(copy != nil && hovering.value).accessibilityHidden(copy == nil)
+            QuietButton(symbol: "pencil", help: "Edit this question (⌘E for the last one)", action: edit)
+                .opacity(canEdit && hovering.value ? 1 : 0).allowsHitTesting(canEdit && hovering.value).accessibilityHidden(!canEdit).padding(.trailing, 4)
+            question
+        }
+        .contentShape(Rectangle())
+        .onHover { hovering.value = $0 }
+        .animation(.easeOut(duration: 0.12), value: hovering.value)
+        .frame(maxWidth: .infinity, alignment: .trailing)
+    }
+}
+
+/// What went along with a question: texts as cards that open, the rest side by side.
+private struct AskedAttachments: View {
+    let all: [AnswerAttachment]
+    let scale: Double
+
+    private func words(_ one: AnswerAttachment) -> String? { if case .text(let text) = one.content { text } else { nil } }
+
+    var body: some View {
+        let others = all.filter { words($0) == nil }
+        if !others.isEmpty { HStack(spacing: 6) { ForEach(others.prefix(4)) { AttachmentTile(attachment: $0, height: 84) } } }
+        ForEach(all.filter { words($0) != nil }) { AskedText(text: words($0) ?? "", scale: scale) }
+    }
+}
+
+/// A question being changed, in its own place.
+private struct QuestionEdit: View {
+    @ObservedObject var model: AnswerModel
+    let turn: AnswerModel.Turn
+    let scale: Double
+    private enum Place { case text, words }
+    @FocusState private var place: Place?
+    private var typing: Bool { place != nil }
+
+    private var text: Binding<String> { Binding { model.editing?.text ?? "" } set: { model.editing?.text = $0 } }
+    private var words: Binding<String> { Binding { model.editing?.words ?? "" } set: { model.editing?.words = $0 } }
+    private var isEmpty: Bool { words.wrappedValue.allSatisfy(\.isWhitespace) || model.editing?.text?.allSatisfy(\.isWhitespace) == true }
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: 15, style: .continuous)
+        VStack(alignment: .trailing, spacing: 5) {
+            let editsText = model.editing?.text != nil
+            if model.opens(turn), !editsText { AskedMaterial(model: model, scale: scale) }
+            AskedAttachments(all: turn.attachments.filter { if case .text = $0.content { !editsText || model.opens(turn) } else { true } }, scale: scale)
+            VStack(alignment: .leading, spacing: 6) {
+                if let text = model.editing?.text {
+                    Text("Text").font(.system(size: 11, weight: .medium)).foregroundStyle(.secondary)
+                    TextEditor(text: self.text).textEditorStyle(.plain).scrollContentBackground(.hidden).scrollIndicators(.never).tint(.brand)
+                        .font(.system(size: 12.5 * scale)).focused($place, equals: .text)
+                        // The editor's own margin, so its words are in line with the question's.
+                        .padding(.leading, -5)
+                        .frame(height: min(max(AskedText.height(text + " ", size: 12.5 * scale, width: 400 * scale), 18 * scale) + 4, 150 * scale))
+                        .accessibilityLabel("Text it's about")
+                    Rectangle().fill(Color.primary.opacity(0.09)).frame(height: 1)
+                    Text("Question").font(.system(size: 11, weight: .medium)).foregroundStyle(.secondary)
+                }
+                TextField("", text: words, axis: .vertical).textFieldStyle(.plain).tint(.brand).labelsHidden()
+                    .font(.system(size: 13 * scale)).lineLimit(1...8).focused($place, equals: .words).fixedSize(horizontal: false, vertical: true)
+                HStack(spacing: 6) {
+                    Text("Replaces what follows").font(.system(size: 11)).foregroundStyle(.secondary).help("⌘Z brings it back")
+                    Spacer(minLength: 0)
+                    SuggestionChip(title: "Cancel") { model.cancelEdit() }.help("Leave it as it was (Esc)")
+                    Button { model.sendEdit() } label: {
+                        Image(systemName: "arrow.up").font(.system(size: 11, weight: .bold)).foregroundStyle(isEmpty ? Color.brandFill : .white)
+                            .frame(width: 24, height: 24).background(Circle().fill(Color.brandFill.opacity(isEmpty ? 0.2 : 1)))
+                    }
+                    .buttonStyle(.plain).focusable(false).disabled(isEmpty).help(model.editing?.inText == true ? "Ask again with these words (⌘Return)" : "Ask again with these words (Return)").accessibilityLabel("Ask")
+                }
+            }
+            .padding(.leading, 13).padding(.trailing, 7).padding(.top, 9).padding(.bottom, 6)
+            .background(shape.fill(Color.field))
+            .aiRim(shape, glow: typing ? 0.38 : 0)
+            .frame(maxWidth: 440 * scale)
+        }
+        .frame(maxWidth: .infinity, alignment: .trailing)
+        .onAppear { DispatchQueue.main.async { place = .words } }
+        .onChange(of: place) {
+            model.typesEdit = place != nil
+            // At the end, not with all of it selected: one key would take the question away.
+            if place == .words {
+                DispatchQueue.main.async {
+                    guard let editor = NSApp.windows.lazy.filter({ $0 is AnswerPanel }).compactMap({ $0.firstResponder as? NSTextView }).first(where: { $0.isFieldEditor && $0.string == words.wrappedValue }) else { return }
+                    editor.setSelectedRange(NSRange(location: (editor.string as NSString).length, length: 0))
+                }
+            }
+            if let place, model.editing != nil, model.editing?.inText != (place == .text) { model.editing?.inText = place == .text }
+        }
+        .onChange(of: model.editing?.inText) { if let inText = model.editing?.inText { place = inText ? .text : .words } }
+        .onDisappear { model.typesEdit = false }
+    }
+}
+
+/// The part of an answer a question is about, over the field.
+private struct QuotedPart: View {
+    let words: String
+    let remove: () -> Void
+
+    var body: some View {
+        HStack(alignment: .center, spacing: 8) {
+            Text(words.split(whereSeparator: \.isWhitespace).joined(separator: " ")).font(.system(size: 12)).foregroundStyle(.secondary)
+                .lineLimit(2).multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
+                .padding(.leading, 10)
+                .overlay(alignment: .leading) { Capsule().fill(Color.primary.opacity(0.22)).frame(width: 2.5) }
+            Spacer(minLength: 0)
+            QuietButton(symbol: "xmark", help: "Ask about all of it instead", action: remove)
+        }
+        .padding(.leading, 6).padding(.top, 8)
+        .accessibilityElement(children: .contain).accessibilityLabel("About this part")
+    }
+}
+
+/// Under words picked in an answer: ask about them, or copy them. There only while they are.
+private struct PickedBar: View {
+    @ObservedObject var picked: PickedWords
+    let model: AnswerModel
+    let focusField: () -> Void
+    private static let size = CGSize(width: 186, height: 32)
+
+    private func middle(_ words: CGRect, in height: CGFloat) -> CGFloat {
+        let lowest = height - 108 - Self.size.height / 2, below = words.maxY + 6 + Self.size.height / 2
+        // Of a long part that fills the window, over its end.
+        return below <= lowest ? below : max(words.minY - 6 - Self.size.height / 2, words.minY < 90 ? lowest : 0)
+    }
+
+    var body: some View {
+        GeometryReader { space in
+            let frame = space.frame(in: .global)
+            if let pick = picked.pick, model.canType {
+                HStack(spacing: 0) {
+                    Button {
+                        model.quote = pick.words
+                        picked.clear()
+                        focusField()
+                    } label: {
+                        HStack(spacing: 5) {
+                            AISymbol(size: 11)
+                            Text("Ask about this")
+                        }
+                        .frame(width: 126, height: Self.size.height).contentShape(Rectangle())
+                    }
+                    Rectangle().fill(Color.primary.opacity(0.1)).frame(width: 1, height: 16)
+                    Button {
+                        model.copy(AnswerCopy(pick.words, markdown: false))
+                        picked.clear()
+                    } label: { Text("Copy").frame(maxWidth: .infinity).frame(height: Self.size.height).contentShape(Rectangle()) }
+                }
+                .font(.system(size: 12.5, weight: .medium)).buttonStyle(.plain).focusable(false)
+                .frame(width: Self.size.width, height: Self.size.height)
+                .background(RaisedFill(shape: Capsule(), dark: 0.16)).background(PanelBacking().clipShape(Capsule()))
+                .overlay(Capsule().strokeBorder(Color.primary.opacity(0.1), lineWidth: 0.5))
+                .shadow(color: .black.opacity(0.14), radius: 8, y: 3)
+                // Below the words, or above them where the field is in the way; never past the window's sides.
+                .position(x: min(max(pick.place.midX - frame.minX, Self.size.width / 2 + 12), space.size.width - Self.size.width / 2 - 12),
+                          y: middle(pick.place.offsetBy(dx: 0, dy: -frame.minY), in: space.size.height))
+                .transition(.opacity)
+            }
+        }
+        .animation(.easeOut(duration: 0.12), value: picked.pick == nil)
+    }
+}
+
 /// Said when a service keeps the user waiting, with a way out.
 private struct SlowAnswer: View {
     @ObservedObject var live: AnswerText
     let model: AnswerModel
 
     var body: some View {
-        if live.waited > 0 {
+        if live.isReading {
+            Text("Reading the page…").font(.system(size: 13)).foregroundStyle(.secondary).transition(.opacity)
+        } else if live.waited > 0 {
             VStack(alignment: .leading, spacing: 9) {
                 Text("\(model.source == "On this Mac" ? "This Mac" : model.source) is taking longer than usual · \(live.waited) s")
                     .font(.system(size: 13)).monospacedDigit().foregroundStyle(.secondary)
                 HStack(spacing: 6) {
                     if model.offersFast { Button("Switch to Fast") { model.useFast() }.help("From now on. Pick Thorough again under the name at the top") }
                     if model.offersMac { Button("Answer on This Mac") { model.answerHere() } }
+                    if let service = model.offersReader { Button("Use \(service.title)") { model.readWithService() } }
                 }
                 .buttonStyle(SettingsButtonStyle())
             }
@@ -1163,6 +1498,7 @@ private struct AnswerDone: View {
     let turn: AnswerModel.Turn
     let last: Bool
     let model: AnswerModel
+    let scale: Double
     @StateObject private var hovering = ViewState(false)
     @StateObject private var copied = ViewState(false)
 
@@ -1170,20 +1506,19 @@ private struct AnswerDone: View {
         VStack(alignment: .leading, spacing: 3) {
             if turn.isAside {
                 // Quieter than the text itself, which is what Paste and Copy take.
-                HStack(alignment: .firstTextBaseline, spacing: 8) {
-                    AISymbol(size: 11)
-                    Text(turn.answer).font(.system(size: 13)).lineSpacing(3).foregroundStyle(.secondary).textSelection(.enabled)
-                        .fixedSize(horizontal: false, vertical: true)
+                HStack(alignment: .top, spacing: 8) {
+                    AISymbol(size: 11 * scale).frame(height: 17 * scale)
+                    AnswerWords(text: turn.answer, markdown: true, scale: scale * 13 / 14, quiet: true) { model.copy($0) }.equatable()
                 }
                 .padding(.horizontal, 12).padding(.vertical, 8)
                 .background(RoundedRectangle(cornerRadius: 13, style: .continuous).fill(Color.primary.opacity(0.05)))
             } else {
-                AnswerWords(text: turn.answer, markdown: model.isMarkdown(turn)) { model.copy($0) }.equatable()
+                AnswerWords(text: turn.answer, markdown: model.isMarkdown(turn), scale: scale) { model.copy($0) }.equatable()
             }
             HStack(spacing: 0) {
                 if last || hovering.value {
                     QuietButton(symbol: copied.value ? "checkmark" : "doc.on.doc", help: "Copy this answer") {
-                        model.copy(model.plain(turn))
+                        model.copy(model.copyable(turn))
                         copied.value = true
                         DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { copied.value = false }
                     }
@@ -1204,6 +1539,7 @@ private struct AnswerDone: View {
 private struct LiveAnswer: View {
     @ObservedObject var live: AnswerText
     let markdown: Bool
+    let scale: Double
 
-    var body: some View { AnswerWords(text: live.text, markdown: markdown) { _ in } }
+    var body: some View { AnswerWords(text: live.text, markdown: markdown, scale: scale) { _ in } }
 }

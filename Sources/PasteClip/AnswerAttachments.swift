@@ -5,13 +5,33 @@ import UniformTypeIdentifiers
 
 /// Something sent along with a question: a picture, or a text too long for the field.
 struct AnswerAttachment: Identifiable, Codable {
-    enum Content: Codable { case picture(Data), text(String) }
+    enum Content: Codable { case picture(Data), text(String), page(Page) }
+    /// A link, and what was read behind it. With neither words nor a reason yet, it's being read.
+    struct Page: Codable {
+        let link: URL
+        var text: String?
+        var words = 0
+        var problem: String?
+    }
     var id = UUID()
     var name: String
     var content: Content
 
     var jpeg: Data? { if case .picture(let data) = content { data } else { nil } }
-    var text: String? { if case .text(let text) = content { text } else { nil } }
+    var page: Page? { if case .page(let page) = content { page } else { nil } }
+    /// As it goes to a model. Of a page that couldn't be read it's told so, or it makes one up from the address.
+    var text: String? {
+        switch content {
+        case .picture: nil
+        case .text(let text): text
+        case .page(let page):
+            page.text.map { [name, $0].joined(separator: "\n\n") }
+                ?? "(The page \(page.link.absoluteString) could not be read. Say so where it matters, and never guess what is on it.)"
+        }
+    }
+    var isReading: Bool { page.map { $0.text == nil && $0.problem == nil } ?? false }
+    /// Something to ask about, rather than a page that couldn't be read.
+    var isReadable: Bool { page.map { $0.text != nil } ?? true }
 
     // MARK: - The text in a picture
 
@@ -26,6 +46,12 @@ struct AnswerAttachment: Identifiable, Codable {
         if let task = Self.reading[id], let text = await task.value { return text }
         guard let jpeg else { return nil }
         return await Task.detached { await AIPicture.text(in: jpeg, languages: languages) }.value
+    }
+
+    /// A link before its page is read.
+    static func link(_ link: URL) -> AnswerAttachment {
+        let address = PageText.site(link) + (link.path().count > 1 ? link.path(percentEncoded: false) : "")
+        return AnswerAttachment(name: address, content: .page(Page(link: link)))
     }
 
     /// Text longer than this goes along as an attachment, or it would fill the field.
@@ -90,18 +116,25 @@ struct AnswerAttachment: Identifiable, Codable {
 
     /// What ⌘V should attach, made ready by the closure away from the main thread; nil in it for what
     /// can't be. Nil when it's ordinary text, which goes into the field. Each thing on the clipboard
-    /// counts: several clips from the shelf can be texts and pictures.
-    static func pasted(_ pasteboard: NSPasteboard) -> (@Sendable () async -> [Made])? {
+    /// counts: several clips from the shelf can be texts and pictures. A link is told apart, as its page is read.
+    static func pasted(_ pasteboard: NSPasteboard, longText: Int = longText) -> (links: [URL], load: (@Sendable () async -> [Made])?)? {
         enum Found { case file(URL), text(String), picture(Data) }
-        let found = (pasteboard.pasteboardItems ?? []).compactMap { item -> Found? in
+        var links: [URL] = []
+        let all = (pasteboard.pasteboardItems ?? []).compactMap { item -> Found? in
             // Finder names a file by its number on the disk, which tells nothing of its kind.
             if let url = item.string(forType: .fileURL).flatMap(NSURL.init(string:)) { return .file(url.filePathURL ?? url as URL) }
             if let text = item.string(forType: .string), !text.isEmpty { return .text(text) }
             return [NSPasteboard.PasteboardType.png, .tiff].lazy.compactMap { item.data(forType: $0) }.first.map { .picture($0) }
         }
+        let found = all.filter {
+            guard case .text(let text) = $0, let link = PageText.link(in: text) else { return true }
+            links.append(link)
+            return false
+        }
+        if found.isEmpty, !links.isEmpty { return (links, nil) }
         let texts = found.compactMap { if case .text(let text) = $0 { text } else { nil } }
-        if texts.count == found.count, texts.reduce(0, { $0 + $1.count }) <= longText { return nil }
-        return {
+        if links.isEmpty, texts.count == found.count, texts.reduce(0, { $0 + $1.count }) <= longText { return nil }
+        return (links, {
             var all: [Made] = []
             for one in found {
                 switch one {
@@ -112,7 +145,7 @@ struct AnswerAttachment: Identifiable, Codable {
             }
             // Something copied that is neither, such as a colour or a sound.
             return all.isEmpty ? [.failure(.kind)] : all
-        }
+        })
     }
 
     // MARK: - Small pictures of them
@@ -143,6 +176,8 @@ struct AttachmentTile: View {
             if let image = attachment.thumbnail {
                 Image(nsImage: image).resizable().aspectRatio(contentMode: .fill)
                     .frame(width: min(max(height * image.size.width / max(image.size.height, 1), height * 0.7), height * 2.2), height: height)
+            } else if let page = attachment.page {
+                PageTile(name: attachment.name, page: page, isReading: attachment.isReading, removable: remove != nil)
             } else {
                 HStack(spacing: 7) {
                     Image(systemName: "doc.text").font(.system(size: 13, weight: .medium)).foregroundStyle(.secondary)
@@ -165,8 +200,62 @@ struct AttachmentTile: View {
                 .offset(x: 4, y: -4)
             }
         }
-        .help(attachment.name)
+        .help(attachment.page.map { "\(attachment.name)\n\($0.link.absoluteString)" } ?? attachment.name)
         .accessibilityLabel(attachment.name)
+    }
+}
+
+/// The site's own icon, once it's known; until then, or with previews of links turned off, a globe.
+struct SiteIcon: View {
+    let link: URL
+    let size: CGFloat
+    @ObservedObject private var slot: LinkPreviews.Slot
+
+    init(link: URL, size: CGFloat) {
+        (self.link, self.size) = (link, size)
+        slot = LinkPreviews.shared.slot(for: link.absoluteString)
+    }
+
+    var body: some View {
+        if let icon = slot.preview?.icon {
+            Image(nsImage: icon).resizable().interpolation(.high).aspectRatio(contentMode: .fit).frame(width: size, height: size)
+                .clipShape(RoundedRectangle(cornerRadius: size * 0.24, style: .continuous))
+        } else {
+            Image(systemName: "globe").font(.system(size: size * 0.7, weight: .medium)).foregroundStyle(.secondary).frame(width: size, height: size)
+        }
+    }
+}
+
+/// A link beside the question: whose page it is, and whether it was read.
+private struct PageTile: View {
+    let name: String
+    let page: AnswerAttachment.Page
+    let isReading: Bool
+    let removable: Bool
+
+    private var detail: String {
+        if let problem = page.problem { return problem }
+        return isReading ? "Reading the page…" : page.words == 0 ? PageText.site(page.link) : "\(PageText.site(page.link)) · \(page.words.formatted()) words"
+    }
+
+    var body: some View {
+        HStack(spacing: 9) {
+            // One place for both, so the words don't move once it's read.
+            ZStack {
+                if isReading { ProgressView().controlSize(.small) } else if page.problem != nil {
+                    Image(systemName: "exclamationmark.circle").font(.system(size: 15, weight: .medium)).foregroundStyle(.secondary)
+                } else { SiteIcon(link: page.link, size: 24) }
+            }
+            .frame(width: 24, height: 24)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(name).font(.system(size: 12, weight: .semibold)).lineLimit(1).truncationMode(.tail)
+                Text(detail).font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(page.problem == nil ? 1 : 2)
+                    .multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .padding(.leading, 10).padding(.trailing, removable ? 20 : 12)
+        .frame(width: page.problem == nil ? nil : 285, alignment: .leading).frame(minWidth: 170, maxWidth: 285, alignment: .leading).frame(height: 48)
+        .background(Color.primary.opacity(0.07))
     }
 }
 
@@ -211,7 +300,7 @@ struct AttachMenu: View {
 
     static func recent(in store: ClipStore, count: Int) -> [ClipItem] { Array(store.items.lazy.filter(canAttach).prefix(count)) }
 
-    static func symbol(_ item: ClipItem) -> String { item.isImage ? "photo" : item.kind == .file ? "doc.text" : "text.alignleft" }
+    static func symbol(_ item: ClipItem) -> String { item.isImage ? "photo" : item.kind == .file ? "doc.text" : item.kind == .link ? "link" : "text.alignleft" }
 
     static func name(_ item: ClipItem, length: Int) -> String {
         if let title = item.title { return title }
@@ -260,7 +349,7 @@ struct AnswerStart: View {
             if access.canAsk {
                 VStack(spacing: 4) {
                     Text("Ask anything").font(.system(size: 16, weight: .semibold))
-                    Text("Paste a picture or text with ⌘V, drop a file, or start from a recent clip.")
+                    Text("Paste a link, a picture or text with ⌘V, or start from a recent clip.")
                         .font(.system(size: 12.5)).foregroundStyle(.secondary).multilineTextAlignment(.center)
                 }
                 if full {

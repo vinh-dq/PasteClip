@@ -32,6 +32,12 @@ public enum AnswerBlock: Equatable {
                     blocks.append(.table(even(([filled[0]] + filled.dropFirst(2)).map(cells))))
                     continue
                 }
+                // Or their whole answer.
+                let kind = line.dropFirst(3).trimmingCharacters(in: .whitespaces).lowercased()
+                if ["", "markdown", "md"].contains(kind), !filled.isEmpty, i <= lines.count, filled.allSatisfy(AnswerLine.isLaidOut) {
+                    words += code
+                    continue
+                }
                 blocks.append(.code(code.joined(separator: "\n"), language: line.dropFirst(3).trimmingCharacters(in: .whitespaces)))
                 continue
             }
@@ -63,7 +69,7 @@ public enum AnswerBlock: Equatable {
     public static func plain(_ answer: String) -> String {
         all(in: answer, markdown: true).map { block in
             switch block {
-            case .text(let text): text.components(separatedBy: "\n").map { bare(heading($0) ?? $0) }.joined(separator: "\n")
+            case .text(let text): AnswerLine.all(in: text).map(\.plain).joined(separator: "\n")
             case .code(let code, _): code
             case .table(let rows): tabbed(rows)
             }
@@ -104,5 +110,176 @@ public enum AnswerBlock: Equatable {
     private static func even(_ rows: [[String]]) -> [[String]] {
         let width = rows.map(\.count).max() ?? 0
         return rows.map { $0 + Array(repeating: "", count: width - $0.count) }
+    }
+}
+
+/// A line of an answer laid out by a model.
+public enum AnswerLine: Equatable {
+    case words(String)
+    case heading(String)
+    /// A point of a list: its mark as written (- or •, a number, ☐), and how deep it is in lists within lists.
+    case point(mark: String, depth: Int, String)
+    case empty
+
+    public static func all(in text: String) -> [AnswerLine] { text.components(separatedBy: "\n").compactMap(read) }
+
+    /// Nil for a line that only draws a rule.
+    static func read(_ line: String) -> AnswerLine? {
+        let words = line.drop { $0 == " " || $0 == "\t" }
+        guard !words.isEmpty else { return .empty }
+        if words.count > 2, words.allSatisfy({ $0 == "-" }) || words.allSatisfy({ $0 == "*" }) || words.allSatisfy({ $0 == "_" }) { return nil }
+        if let heading = AnswerBlock.heading(String(words)) { return .heading(heading) }
+        let depth = min(line.prefix(line.count - words.count).reduce(0) { $0 + ($1 == "\t" ? 4 : 1) } / 2, 2)
+        if let mark = words.first, "-*•◦–☐☑".contains(mark), words.dropFirst().first?.isWhitespace == true {
+            var rest = words.dropFirst().drop(while: \.isWhitespace), sign = "-*".contains(mark) ? "-" : "•"
+            if "☐☑".contains(mark) { sign = String(mark) }
+            // A task as Markdown writes it, or a box after the bullet.
+            for (box, drawn) in [("[ ] ", "☐"), ("[x] ", "☑"), ("[X] ", "☑"), ("☐ ", "☐"), ("☑ ", "☑")] where rest.hasPrefix(box) {
+                rest = rest.dropFirst(box.count)
+                sign = drawn
+            }
+            return .point(mark: sign, depth: depth, String(rest))
+        }
+        let digits = words.prefix(3).prefix(while: \.isNumber), after = words.dropFirst(digits.count)
+        if !digits.isEmpty, let sign = after.first, sign == "." || sign == ")", after.dropFirst().first?.isWhitespace == true {
+            return .point(mark: digits + ".", depth: depth, String(after.dropFirst().drop(while: \.isWhitespace)))
+        }
+        if words.hasPrefix("> ") { return .words(String(words.dropFirst(2))) }
+        return .words(line)
+    }
+
+    /// A heading or a bullet: nothing code would be made of alone.
+    static func isLaidOut(_ line: String) -> Bool {
+        switch read(line) {
+        case .heading: true
+        case .point(let mark, _, _): "-•☐☑".contains(mark)
+        default: false
+        }
+    }
+
+    /// As it's pasted.
+    var plain: String {
+        switch self {
+        case .words(let words): AnswerBlock.bare(words)
+        case .heading(let words): AnswerBlock.bare(words)
+        case .point(let mark, let depth, let words): String(repeating: "  ", count: depth) + mark + " " + AnswerBlock.bare(words)
+        case .empty: ""
+        }
+    }
+}
+
+extension AnswerBlock {
+    /// Without a single bullet that only says again what is before it, as Apple's model likes to end a short answer;
+    /// one with nothing before it is no list.
+    static func withoutLoneBullet(_ answer: String) -> String {
+        let lines = AnswerLine.all(in: answer).filter { $0 != .empty }
+        guard case .point(let mark, _, let last)? = lines.last, mark == "-", lines.count < 3 else { return answer }
+        guard lines.count == 2, case .words(let first) = lines[0] else { return lines.count == 1 ? last : answer }
+        func words(_ text: String) -> Set<String> { Set(bare(text).lowercased().split { !$0.isLetter && !$0.isNumber }.map(String.init)) }
+        let said = words(first), again = words(last)
+        return Double(again.intersection(said).count) >= 0.7 * Double(again.count) ? first : answer
+    }
+
+    /// Whether a text has signs of its own that would be taken for layout, such as code or a Markdown file.
+    public static func hasSigns(_ text: String) -> Bool {
+        text.contains("**") || text.contains("```") || text.firstMatch(of: #/(?m)^\s*(#{1,6}\s|\|.*\|)/#) != nil
+    }
+
+    /// How wide the columns of a table are in `room`. Each has what it needs (`ideal`) when that fits, and what is left over
+    /// is shared; else all give way, but none below `least`, so a table wraps its words rather than run out of sight.
+    public static func columns(ideal: [Double], least: [Double], room: Double) -> [Double] {
+        let all = ideal.reduce(0, +), needed = least.reduce(0, +)
+        guard all > 0 else { return ideal }
+        if all <= room { return ideal.map { $0 * room / all } }
+        guard needed < room else { return least }
+        return zip(ideal, least).map { $1 + ($0 - $1) * (room - needed) / (all - needed) }
+    }
+}
+
+/// An answer as it leaves the window: its words, and for apps that take it, its headings, lists, bold words and
+/// tables. No fonts or sizes: it takes those of where it's pasted.
+public struct AnswerCopy: Equatable, Sendable {
+    public let plain: String
+    /// Nil for a text without anything to keep.
+    public let html: String?
+
+    /// `markdown` as for `AnswerBlock.all`: a text to paste is only its words.
+    public init(_ answer: String, markdown: Bool) {
+        plain = markdown ? AnswerBlock.plain(answer) : answer
+        guard markdown else { html = nil; return }
+        let blocks = AnswerBlock.all(in: answer, markdown: true)
+        let isPlain = blocks.allSatisfy { block in
+            guard case .text(let text) = block else { return false }
+            return AnswerBlock.bare(text) == text && AnswerLine.all(in: text).allSatisfy { line in
+                switch line { case .words, .empty: true; default: false }
+            }
+        }
+        html = isPlain ? nil : Self.page(blocks.map(Self.html).joined(separator: "\n"))
+    }
+
+    public init(table rows: [[String]]) {
+        plain = AnswerBlock.tabbed(rows)
+        html = Self.page(Self.html(.table(rows)))
+    }
+
+    /// Code goes as it is: an editor would take the page's marks for part of it.
+    public init(code: String) { (plain, html) = (code, nil) }
+
+    private static func page(_ body: String) -> String { "<meta charset=\"utf-8\">\n" + body }
+
+    private static func escaped(_ text: some StringProtocol) -> String {
+        text.replacingOccurrences(of: "&", with: "&amp;").replacingOccurrences(of: "<", with: "&lt;").replacingOccurrences(of: ">", with: "&gt;")
+    }
+
+    private static func inline(_ line: String) -> String {
+        var rest = Substring(line), all = ""
+        while let found = rest.firstMatch(of: #/\*\*(\S(?:.*?\S)?)\*\*|`([^`]+)`/#) {
+            all += escaped(rest[..<found.range.lowerBound])
+            if let bold = found.1 { all += "<b>\(escaped(bold))</b>" }
+            if let name = found.2 { all += "<code>\(escaped(name))</code>" }
+            rest = rest[found.range.upperBound...]
+        }
+        return all + escaped(rest)
+    }
+
+    private static func html(_ block: AnswerBlock) -> String {
+        switch block {
+        case .code(let code, _): return "<pre><code>\(escaped(code))</code></pre>"
+        case .table(let rows):
+            let lines = rows.enumerated().map { r, row in
+                "<tr>" + row.map { r == 0 ? "<th align=\"left\">\(inline($0))</th>" : "<td>\(inline($0))</td>" }.joined() + "</tr>"
+            }
+            return "<table border=\"1\" cellpadding=\"6\" style=\"border-collapse:collapse\">" + lines.joined() + "</table>"
+        case .text(let text): return html(AnswerLine.all(in: text).filter { $0 != .empty })
+        }
+    }
+
+    private static func html(_ lines: [AnswerLine]) -> String {
+        var all = "", open: [String] = []
+        // A list within a list belongs to the point before it, whose end waits until then.
+        func close(to depth: Int) { while open.count > depth { all += "</li></\(open.removeLast())>" } }
+        for line in lines {
+            switch line {
+            case .point(let mark, let depth, let words) where !"☐☑".contains(mark):
+                let kind = mark.last == "." ? "ol" : "ul"
+                close(to: depth + 1)
+                if open.count == depth + 1, open.last != kind { close(to: depth) }
+                if open.count == depth + 1 { all += "</li>" }
+                while open.count < depth + 1 {
+                    let start = Int(mark.dropLast()) ?? 1
+                    all += kind == "ol" && start > 1 ? "<ol start=\"\(start)\">" : "<\(kind)>"
+                    open.append(kind)
+                    // Deeper by two at once: the level between has a point without words.
+                    if open.count < depth + 1 { all += "<li>" }
+                }
+                all += "<li>\(inline(words))"
+            case .point(let mark, _, let words): close(to: 0); all += "<p>\(mark) \(inline(words))</p>"
+            case .heading(let words): close(to: 0); all += "<h3>\(inline(words))</h3>"
+            case .words(let words): close(to: 0); all += "<p>\(inline(words))</p>"
+            case .empty: break
+            }
+        }
+        close(to: 0)
+        return all
     }
 }

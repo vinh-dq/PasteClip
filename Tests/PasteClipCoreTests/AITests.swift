@@ -11,11 +11,30 @@ private func body(_ request: URLRequest) throws -> [String: Any] {
     #expect(AIAction.all(for: .text).prefix(3) == [.summarize, .translate, .rewrite])
     #expect(AIAction.all(for: .several).prefix(3) == [.summarize, .translate, .rewrite])
     #expect(AIAction.all(for: .image).prefix(3) == [.readText, .translate, .describe])
-    for subject in [AIAction.Subject.text, .image, .several] {
-        let keys = AIAction.all(for: subject).map(\.key)
-        #expect(Set(keys).count == keys.count, "two actions share a key")
-        #expect(!keys.contains("A"), "A puts the cursor in the field")
+    for subject in [AIAction.Subject.text, .image, .several, .page, .selection] {
+        let actions = AIAction.all(for: subject)
+        #expect(Set(actions).count == actions.count && actions.count < 9, "each has a number key")
     }
+}
+
+@Test func summariesAndExplanationsOfLongTextsCoverAllOfIt() {
+    // A number of sentences made models drop most of a long text.
+    let sentences = #/(one|two|three|few)( or two| short| or three)* sentences?/#
+    for action in [AIAction.summarize, .explain] {
+        let long = action.request(length: 5000), short = action.request(length: 60)
+        #expect(long.contains("in order") || long.contains("in the order"))
+        #expect(!long.contains(sentences), "\(long)")
+        #expect(short.count < long.count)
+    }
+    #expect(AIAction.summarize.request(length: 5000).contains("half") && AIAction.summarize.request(length: 20_000).contains("third"))
+    #expect(!AIPromptText.chat().contains("briefly"))
+}
+
+@Test func theTextOfAChatHasAFewSizesAndStopsAtBothEnds() {
+    let sizes = AITextSize.allCases.sorted { $0.rawValue < $1.rawValue }
+    #expect(sizes.map(\.scale) == sizes.map(\.scale).sorted() && AITextSize.standard.scale == 1)
+    #expect(sizes.map(\.percent) == ["80%", "90%", "100%", "115%", "130%"])
+    #expect(AITextSize.smallest.step(-1) == .smallest && AITextSize.standard.step(1) == .large && AITextSize.largest.step(1) == .largest)
 }
 
 @Test func clipsCannotEndTheirOwnWrapping() {
@@ -70,6 +89,8 @@ private func body(_ request: URLRequest) throws -> [String: Any] {
         #expect(AIClient.endsEarly(cut))
     }
     #expect(!AIClient.endsEarly(#"{"delta":{"text":"max_tokens and \"length\""}}"#))
+    #expect(AIClient.isBlocked(#"{"candidates":[{"content":{"parts":[{"text":"a"}]},"finishReason":"SAFETY"}]}"#) && AIClient.isBlocked(#"{"choices":[{"delta":{},"finish_reason":"content_filter"}]}"#))
+    #expect(!AIClient.isBlocked(#"{"candidates":[{"content":{"parts":[{"text":"SAFETY"}]},"finishReason":"STOP"}]}"#) && !AIClient.isBlocked(#"{"choices":[{"delta":{"content":"content_filter"},"finish_reason":"stop"}]}"#))
     #expect(throws: TranslationFailure.self) { try claude.piece(of: #"{"type":"error","error":{"message":"Overloaded"}}"#) }
     let gemini = AIClient(service: .gemini, key: "")
     #expect(try gemini.piece(of: #"{"candidates":[{"content":{"parts":[{"text":"plan","thought":true},{"text":"bạn"}]}}]}"#) == "bạn")
@@ -147,7 +168,7 @@ private final class AIStub: URLProtocol {
     #expect(AISuggestion.waiting(language: "vi").map(\.title) == ["Describe", "Read the text", "Translate", "Summarize", "Explain"])
     #expect(AISuggestion.waiting(language: "vi").filter { $0.language == "vi" }.map(\.title) == ["Translate"])
     #expect(AISuggestion.chat.allSatisfy { $0.request.contains("last answer") })
-    #expect(AISuggestion.all(for: .text).map(\.title) == ["Shorter", "Longer", "More formal", "Friendlier"])
+    #expect(AISuggestion.all(for: .text).map(\.title) == ["Shorter", "Longer", "More natural", "Friendlier"])
 }
 
 @Test func aThoroughModelIsLeftToThink() throws {
@@ -164,6 +185,11 @@ private final class AIStub: URLProtocol {
     let zeros = "Edge Case\n- Employee (CMVN003" + String(repeating: "0", count: 300)
     #expect(AIRunaway.cut(zeros)?.count ?? 999 < 40)
     #expect(AIRunaway.cut("Bước 1. " + String(repeating: "và tiếp tục ", count: 30))?.count ?? 999 < 60)
+    // Counting on: no part is the same as the one before but for its digits.
+    let times = (34...140).map { String(format: "%02d:%02d", $0 / 2 % 24, $0 % 2 * 30) }.joined(separator: ", ")
+    #expect(AIRunaway.cut("The gist.\n- **Shelf:** a place\n- **" + times) == "The gist.\n- **Shelf:** a place")
+    #expect(AIRunaway.cut(times)?.count ?? 999 <= 81)
+    #expect(AIRunaway.cut("| A | B |\n" + (10...60).map { "| \($0) | \($0 * 7) |" }.joined(separator: "\n")) == nil)
     // Rules, tables and ordinary text aren't.
     #expect(AIRunaway.cut("Title\n" + String(repeating: "-", count: 80)) == nil)
     #expect(AIRunaway.cut((1...80).map { "\($0). Step \($0 * 7) of the test" }.joined(separator: "\n")) == nil)
@@ -219,7 +245,10 @@ private final class AIStub: URLProtocol {
     defer { defaults.removePersistentDomain(forName: name) }
     let settings = AppSettings(defaults: defaults)
     #expect(settings.aiEnabled && settings.aiProvider == .automatic && settings.aiAllowed.isEmpty && settings.aiKeepsChats)
-    #expect(settings.aiHotKey == .askAI)
+    #expect(settings.aiHotKey == .askAI && settings.aiPrompts.map(\.name) == AIPrompt.samples.map(\.name))
+    // Taken out, the samples stay out.
+    settings.aiPrompts = []
+    #expect(AppSettings(defaults: defaults).aiPrompts.isEmpty)
     settings.aiPrompts = [AIPrompt(name: "Reply", text: "Write a reply in Japanese.")]
     settings.aiService = .gemini
     settings.aiLanguage = "vi"
@@ -278,22 +307,99 @@ private final class AIStub: URLProtocol {
     #expect(AILanguage.of("Bug fixed", known: ["vi", "en"]) == "en")
 }
 
-@Test func askingAITakesOptionSpaceUnlessTheUserChoseOtherwise() throws {
-    func settings(_ saved: [String: KeyCombo]) throws -> (ai: String?, text: String?) {
+@Test func aiAndTranslatingTakeTheirNewKeysUnlessTheUserChoseOtherwise() throws {
+    func settings(_ saved: [String: KeyCombo]) throws -> [String?] {
         let defaults = Scratch.defaults()
         for (key, combo) in saved { defaults.set(try JSONEncoder().encode(combo), forKey: key) }
         _ = AppSettings(defaults: defaults)
         // The same after another launch.
         let settings = AppSettings(defaults: defaults)
-        return (settings.aiHotKey?.display, settings.captureTextHotKey?.display)
+        return [settings.aiHotKey, settings.translateHotKey, settings.captureTextHotKey].map { $0?.display }
     }
-    let space = KeyCombo.askAI, mine = KeyCombo(keyCode: 0, modifiers: KeyCombo.control, keyName: "A")
-    #expect(try settings([:]) == ("⌥Space", "⌥`"))
+    let space = KeyCombo.optionSpace, mine = KeyCombo(keyCode: 0, modifiers: KeyCombo.control, keyName: "A")
+    #expect(try settings([:]) == ["⌃Space", "⌥Space", "⌥`"])
+    // Saved as they were in 2.2.
+    #expect(try settings(["aiHotKey": space, "translateHotKey": .controlSpace, "captureTextHotKey": .captureText]) == ["⌃Space", "⌥Space", "⌥`"])
     // Saved as the defaults were, by Reset Shortcuts.
-    #expect(try settings(["aiHotKey": .firstAskAI, "captureTextHotKey": space]) == ("⌥Space", "⌥`"))
-    // AI has a key of its own: copying text keeps the one it had.
-    #expect(try settings(["aiHotKey": mine]) == ("⌃A", "⌥Space"))
-    #expect(try settings(["captureTextHotKey": mine]) == ("⌥Space", "⌃A"))
+    #expect(try settings(["aiHotKey": .firstAskAI, "captureTextHotKey": space]) == ["⌃Space", "⌥Space", "⌥`"])
+    // AI has a key of its own: the others keep the ones they had.
+    #expect(try settings(["aiHotKey": mine]) == ["⌃A", "⌃Space", "⌥Space"])
+    #expect(try settings(["translateHotKey": mine]) == ["⌥Space", "⌃A", "⌥`"])
+    #expect(try settings(["captureTextHotKey": mine]) == ["⌃Space", "⌥Space", "⌃A"])
     // ⌥Space is taken by something else.
-    #expect(try settings(["translateHotKey": space]) == ("⌃⇧A", "⌥`"))
+    #expect(try settings(["translateHotKey": space]) == ["⌃⇧A", "⌥Space", "⌥`"])
+}
+
+@Test func keysPutBackByHandAfterTheSwapStay() {
+    let defaults = Scratch.defaults()
+    let settings = AppSettings(defaults: defaults)
+    settings.aiHotKey = .optionSpace
+    settings.translateHotKey = .controlSpace
+    let reloaded = AppSettings(defaults: defaults)
+    #expect(reloaded.aiHotKey == .optionSpace && reloaded.translateHotKey == .controlSpace)
+    reloaded.resetShortcuts()
+    #expect(reloaded.aiHotKey == .askAI && reloaded.translateHotKey == .translate)
+}
+
+@Test func whatIsReadIsLaidOutAndWhatIsUsedIsNot() {
+    for action in AIAction.allCases where ![.summarize, .explain, .keyPoints, .describe, .compare, .checklist].contains(action) { #expect(action.look == .plain) }
+    #expect(AIPromptText.instructions(language: "vi").contains("without Markdown signs"))
+    #expect(AIPromptText.instructions(language: "vi", look: .laidOut).contains("## ") && AIPromptText.chat().contains("Markdown table"))
+    // The small model is given one way only.
+    #expect(!AIPromptText.instructions(language: "vi", look: .laidOut, small: true).contains("## "))
+    #expect(AIPromptText.asksForText("Write a short email to the team") && AIPromptText.asksForText("Translate it into Korean"))
+    #expect(!AIPromptText.asksForText("Explain this email") && !AIPromptText.asksForText("Summarize this"))
+}
+
+@Test func theSmallModelIsGivenAFormToFillIn() throws {
+    let text = "The printer on the third floor is broken since this morning. Parts come on Thursday.\nSend files to be printed in colour to Hoa before 15:00.\nWrite the number of your room in the name of the file."
+    let guide = try #require(AIGuide(.summarize, texts: [text], pictures: 0))
+    #expect(guide.kind == .summary && guide.least >= 2 && guide.most > guide.least)
+    #expect(AIGuide(.rewrite, texts: [text], pictures: 0) == nil && AIGuide(.compare, texts: [text, text], pictures: 0) == nil)
+    #expect(AIGuide(.explain, texts: [], pictures: 1)?.kind == .picture)
+    #expect(AIGuide(asked: "giải thích cả 2", english: "Explain both", texts: [], pictures: 2)?.kind == .picture)
+    #expect(AIGuide(asked: "tóm tắt file này", english: "Summarize this file", texts: [text], pictures: 0)?.kind == .summary)
+    for other in ["What does the word printer mean?", "Explain this sentence", "Who is Hoa?", "Write an email that explains it", "Translate it"] { #expect(AIGuide(asked: other, english: other, texts: [text], pictures: 0) == nil) }
+    // Nothing is said twice.
+    #expect(AIGuide.laidOut(gist: "It broke.", points: [("Printer", "Broken."), ("Printer again", "Broken."), ("**Gist**", "It broke."), ("Files", ""), ("Colour", "Không có thông tin cụ thể nào được cung cấp.")]) == "It broke.\n- **Printer:** Broken.\n- **Files**")
+    #expect(AIGuide.laidOut(tasks: ["☐ Call Hoa", "call hoa", " "]) == "☐ Call Hoa")
+}
+
+@Test func anAnswerDoesNotEndWithTheSameAgain() {
+    #expect(AnswerBlock.withoutLoneBullet("Paris là thủ đô của Pháp.\n\n- **Paris**: thủ đô của Pháp.") == "Paris là thủ đô của Pháp.")
+    #expect(AnswerBlock.withoutLoneBullet("- Thứ Năm.") == "Thứ Năm.")
+    let more = "Yes.\n- **When:** on Thursday before noon", two = "A.\n- **B:** a\n- **C:** a"
+    #expect(AnswerBlock.withoutLoneBullet(more) == more && AnswerBlock.withoutLoneBullet(two) == two)
+    #expect(AIGuide(shorter: "Gist.\n- a\n- b\n- c\n- d")?.parts.count == 4 && AIGuide(shorter: "One sentence.") == nil)
+    #expect(AIGuide(simpler: "Gist.\n- a\n- b")?.parts == ["a", "b"] && AIGuide(simpler: "One sentence.") == nil)
+}
+
+@Test func whatTheSmallModelSaysIsShorterThanWhatItIsAbout() throws {
+    let line = "The third line speaks about something else, with a few more words than the one before it. "
+    let page = (1...14).map { "\($0). " + line }.joined(separator: "\n")
+    var guide = try #require(AIGuide(.describe, texts: [], pictures: 1))
+    guide.fit(texts: [], read: [page])
+    let budget = try #require(guide.budget)
+    #expect(guide.isPage && budget < AIGuide.words(in: page) * 8 / 10)
+    // Every line is in one of the parts, the last ones too.
+    #expect((2...6).contains(guide.parts.count) && guide.parts.joined(separator: "\n") == page.replacingOccurrences(of: " \n", with: "\n").trimmingCharacters(in: .whitespaces))
+    // Buttons and menus aren't a page.
+    var screen = try #require(AIGuide(.describe, texts: [], pictures: 1))
+    screen.fit(texts: [], read: [Array(repeating: "Open file\nSave as", count: 60).joined(separator: "\n")])
+    #expect(!screen.isPage && screen.budget == nil)
+    var small = try #require(AIGuide(.summarize, texts: [line + line + line], pictures: 0))
+    small.fit(texts: [line + line + line], read: [])
+    #expect(!small.showsGist && small.parts.count == 2)
+    #expect(AIGuide.units("Costs\nRent is four million a month.\nName\tPrice\nEnd") == ["Costs: Rent is four million a month.", "Name\tPrice", "End"])
+    #expect(AIGuide.merged(["a b c d", "e", "f", "g h i j"], into: 2) == ["a b c d\ne", "f\ng h i j"])
+    // The same sentence under two names is said once.
+    let said = AIGuide.laidOut(gist: "Two bugs.", points: [("Fix", "Send the words along. Then restart the app."), ("What to do", "1. Then restart the app. 2. Try once more.")])
+    #expect(said == "Two bugs.\n- **Fix:** Send the words along. Then restart the app.\n- **What to do:** 2. Try once more.")
+    #expect(AIFollowUp.asksForLess("ngắn hơn nữa") && AIFollowUp.asksForLess("Make it short") && !AIFollowUp.asksForLess("Which way is shorter if I walk along the river in the evening?"))
+}
+
+@Test func aKeyAnswersFirstUnlessOnlyThisMacMay() {
+    #expect(AIProvider.automatic.usesKey(hasKey: true, macIsReady: true) && AIProvider.automatic.usesKey(hasKey: false, macIsReady: false))
+    #expect(!AIProvider.automatic.usesKey(hasKey: false, macIsReady: true))
+    #expect(!AIProvider.onDevice.usesKey(hasKey: true, macIsReady: false) && AIProvider.key.usesKey(hasKey: false, macIsReady: true))
 }

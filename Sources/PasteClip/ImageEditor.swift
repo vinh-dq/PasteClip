@@ -220,7 +220,7 @@ final class ImageEditorController: NSObject, NSWindowDelegate {
     private func handle(_ event: NSEvent) -> Bool {
         let f = event.modifierFlags.intersection([.command, .option, .control, .shift])
         let chars = event.charactersIgnoringModifiers?.lowercased() ?? ""
-        if ShortcutMatch.matches(settings.floatImageKey, event) { finish(.float); return true }
+        if ShortcutMatch.matches(settings.activeFloatKey, event) { finish(.float); return true }
         switch event.keyCode {
         case 53:                                                       // Esc
             if f.contains(.option) { finish(.discard) } else if model.tool == .crop { model.cancelCrop() } else { finish(.save) }
@@ -1174,7 +1174,7 @@ struct ImageEditorView: View {
             HStack(spacing: 4) {
                 CapsuleButton(title: "Discard", key: "⌥esc") { finish(.discard) }
                 CapsuleButton(title: "Copy", key: "⌘C") { finish(.copy) }
-                CapsuleButton(title: "Float", key: settings.floatImageKey?.display) { finish(.float) }
+                if settings.floatEnabled { CapsuleButton(title: "Float", key: settings.floatImageKey?.display) { finish(.float) } }
                 CapsuleButton(title: "Done", key: "↩", prominent: true) { finish(.save) }
             }
             .padding(4)

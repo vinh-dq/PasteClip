@@ -88,6 +88,9 @@ public struct ClipItem: Identifiable, Codable, Equatable {
     /// Pinned and pinboard clips are never trimmed from history.
     public var isKept: Bool { pinned || pinboardID != nil }
 
+    /// The page of a link clip.
+    public var page: URL? { kind == .link || kind == .text ? text.flatMap(PageText.link) : nil }
+
     public var isTextual: Bool { kind == .text || kind == .link || kind == .color }
 
     public var hasFormatting: Bool { richFile != nil || pasteboardFile != nil }

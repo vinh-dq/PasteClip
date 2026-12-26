@@ -12,9 +12,6 @@ final class FloatingImages {
     private let settings: AppSettings
     private let translator: ImageTranslator
     private var windows: [FloatingImageWindow] = []
-    /// Watches the pointer while an image is locked, which gets no mouse events then, so its
-    /// strip still shows (with the button that unlocks it) when the pointer is over it.
-    private var lockTimer: Timer?
     /// macOS sends a pinch to the app in front, not to the window under the pointer, so a
     /// floating image (PasteClip stays in the background) never gets it. This tap sees every
     /// pinch while images float, zooms the one under the pointer, and keeps the pinch from the
@@ -34,20 +31,20 @@ final class FloatingImages {
     private var clickMonitor: Any?
     /// Space held down over an image, which gets its release too, wherever the pointer is then.
     private weak var spaceHeldBy: FloatingImageWindow?
-    private var aiSetting: AnyCancellable?
+    private var aiSetting: AnyCancellable?, translationSetting: AnyCancellable?
     var onEdit: (ClipItem) -> Void = { _ in }
     /// Opens the AI window with an image, never its translation, and the clip's name.
     var onAskAI: (CGImage, String?) -> Void = { _, _ in }
 
-    init(store: ClipStore, settings: AppSettings, keys: APIKeys) {
+    init(store: ClipStore, settings: AppSettings, access: AIAccess) {
         self.store = store
         self.settings = settings
-        translator = ImageTranslator(settings: settings, keys: keys)
+        translator = ImageTranslator(settings: settings, access: access)
+        translationSetting = settings.$translationEnabled.dropFirst().sink { [weak self] on in self?.windows.forEach { $0.state.translates = on } }
         aiSetting = settings.$aiEnabled.dropFirst().sink { [weak self] on in self?.windows.forEach { $0.asksAI = on } }
     }
 
     var count: Int { windows.count }
-    var hasLocked: Bool { windows.contains { $0.state.locked } }
 
     /// Floats an image clip, translated straight away if `translate` (into `target`, or the
     /// first language in Settings it isn't in). A screenshot taken by PasteClip floats over the
@@ -128,8 +125,16 @@ final class FloatingImages {
             self.onAskAI(window.original, window.item?.title)
         }
         window.asksAI = settings.aiEnabled
-        window.onLockChange = { [weak self] in self?.watchLocks() }
+        window.state.translates = settings.translationEnabled
         window.translationTargets = { [settings] in settings.translationTargets }
+        window.translators = { [translator, settings] in (translator.choices, settings.pictureService, translator.likely) }
+        window.onPickTranslator = { [weak self, weak window] service in
+            guard let self, let window else { return }
+            ImageTranslator.choose(service, in: self.settings)
+            // Done again by the one just picked, when a translation was asked for already.
+            self.windows.forEach { $0.translations = [:] }
+            if window.state.status != nil || window.translated != nil { self.translate(window, to: window.wantedLanguage) }
+        }
         windows.append(window)
         window.show()
         watchPinches()
@@ -141,9 +146,11 @@ final class FloatingImages {
     /// The text is read once per image, and each language translated once.
     private func translate(_ window: FloatingImageWindow, to target: String?) {
         let generation = window.beginTranslating()
-        Task { @MainActor [weak self, weak window] in
+        window.translating = Task { @MainActor [weak self, weak window] in
             guard let self, let window else { return }
             do {
+                // The connection opens while the text is read.
+                self.translator.getReady()
                 let reading: ImageTranslator.Reading
                 if let read = window.reading {
                     reading = read
@@ -152,15 +159,16 @@ final class FloatingImages {
                     window.reading = reading
                 }
                 let target = target ?? self.translator.defaultTarget(for: reading)
-                let image: CGImage
-                let spots: [ImageTranslation.Spot]
-                var problem: String?
+                let made: ImageTranslator.Result
                 if let done = window.translations[target] {
-                    (image, spots) = done
+                    made = done
                 } else {
-                    (image, spots, problem) = try await self.translator.translate(window.original, reading: reading, to: target)
+                    made = try await self.translator.translate(window.original, reading: reading, to: target) { [weak window] image, spots in
+                        guard let window, window.isCurrent(generation) else { return }
+                        window.showPart(image, spots: spots)
+                    }
                     // Kept only when all of it went, so a language that failed is tried again next time.
-                    if problem == nil { window.translations[target] = (image, spots) }
+                    if made.problem == nil { window.translations[target] = made }
                 }
                 guard window.isCurrent(generation) else { return }
                 // The clip saved for another language is replaced; one saved by editing it, with
@@ -169,10 +177,10 @@ final class FloatingImages {
                    let old = window.translatedClip.flatMap({ self.store.item(withID: $0.id) }), !old.isKept {
                     self.store.delete(old)
                 }
-                let clip = self.settings.saveImageTranslations ? self.save(image, of: window, in: target) : nil
-                window.showTranslation(image, spots: spots, clip: clip, target: target, problem: problem)
+                let clip = self.settings.saveImageTranslations ? self.save(made.image, of: window, in: target) : nil
+                window.showTranslation(made, clip: clip, target: target)
             } catch {
-                guard window.isCurrent(generation) else { return }
+                guard window.isCurrent(generation), !Task.isCancelled else { return }
                 window.translationFailed(error.localizedDescription)
             }
         }
@@ -250,7 +258,7 @@ final class FloatingImages {
     private func pinch(_ event: CGEvent) -> Bool {
         guard let ns = NSEvent(cgEvent: event), ns.type == .magnify else { return false }
         let mouse = NSEvent.mouseLocation
-        guard let window = windows.last(where: { !$0.state.locked && $0.panel.frame.contains(mouse) }) else { return false }
+        guard let window = windows.last(where: { $0.panel.frame.contains(mouse) }) else { return false }
         window.setZoom(window.state.zoom * (1 + ns.magnification), around: mouse)
         return true
     }
@@ -268,7 +276,7 @@ final class FloatingImages {
             return window.handle(ns)
         }
         let mouse = NSEvent.mouseLocation
-        guard let window = windows.last(where: { ($0.panel.frame.contains(mouse) || $0.state.stripHovering) && !$0.state.locked }),
+        guard let window = windows.last(where: { $0.panel.frame.contains(mouse) || $0.state.stripHovering }),
               window.pointerArrived > keyElsewhere else {
             if ns.type == .keyDown { keyElsewhere = Date() }
             return false
@@ -288,8 +296,6 @@ final class FloatingImages {
 
     func closeAll() { windows.forEach { $0.close() } }
 
-    func unlockAll() { windows.forEach { $0.setLocked(false) } }
-
     /// Adds a translated image to history, named after the clip it came from and the language.
     private func save(_ image: CGImage, of window: FloatingImageWindow, in target: String) -> ClipItem? {
         guard let png = MarkupRenderer.pngData(image) else { return nil }
@@ -304,22 +310,6 @@ final class FloatingImages {
         NSPasteboard.general.clearContents()
         NSPasteboard.general.writeObjects([NSImage(cgImage: image, size: .zero)])
     }
-
-    private func watchLocks() {
-        guard hasLocked else {
-            lockTimer?.invalidate()
-            lockTimer = nil
-            return
-        }
-        guard lockTimer == nil else { return }
-        lockTimer = Timer.scheduledTimer(withTimeInterval: 0.12, repeats: true) { [weak self] _ in
-            let mouse = NSEvent.mouseLocation
-            for window in self?.windows ?? [] where window.state.locked {
-                let inside = window.panel.frame.contains(mouse)
-                if window.state.hovering != inside { window.state.hovering = inside }
-            }
-        }
-    }
 }
 
 final class FloatingImageState: ObservableObject {
@@ -330,12 +320,16 @@ final class FloatingImageState: ObservableObject {
     @Published var hovering = false
     /// The pointer is over the strip of controls.
     @Published var stripHovering = false
-    /// Clicks go through to the windows behind.
-    @Published var locked = false
+    /// The pointer is on ×.
+    @Published var closeHovering = false
     /// AI is on, and can be asked about the image.
     @Published var asksAI = false
+    /// Translating is on.
+    @Published var translates = true
     /// Shows the opacity and zoom for a moment after they change.
     @Published var flashing = false
+    /// They, or a message, are written on the image meanwhile.
+    @Published var telling = false
     @Published var message: String?
     /// Stays up until it's cleared: "Translating…".
     @Published var status: String?
@@ -343,12 +337,15 @@ final class FloatingImageState: ObservableObject {
     @Published var showsTranslation = false
     /// The language of the translation, once there is one.
     @Published var language: String?
-    /// The image is narrower than the full strip: the readouts shrink to the zoom alone, so the
-    /// strip is about as wide as the image instead of sticking out on both sides.
+    /// Who translated it, in a word.
+    @Published var translator: String?
+    /// Its menu of languages and translators is open: the pointer is over that, and the strip stays.
+    @Published var menuOpen = false
+    /// The image is narrower than the full strip, whose buttons then show their symbols alone.
     @Published var compactStrip = false
 
-    /// The strip shows: while the pointer is over the image or the strip (locked or not), or to say something.
-    var showsStrip: Bool { hovering || stripHovering || flashing || status != nil }
+    /// The strip shows: while the pointer is over the image or the strip, or to say something.
+    var showsStrip: Bool { hovering || stripHovering || flashing || menuOpen || status != nil }
 }
 
 final class FloatingImagePanel: NSPanel {
@@ -407,10 +404,14 @@ final class FloatingImageWindow {
     var translatedClip: ClipItem?
     /// Counts translations asked for, so only the latest one shows.
     private var generation = 0
+    /// The translation being made: another language, or closing, ends it.
+    var translating: Task<Void, Never>? { didSet { oldValue?.cancel() } }
+    /// Part of a translation is showing, the rest still to come.
+    private var isPartial = false
     /// The text found in the image, once read.
     var reading: ImageTranslator.Reading?
     /// Translations already drawn, by language, with where each part went.
-    var translations: [String: (image: CGImage, spots: [ImageTranslation.Spot])] = [:]
+    var translations: [String: ImageTranslator.Result] = [:]
     /// The pointer is over the image or its strip.
     var pointerOver: Bool { state.hovering || state.stripHovering }
     /// When the pointer last came onto the image or its strip.
@@ -419,10 +420,15 @@ final class FloatingImageWindow {
     let placement: NSRect?
     /// The language last asked for or shown, which ← → step from.
     private var chosenLanguage: String?
+    var wantedLanguage: String? { chosenLanguage ?? state.language }
     /// The image's size on screen at 100%: its pixels on a Retina display.
     private let baseSize: CGSize
     private let content: FloatingImageView
     private var strip: FloatStripPanel!
+    /// × on the image's top left corner, there while the strip is.
+    private var closer: FloatControlPanel<FloatCloseButton>!
+    /// The opacity, zoom or a message, for a moment, on the image: in the strip it would push the buttons.
+    private var note: FloatControlPanel<FloatNote>!
     private var halo: GlowHalo?
     private var stripHalo: GlowHalo?
     private let stripTone = GlowTone()
@@ -448,9 +454,11 @@ final class FloatingImageWindow {
     var asksAI = false { didSet { if state.asksAI != asksAI { state.asksAI = asksAI } } }
     /// Asks for a translation into a language, or the first one the text isn't in.
     var onTranslate: (String?) -> Void = { _ in }
-    var onLockChange: () -> Void = {}
     /// The languages to translate into, in the order of Settings.
     var translationTargets: () -> [String] = { [] }
+    /// Who can translate pictures, who was picked (nil: Automatic) and who that is now.
+    var translators: () -> (choices: [TranslationService], picked: TranslationService?, likely: String) = { ([], nil, "") }
+    var onPickTranslator: (TranslationService?) -> Void = { _ in }
 
     /// `placement` puts it exactly there (on screen) instead of by the pointer.
     init(item: ClipItem?, image: CGImage, cascade: Int, placement: NSRect? = nil) {
@@ -488,26 +496,27 @@ final class FloatingImageWindow {
     // MARK: Strip
 
     private func setUpStrip() {
-        var view = FloatStrip(state: state,
-                              close: { [weak self] in self?.close() },
-                              zoom: { [weak self] factor in
-                                  guard let self else { return }
-                                  self.setZoom(self.state.zoom * factor, animate: true)
-                              },
+        let pointer = StripPointer()
+        var view = FloatStrip(state: state, pointer: pointer,
                               translate: { [weak self] in self?.toggleTranslation() },
+                              choose: { [weak self] in self?.openLanguages() },
                               ask: { [weak self] in self?.askAI() },
                               edit: { [weak self] in self?.onEdit() },
                               copy: { [weak self] in
                                   self?.onCopy()
                                   self?.flash("Copied")
-                              },
-                              lock: { [weak self] in
-                                  guard let self else { return }
-                                  self.setLocked(!self.state.locked)
                               })
         view.tone = stripTone
-        strip = FloatStripPanel(strip: view)
-        strip.hosting.onHover = { [weak self] inside in self?.state.stripHovering = inside }
+        strip = FloatStripPanel(view)
+        strip.hosting.pointer = pointer
+        closer = FloatControlPanel(FloatCloseButton(state: state, close: { [weak self] in self?.close() }))
+        note = FloatControlPanel(FloatNote(state: state))
+        let over: (Bool) -> Void = { [weak self] inside in self?.state.stripHovering = inside }
+        strip.hosting.onHover = over
+        closer.hosting.onHover = { [weak self] inside in
+            over(inside)
+            self?.state.closeHovering = inside
+        }
         state.objectWillChange
             .receive(on: RunLoop.main)
             .sink { [weak self] in self?.updateStrip() }
@@ -525,7 +534,7 @@ final class FloatingImageWindow {
 
     /// Under the image, or above it when there's no room below; centred, on screen.
     private func placeStrip() {
-        let compact = panel.frame.width < 480
+        let compact = panel.frame.width < 300
         if state.compactStrip != compact { state.compactStrip = compact }
         strip.hosting.layoutSubtreeIfNeeded()
         let size = strip.hosting.fittingSize
@@ -541,9 +550,28 @@ final class FloatingImageWindow {
         }
         let x = min(max(image.midX - size.width / 2, visible.minX + 4), visible.maxX - size.width - 4)
         strip.setFrame(NSRect(x: x.rounded(), y: y.rounded(), width: size.width, height: size.height), display: true)
+
+        // Half over the corner, all of it on the screen.
+        let round = closer.hosting.fittingSize, out = round.width * 0.42
+        closer.setFrame(NSRect(x: min(max(image.minX - out, visible.minX + 4), visible.maxX - round.width - 4).rounded(),
+                               y: min(max(image.maxY - round.height + out, visible.minY + 4), visible.maxY - round.height - 4).rounded(),
+                               width: round.width, height: round.height), display: true)
+        placeNote()
+    }
+
+    /// Low on the image, or over it when it's too small to have words on it.
+    private func placeNote() {
+        note.hosting.layoutSubtreeIfNeeded()
+        let size = note.hosting.fittingSize, image = panel.frame, visible = (panel.screen ?? NSScreen.main)?.visibleFrame ?? image
+        let y = image.height > size.height * 3 ? max(image.minY, visible.minY) + 14 : min(image.maxY + 8, visible.maxY - size.height)
+        // Clear of the strip when that is inside the image.
+        let lifted = strip.frame.intersects(NSRect(x: image.midX, y: y, width: 1, height: size.height)) ? strip.frame.maxY + 8 : y
+        note.setFrame(NSRect(x: min(max(image.midX - size.width / 2, visible.minX + 4), visible.maxX - size.width - 4).rounded(), y: lifted.rounded(), width: size.width, height: size.height), display: true)
     }
 
     private func updateStrip() {
+        placeNote()
+        fade(note, to: state.telling ? 1 : 0)
         let visible = state.showsStrip
         if visible {
             hideStrip?.cancel()
@@ -563,45 +591,52 @@ final class FloatingImageWindow {
 
     private func setStrip(visible: Bool) {
         strip.ignoresMouseEvents = !visible
+        closer.ignoresMouseEvents = !visible
         let alpha: CGFloat = visible ? 1 : 0
         guard strip.alphaValue != alpha else { return }
         NSAnimationContext.runAnimationGroup { ctx in
             ctx.duration = visible ? 0.12 : 0.25
             strip.animator().alphaValue = alpha
+            closer.animator().alphaValue = alpha
         }
     }
 
     func show() {
         panel.alphaValue = 0
-        strip.sharingType = panel.sharingType
-        panel.addChildWindow(strip, ordered: .above)
+        for window in [note, closer, strip] as [NSPanel] {
+            window.sharingType = panel.sharingType
+            panel.addChildWindow(window, ordered: .above)
+        }
         placeStrip()
         panel.orderFrontRegardless()
         // A soft light around it, so it doesn't sink into what's behind it.
         halo = GlowHalo(around: panel, kind: .picture, cornerRadius: 10)
         halo?.intensity = state.opacity
-        stripHalo = GlowHalo(around: strip, kind: .panel, cornerRadius: 15, tone: stripTone)
+        stripHalo = GlowHalo(around: strip, kind: .panel, cornerRadius: FloatStrip.height / 2, tone: stripTone)
         panel.makeKey()
         panel.makeFirstResponder(content)
         NSAnimationContext.runAnimationGroup { ctx in
             ctx.duration = 0.15
             panel.animator().alphaValue = 1
         }
-        flash()
+        flash(silently: true)
     }
 
     /// Starts reading the picture's text, so it can be selected.
     func startReading() { content.beginReading(languages: recognitionLanguages()) }
 
     func close() {
+        translating = nil
         flashTimer?.invalidate()
         content.stopAnalysing()
         hover(nil)
         if let tip { panel.removeChildWindow(tip); tip.orderOut(nil) }
         hideStrip?.cancel()
         subscriptions.removeAll()
-        panel.removeChildWindow(strip)
-        strip.orderOut(nil)
+        for window in [note, closer, strip] as [NSPanel] {
+            panel.removeChildWindow(window)
+            window.orderOut(nil)
+        }
         NSAnimationContext.runAnimationGroup({ ctx in
             ctx.duration = 0.12
             panel.animator().alphaValue = 0
@@ -611,7 +646,6 @@ final class FloatingImageWindow {
             stripHalo = nil
         })
         onClose()
-        if state.locked { state.locked = false; onLockChange() }
     }
 
     // MARK: Size and opacity
@@ -655,13 +689,16 @@ final class FloatingImageWindow {
     }
 
     /// Shows the opacity and zoom for a moment.
-    func flash(_ message: String? = nil) {
+    /// `silently` shows the controls alone, as the image opens.
+    func flash(_ message: String? = nil, silently: Bool = false) {
         state.message = message
+        state.telling = !silently
         state.flashing = true
         flashTimer?.invalidate()
         flashTimer = Timer.scheduledTimer(withTimeInterval: message == nil ? 1.1 : 2.2, repeats: false) { [weak self] _ in
+            // The words stay as they are while they fade.
+            self?.state.telling = false
             self?.state.flashing = false
-            self?.state.message = nil
         }
     }
 
@@ -675,27 +712,45 @@ final class FloatingImageWindow {
 
     func beginTranslating() -> Int {
         generation += 1
+        isPartial = false
         state.status = "Translating…"
         return generation
     }
 
     func isCurrent(_ generation: Int) -> Bool { generation == self.generation }
 
-    /// `problem` says what part couldn't be translated, if any.
-    func showTranslation(_ image: CGImage, spots: [ImageTranslation.Spot], clip: ClipItem?, target: String, problem: String? = nil) {
+    /// What has been translated so far, while the rest is still in its own language. The user may go back to the original meanwhile.
+    func showPart(_ image: CGImage, spots: [ImageTranslation.Spot]) {
+        let isFirst = !isPartial
+        isPartial = true
         translated = image
+        translatedClip = nil
         self.spots = spots
+        guard isFirst || state.showsTranslation else { return }
+        state.showsTranslation = true
+        content.refreshHover()
+        content.setImage(image)
+    }
+
+    func showTranslation(_ made: ImageTranslator.Result, clip: ClipItem?, target: String) {
+        translated = made.image
+        spots = made.spots
         translatedClip = clip
         state.status = nil
         state.language = target
+        state.translator = made.by
         chosenLanguage = target
+        // Gone back to the original while the last of it came: it stays.
+        let isLeft = isPartial && !state.showsTranslation
+        isPartial = false
+        if isLeft { return flash("Translated · T shows it") }
         // Also when a translation into another language replaces the one showing.
         state.showsTranslation = true
         // After the state changes: Live Text must be hidden by now, or it takes the clicks meant for the parts.
         content.refreshHover()
-        content.setImage(image)
-        flash(problem.map { "Partly translated: \($0)" }
-              ?? "\(Translator.name(of: target))\(clip == nil ? "" : " · saved as a clip") · T for the original")
+        content.setImage(made.image)
+        flash(made.problem.map { "Partly translated: \($0)" }
+              ?? (made.isStandIn ? "Translated by \(made.by) this time" : clip == nil ? "Press T for the original" : "Saved as a clip · T for the original"))
     }
 
     func askAI() {
@@ -769,22 +824,6 @@ final class FloatingImageWindow {
         }
     }
 
-    // MARK: Locking
-
-    func setLocked(_ locked: Bool) {
-        guard locked != state.locked else { return }
-        state.locked = locked
-        panel.ignoresMouseEvents = locked
-        content.refreshHover()
-        if locked {
-            flash("Locked · clicks pass through")
-        } else {
-            flash()
-        }
-        onLockChange()
-    }
-
-
     // MARK: Keys
 
     func handle(_ event: NSEvent) -> Bool {
@@ -821,13 +860,12 @@ final class FloatingImageWindow {
         guard f.isEmpty else { return false }
         switch chars {
         case "e": onEdit()
-        case "l": setLocked(!state.locked)
-        case "t": toggleTranslation()
+        case "t" where state.translates: toggleTranslation()
         case "a" where asksAI: askAI()
         default:
             // 1…9: into that language of Settings' list.
             let targets = translationTargets()
-            guard let n = Int(chars), (1...min(9, targets.count)).contains(n) else { return false }
+            guard state.translates, let n = Int(chars), (1...min(9, targets.count)).contains(n) else { return false }
             translate(into: targets[n - 1])
         }
         return true
@@ -842,6 +880,7 @@ final class FloatingImageWindow {
     /// over any the text is all in already; into the first language the text isn't in, when
     /// there's no translation yet.
     private func stepLanguage(by step: Int) {
+        guard state.translates else { return }
         let targets = translationTargets()
         guard let current = chosenLanguage ?? state.language, let i = targets.firstIndex(of: current) else {
             if state.status == nil { onTranslate(nil) }
@@ -863,6 +902,45 @@ final class FloatingImageWindow {
         if state.status == nil { onTranslate(nil) }
     }
 
+    /// The languages to translate into and who does it, under the arrow beside Translate.
+    private func openLanguages() {
+        state.menuOpen = true
+        let menu = languageMenu()
+        let place = strip.frame
+        // Over the strip's left end; macOS turns it down where there's no room.
+        menu.popUp(positioning: nil, at: NSPoint(x: place.minX + 6, y: place.maxY + 6 + menu.size.height), in: nil)
+        // The pointer may have left the strip meanwhile, unseen.
+        let mouse = NSEvent.mouseLocation
+        state.stripHovering = strip.frame.contains(mouse)
+        state.hovering = panel.frame.contains(mouse)
+        state.menuOpen = false
+    }
+
+    private func languageMenu() -> NSMenu {
+        let menu = NSMenu()
+        func add(_ title: String, _ key: String = "", on: Bool, note: String? = nil, _ action: @escaping () -> Void) {
+            let item = NSMenuItem(title: title, action: #selector(MenuAction.run), keyEquivalent: key)
+            item.keyEquivalentModifierMask = []
+            let target = MenuAction(action)
+            (item.target, item.representedObject) = (target, target)
+            item.state = on ? .on : .off
+            if let note { item.badge = NSMenuItemBadge(string: note) }
+            menu.addItem(item)
+        }
+        menu.addItem(.sectionHeader(title: "Translate into"))
+        for (i, language) in translationTargets().enumerated() {
+            add(Translator.name(of: language), i < 9 ? "\(i + 1)" : "", on: state.language == language) { [weak self] in self?.translate(into: language) }
+        }
+        let (choices, picked, likely) = translators()
+        menu.addItem(.separator())
+        menu.addItem(.sectionHeader(title: "Translated by"))
+        add("Automatic", on: picked == nil, note: picked == nil ? state.translator ?? likely : nil) { [weak self] in self?.onPickTranslator(nil) }
+        for service in choices {
+            add(service.shortTitle, on: picked == service, note: service.isAI ? "Sees the picture" : service == .apple ? "Private" : nil) { [weak self] in self?.onPickTranslator(service) }
+        }
+        return menu
+    }
+
     func menu() -> NSMenu {
         let menu = NSMenu()
         func add(_ title: String, _ key: String, _ mask: NSEvent.ModifierFlags = [], _ action: @escaping () -> Void) {
@@ -875,11 +953,15 @@ final class FloatingImageWindow {
         }
         add("Edit Image…", "e") { [weak self] in self?.onEdit() }
         add("Copy", "c", .command) { [weak self] in self?.onCopy() }
-        add(state.showsTranslation ? "Show Original" : "Translate", "t") { [weak self] in self?.toggleTranslation() }
+        if state.translates { add(state.showsTranslation ? "Show Original" : "Translate", "t") { [weak self] in self?.toggleTranslation() } }
+        if state.translates {
+            let languages = NSMenuItem(title: "Language and Translator", action: nil, keyEquivalent: "")
+            languages.submenu = languageMenu()
+            menu.addItem(languages)
+        }
         if asksAI { add("Ask AI", "a") { [weak self] in self?.askAI() } }
         menu.addItem(.separator())
         add(abs(state.zoom - 1) < 0.01 ? "Fit on Screen" : "Actual Size", "0", .command) { [weak self] in self?.toggleActualSize() }
-        add("Lock (Clicks Pass Through)", "l") { [weak self] in self?.setLocked(true) }
         menu.addItem(.separator())
         add("Close", "w", .command) { [weak self] in self?.close() }
         return menu
@@ -960,8 +1042,8 @@ final class FloatingImageView: NSView {
     /// Stops reading the image, when it's closed before that's done.
     func stopAnalysing() { reading?.cancel() }
 
-    /// Text can be selected on the original only, and not through a locked image.
-    private var selectable: Bool { !state.showsTranslation && !state.locked && !text.isEmpty }
+    /// Text can be selected on the original only.
+    private var selectable: Bool { !state.showsTranslation && !text.isEmpty }
 
     private func updateSelectable() {
         if !selectable, selection != nil { selection = nil }
@@ -1137,7 +1219,7 @@ final class FloatingImageView: NSView {
 
     /// Which part of the translation showing is at `point`.
     private func spot(at point: NSPoint) -> Int? {
-        guard state.showsTranslation, !state.locked, bounds.width > 0, bounds.height > 0, let spots = window_?.spots else { return nil }
+        guard state.showsTranslation, bounds.width > 0, bounds.height > 0, let spots = window_?.spots else { return nil }
         let p = CGPoint(x: point.x * pixels.width / bounds.width, y: (bounds.height - point.y) * pixels.height / bounds.height)
         // The smallest under the pointer, when parts overlap.
         return spots.indices.filter { spots[$0].contains(p) }
@@ -1273,11 +1355,14 @@ struct FloatTip: View {
 
 /// The strip of controls under a floating image (above it at the bottom of the screen). It's a
 /// window of its own, attached to the image's, so it moves with it and never covers it.
-final class FloatStripPanel: NSPanel {
-    let hosting: StripHostingView
+typealias FloatStripPanel = FloatControlPanel<FloatStrip>
 
-    init(strip: FloatStrip) {
-        hosting = StripHostingView(rootView: strip)
+/// A small window attached to a floating image: its strip, its ×, or a few words.
+final class FloatControlPanel<Content: View>: NSPanel {
+    let hosting: StripHostingView<Content>
+
+    init(_ view: Content) {
+        hosting = StripHostingView(rootView: view)
         super.init(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
         isFloatingPanel = true
         level = .floating
@@ -1298,163 +1383,212 @@ final class FloatStripPanel: NSPanel {
 
 /// Hosts the strip: takes the first click with PasteClip in the background, and says when the
 /// pointer is over it, so the strip stays up while it's being used.
-final class StripHostingView: NSHostingView<FloatStrip> {
+final class StripHostingView<Content: View>: NSHostingView<Content> {
     var onHover: (Bool) -> Void = { _ in }
+    var pointer: StripPointer?
 
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
         trackingAreas.filter { $0.owner === self }.forEach(removeTrackingArea)
-        addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect],
+        addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .mouseMoved, .activeAlways, .inVisibleRect],
                                        owner: self, userInfo: nil))
     }
 
-    override func mouseEntered(with event: NSEvent) { onHover(true) }
-    override func mouseExited(with event: NSEvent) { onHover(false) }
+    override func mouseEntered(with event: NSEvent) { super.mouseEntered(with: event); onHover(true); point(event) }
+    override func mouseMoved(with event: NSEvent) { super.mouseMoved(with: event); point(event) }
+    override func mouseExited(with event: NSEvent) { super.mouseExited(with: event); onHover(false); pointer?.place = nil }
+
+    private func point(_ event: NSEvent) {
+        let at = convert(event.locationInWindow, from: nil)
+        pointer?.place = isFlipped ? at : CGPoint(x: at.x, y: bounds.height - at.y)
+    }
 }
 
-/// Close · what's showing (language, opacity, zoom) or a message · Translate, Ask AI, Edit,
-/// Copy · Lock. Buttons show their keys.
+/// Translate, with the language showing and a menu of others · Ask, Edit, Copy, each with its name and key; on a narrow image
+/// their symbols alone. Nearly solid: see-through, it took the colour of what was behind it and was hard to find.
 struct FloatStrip: View {
-    static let infoWidth: CGFloat = 196
-    /// For a narrow image: the zoom alone (opacity shows while it changes, in the same room).
-    static let compactInfoWidth: CGFloat = 76
+    static let height: CGFloat = 34
     @ObservedObject var state: FloatingImageState
-    var close: () -> Void = {}
-    var zoom: (CGFloat) -> Void = { _ in }
+    let pointer: StripPointer
     var translate: () -> Void = {}
+    var choose: () -> Void = {}
     var ask: () -> Void = {}
     var edit: () -> Void = {}
     var copy: () -> Void = {}
-    var lock: () -> Void = {}
     var tone = GlowTone()
 
     var body: some View {
         HStack(spacing: 2) {
-            StripButton(symbol: "xmark", keys: "esc", help: "Close (Esc)", action: close)
-            separator
-            info.padding(.horizontal, 6)
-            separator
-            StripButton(symbol: "character.bubble", keys: "T", selected: state.showsTranslation,
-                        help: state.showsTranslation ? "Show the original (T, or hold Space)" : "Translate the text where it is (T)",
-                        action: translate)
-            if state.asksAI { StripButton(symbol: AIColors.symbol, keys: "A", help: "Ask AI: read its text, translate it, or ask anything (A)", action: ask) }
-            StripButton(symbol: "pencil", keys: "E", help: "Edit (E)", action: edit)
-            StripButton(symbol: "doc.on.doc", keys: "⌘C", help: "Copy (⌘C)", action: copy)
-            separator
-            StripButton(symbol: state.locked ? "lock.fill" : "lock.open", keys: "L", selected: state.locked,
-                        help: state.locked ? "Unlock (L)" : "Lock: clicks pass through to the windows behind (L)", action: lock)
+            if state.translates {
+                translation
+                Rectangle().fill(Color.primary.opacity(0.13)).frame(width: 1, height: 15).padding(.horizontal, 3)
+            }
+            if state.asksAI { StripButton(symbol: AIColors.symbol, title: "Ask", keys: "A", compact: state.compactStrip, help: "Ask AI: read its text, translate it, or ask anything (A)", action: ask) }
+            StripButton(symbol: "pencil", title: "Edit", keys: "E", compact: state.compactStrip, help: "Edit (E)", action: edit)
+            StripButton(symbol: "square.on.square", title: "Copy", keys: "⌘C", compact: state.compactStrip, help: "Copy (⌘C)", action: copy)
         }
         .padding(.horizontal, 4)
-        .frame(height: 30)
-        .lightRim(cornerRadius: 15, tone: tone)
-        .background(GlassBackground(cornerRadius: 15))
+        .frame(height: Self.height)
+        .lightRim(cornerRadius: Self.height / 2, tone: tone)
+        .background(ControlBacking())
         .clipShape(Capsule())
+        .overlay(Capsule().strokeBorder(Color.stripEdge, lineWidth: 0.75))
         .foregroundStyle(.primary)
+        .environmentObject(pointer)
         .fixedSize()
     }
 
-    @ViewBuilder
-    private var info: some View {
-        Group {
-            if let status = state.status {
-                Label(status, systemImage: "character.bubble").help(status)
-            } else if let message = state.message {
-                Text(message).help(message)
-            } else if state.compactStrip {
-                // Opacity while it's being changed, otherwise the zoom; ⌘ scroll or pinch zooms.
-                if state.flashing, state.opacity < 1 {
-                    Label("\(Int((state.opacity * 100).rounded()))%", systemImage: "circle.lefthalf.filled")
-                } else {
-                    Label("\(Int((state.zoom * 100).rounded()))%", systemImage: "magnifyingglass")
-                        .help("Zoom: pinch, ⌘ scroll or ⌘+ ⌘−. Scroll for clearer or fainter (↑ ↓)")
-                }
-            } else {
-                HStack(spacing: 8) {
-                    if state.showsTranslation, let language = state.language {
-                        Label(Translator.shortName(of: language), systemImage: "character.bubble")
-                            .help("\(Translator.name(of: language)) · ← → or 1–9 for another language")
+    /// Always as wide, whatever it says, so the buttons after it never move under the pointer.
+    private var translation: some View {
+        HStack(spacing: 0) {
+            Button(action: translate) {
+                HStack(spacing: 5) {
+                    if state.status != nil {
+                        ProgressView().controlSize(.small).scaleEffect(0.65).frame(width: 15, height: 15)
+                    } else {
+                        Image(systemName: "translate").font(.system(size: 11, weight: .medium)).frame(width: 15)
                     }
-                    Label("\(Int((state.opacity * 100).rounded()))%", systemImage: "circle.lefthalf.filled")
-                        .help("Scroll up or down over the image to make it clearer or fainter (↑ ↓)")
-                    HStack(spacing: 2) {
-                        zoomButton("minus", factor: 0.8, help: "Zoom out (⌘−)")
-                        Text("\(Int((state.zoom * 100).rounded()))%").frame(minWidth: 32)
-                        zoomButton("plus", factor: 1.25, help: "Zoom in (⌘+). Pinch or ⌘ scroll also zoom")
-                    }
+                    Text(state.status ?? (state.showsTranslation ? state.language.map(Translator.name(of:)) : nil) ?? "Translate")
+                        .font(.system(size: 11.5, weight: .medium)).lineLimit(1).minimumScaleFactor(0.8)
+                    Spacer(minLength: 0)
+                    if state.status == nil { Text("T").font(.system(size: 10, weight: .medium)).foregroundStyle(on ? Color.onInk.opacity(0.75) : .faint) }
                 }
+                .padding(.horizontal, 8)
+                .frame(width: 120, height: 26)
             }
+            .buttonStyle(StripButtonStyle(on: on))
+            .help(state.showsTranslation ? "Show the original (T, or hold Space)" + (state.translator.map { ". Translated by \($0)" } ?? "") : "Translate the text where it is (T)")
+            Button(action: choose) {
+                Image(systemName: "chevron.down").font(.system(size: 8.5, weight: .bold)).frame(width: 22, height: 26)
+            }
+            .buttonStyle(StripButtonStyle())
+            .help("Another language or translator (← → or 1–9 for the language)")
+            .accessibilityLabel("Language and translator")
         }
-        .labelStyle(ReadoutLabelStyle())
-        .font(.system(size: 10.5, weight: .semibold).monospacedDigit())
-        // Always this wide, whatever it says, so the buttons never move under the pointer.
-        .frame(width: state.compactStrip ? Self.compactInfoWidth : Self.infoWidth)
-        .lineLimit(1)
-        .truncationMode(.tail)
     }
 
-    private var separator: some View {
-        Rectangle().fill(Color.primary.opacity(0.14)).frame(width: 1, height: 15).padding(.horizontal, 2)
-    }
+    private var on: Bool { state.showsTranslation && state.status == nil }
+}
 
-    private func zoomButton(_ symbol: String, factor: CGFloat, help: String) -> some View {
-        Button { zoom(factor) } label: {
-            Image(systemName: symbol)
-                .font(.system(size: 8, weight: .bold))
-                .frame(width: 16, height: 16)
-                .background(Circle().fill(Color.primary.opacity(0.08)))
+/// Behind the controls: the shade of the other panels, but nothing shows through. White words behind did, even at 96%.
+private struct ControlBacking: View {
+    var body: some View { ZStack { Color(nsColor: .windowBackgroundColor); PanelBacking() } }
+}
+
+/// Where the pointer is on the strip. SwiftUI doesn't say in a window that never takes the keys.
+final class StripPointer: ObservableObject {
+    @Published var place: CGPoint?
+}
+
+extension Color {
+    /// Around the strip and ×: hardly there on light, clear on dark, which would sink into a dark window behind.
+    fileprivate static let stripEdge = Color(nsColor: NSColor(name: nil) { $0.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua ? NSColor(white: 1, alpha: 0.32) : NSColor(white: 0, alpha: 0.12) })
+}
+
+/// ×, on the image's corner, where a window's is.
+struct FloatCloseButton: View {
+    @ObservedObject var state: FloatingImageState
+    var close: () -> Void = {}
+
+    var body: some View {
+        Button(action: close) {
+            Image(systemName: "xmark").font(.system(size: 9, weight: .bold))
+                .foregroundStyle(state.closeHovering ? Color.onInk : Color.primary)
+                .frame(width: 24, height: 24)
+                .background { if state.closeHovering { Color.ink } else { ControlBacking() } }
+                .clipShape(Circle())
+                .overlay(Circle().strokeBorder(Color.stripEdge, lineWidth: 0.75))
                 .contentShape(Circle())
         }
         .buttonStyle(.plain)
-        .help(help)
+        .help("Close (Esc)")
+        .accessibilityLabel("Close")
+        .fixedSize()
     }
 }
 
-/// An icon with its key beside it.
+/// The opacity and zoom while they change, or a message.
+struct FloatNote: View {
+    @ObservedObject var state: FloatingImageState
+
+    var body: some View {
+        Group {
+            if let message = state.message {
+                Text(message).lineLimit(2).multilineTextAlignment(.center).frame(maxWidth: 340)
+            } else {
+                HStack(spacing: 10) {
+                    Label("\(Int((state.zoom * 100).rounded()))%", systemImage: "magnifyingglass")
+                    if state.opacity < 1 { Label("\(Int((state.opacity * 100).rounded()))%", systemImage: "circle.lefthalf.filled") }
+                }
+                .labelStyle(ReadoutLabelStyle())
+            }
+        }
+        .font(.system(size: 11, weight: .medium).monospacedDigit())
+        .padding(.horizontal, 10).padding(.vertical, 6)
+        .background(ControlBacking())
+        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Color.stripEdge, lineWidth: 0.75))
+        .fixedSize()
+    }
+}
+
+/// A symbol with its name and key.
 private struct StripButton: View {
     let symbol: String
-    var keys: String?
-    var selected = false
+    let title: String
+    let keys: String
+    let compact: Bool
     let help: String
     let action: () -> Void
 
     var body: some View {
         Button(action: action) {
-            HStack(spacing: 3) {
-                if symbol == AIColors.symbol { AISymbol(size: 11) } else { Image(systemName: symbol).font(.system(size: 10.5, weight: .semibold)) }
-                if let keys {
-                    Text(keys)
-                        .font(.system(size: 8.5, weight: .semibold, design: .rounded))
-                        .foregroundStyle(selected ? Color.white.opacity(0.85) : Color.secondary)
+            HStack(spacing: 4) {
+                if symbol == AIColors.symbol { AISymbol(size: 12) } else { Image(systemName: symbol).font(.system(size: 11, weight: .medium)) }
+                if !compact {
+                    Text(title).font(.system(size: 11.5, weight: .medium))
+                    Text(keys).font(.system(size: 10, weight: .medium)).foregroundStyle(.faint)
                 }
             }
-            .padding(.horizontal, keys == nil ? 0 : 7)
-            .frame(minWidth: 24, minHeight: 24)
-            .foregroundStyle(selected ? Color.white : Color.primary)
-            .background(Capsule().fill(selected ? Color.accentColor : Color.clear)
-                .shadow(color: Color.accentColor.opacity(selected ? 0.35 : 0), radius: 5, y: 1))
-            .contentShape(Capsule())
+            .padding(.horizontal, compact ? 0 : 8)
+            .frame(minWidth: 27, minHeight: 26)
         }
         .buttonStyle(StripButtonStyle())
         .help(help)
+        .accessibilityLabel(title)
     }
 }
 
-/// A soft highlight while pressed.
+/// Charcoal when picked, else a soft highlight under the pointer.
 private struct StripButtonStyle: ButtonStyle {
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .background(Capsule().fill(Color.primary.opacity(configuration.isPressed ? 0.12 : 0)))
+    var on = false
+
+    func makeBody(configuration: Configuration) -> some View { Shape(on: on, configuration: configuration) }
+
+    private struct Shape: View {
+        let on: Bool
+        let configuration: Configuration
+        @EnvironmentObject private var pointer: StripPointer
+
+        var body: some View {
+            configuration.label
+                .foregroundStyle(on ? Color.onInk : Color.primary)
+                .background(GeometryReader { space in
+                    let over = pointer.place.map(space.frame(in: .global).contains) ?? false
+                    Capsule().fill(on ? Color.ink : Color.primary.opacity(configuration.isPressed ? 0.13 : over ? 0.07 : 0))
+                })
+                .contentShape(Capsule())
+        }
     }
 }
 
 private struct ReadoutLabelStyle: LabelStyle {
     func makeBody(configuration: Configuration) -> some View {
-        HStack(spacing: 3) {
-            configuration.icon.font(.system(size: 9.5, weight: .bold)).foregroundStyle(.secondary)
+        HStack(spacing: 4) {
+            configuration.icon.font(.system(size: 10.5, weight: .bold)).foregroundStyle(.secondary)
             configuration.title.lineLimit(1)
         }
     }
 }
-

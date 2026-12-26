@@ -50,6 +50,18 @@ public enum DateRange: String, CaseIterable, Identifiable {
     }
 }
 
+extension String {
+    /// Without accents and capitals, so "da nang" finds "Đà Nẵng".
+    public var searchFolded: String {
+        folding(options: [.caseInsensitive, .diacriticInsensitive], locale: nil).plainD
+    }
+
+    /// đ is a letter of its own to Unicode, not a d with an accent, so folding leaves it.
+    fileprivate var plainD: String {
+        replacingOccurrences(of: "đ", with: "d").replacingOccurrences(of: "Đ", with: "D")
+    }
+}
+
 /// What the shelf is showing: history or one pinboard, narrowed by search and filters.
 public struct ClipQuery: Equatable {
     public var text = ""
@@ -68,9 +80,11 @@ public struct ClipQuery: Equatable {
         guard type.matches(item), dateRange.contains(item.date, now: now) else { return false }
         if let sourceBundleID, item.sourceBundleID != sourceBundleID { return false }
         // Every word must appear somewhere, ignoring case and accents.
-        let terms = text.split(whereSeparator: \.isWhitespace)
+        let terms = text.searchFolded.split(whereSeparator: \.isWhitespace)
         guard !terms.isEmpty else { return true }
-        let haystack = item.searchableText
+        var haystack = item.searchableText
+        // Only when it matters: long clips are gone through at every letter typed.
+        if terms.contains(where: { $0.contains("d") }) { haystack = haystack.plainD }
         return terms.allSatisfy { haystack.range(of: $0, options: [.caseInsensitive, .diacriticInsensitive]) != nil }
     }
 

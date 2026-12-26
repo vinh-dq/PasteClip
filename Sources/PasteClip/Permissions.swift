@@ -252,6 +252,7 @@ final class WelcomeController {
             switch permission {
             case .clipboard: !permission.isOn
             case .notifications: settings.timerEnabled
+            case .screen: settings.captureEnabled
             default: true
             }
         })
@@ -476,7 +477,7 @@ struct WelcomeView: View {
     @ViewBuilder private var ai: some View {
         if settings.aiEnabled {
             if access.canAsk {
-                row(AIColors.symbol, "AI", access.usesKey() ? "Answers with your \(access.provider()) key." : "Apple Intelligence is ready on this Mac. No key needed.") { PermissionOn(words: "Ready") }
+                row(AIColors.symbol, "AI", access.usesKey ? "Answers with your \(access.provider) key." : "Apple Intelligence is ready on this Mac. No key needed.") { PermissionOn(words: "Ready") }
             } else {
                 row(AIColors.symbol, "AI", "Works with Apple Intelligence, or a free Gemini key.") { CapsuleButton(title: "Set Up…", action: setUpAI) }
             }
@@ -534,6 +535,7 @@ struct PermissionsGroup: View {
             switch $0 {
             case .clipboard: !$0.isOn
             case .notifications: settings.timerEnabled
+            case .screen: settings.captureEnabled
             default: true
             }
         }))

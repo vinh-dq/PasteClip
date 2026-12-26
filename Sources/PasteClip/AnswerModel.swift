@@ -11,10 +11,16 @@ struct AnswerRequest: Codable {
     var request: String
     /// The ready-made action it is, if one.
     var action: AIAction?
+    /// What the user typed to go along with it. The request has it too.
+    var note: String?
     /// The clips' pictures as they were sent, for when the clips are gone.
     var pictures: [Data] = []
     /// The text read in them, for a model that can't look at pictures.
     var pictureTexts: [String]?
+    /// The pages behind the links among them, once read.
+    var pages: [PageText]?
+    /// The one a translation goes into, when the request names it.
+    var language: String?
 
     static let chat = AnswerRequest(title: "New chat", request: "")
     var isChat: Bool { items.isEmpty && text == nil }
@@ -24,7 +30,33 @@ struct AnswerRequest: Codable {
         [request, text ?? items.map { "\($0.id) \($0.contentKey.hashValue)" }.joined(separator: ",")].joined(separator: "\u{1}")
     }
 
-    var subject: AIAction.Subject { items.count > 1 ? .several : items.first?.isImage == true ? .image : .text }
+    var subject: AIAction.Subject { items.count > 1 ? .several : items.first?.isImage == true ? .image : link != nil ? .page : .text }
+
+    /// The one link it's about.
+    var link: URL? { text == nil && items.count == 1 ? items[0].page : nil }
+
+    /// Asked about other words than the clip has, which stay in this chat.
+    mutating func change(text new: String) {
+        if text != nil { text = new } else if items.count == 1 {
+            items[0].text = new
+            items[0].kind = ClipKind.detect(new) == .link ? .link : .text
+        }
+        pages = nil
+        // How long an answer should be goes by how long the text is.
+        if let action, language == nil { request = action.request(language: nil, subject: subject, length: link == nil ? new.count : nil, note: note) }
+    }
+
+    /// No longer the ready-made one, if it was.
+    mutating func change(question: String) {
+        (title, request) = (question, question)
+        (action, language, note) = (nil, nil, nil)
+    }
+
+    /// What the clips say; of a link, its page once that's read.
+    var texts: [String] {
+        var pages = (pages ?? [])[...]
+        return items.compactMap { $0.isImage ? nil : $0.page != nil ? pages.popFirst()?.material ?? $0.text : $0.text }
+    }
 }
 
 /// The words being written, apart from the model: each new one redraws the text and nothing else.
@@ -32,6 +64,8 @@ final class AnswerText: ObservableObject {
     @Published fileprivate(set) var text = ""
     /// Seconds without a word, once that's longer than it usually takes; else 0.
     @Published fileprivate(set) var waited = 0
+    /// Not the model's turn yet: the page behind a link is being loaded.
+    @Published fileprivate(set) var isReading = false
 }
 
 /// One conversation: the answer, the changes asked for, and theirs. It goes on while another one is
@@ -52,6 +86,8 @@ final class AnswerModel: ObservableObject, Identifiable {
         var suggestion: AISuggestion?
         /// Given up by the user, with or without some words of an answer.
         var stopped = false
+        /// The part of an answer it's about.
+        var quote: String?
         /// The service ended it at its longest; nil in chats from before this was told.
         var isCut: Bool?
     }
@@ -68,7 +104,7 @@ final class AnswerModel: ObservableObject, Identifiable {
     @Published private(set) var isPinned = false
     private var settings: AppSettings { access.settings }
 
-    @Published private(set) var request: AnswerRequest { didSet { foldedText = nil } }
+    @Published private(set) var request: AnswerRequest { didSet { (foldedText, hasSigns) = (nil, nil) } }
     /// The last one is being answered while `working`.
     @Published private(set) var turns: [Turn] = [] { didSet { foldedText = nil } }
     let live = AnswerText()
@@ -76,12 +112,30 @@ final class AnswerModel: ObservableObject, Identifiable {
     /// The first words are there, so no more waiting is shown.
     @Published private(set) var writing = false
     @Published private(set) var failure: String?
+    /// The page couldn't be read, so nobody could have answered.
+    @Published private(set) var unreadPage: URL?
     @Published private(set) var asksConsent = false
     @Published private(set) var source = ""
     @Published private(set) var title = ""
     @Published var field = ""
     /// What goes along with the question being typed.
     @Published private(set) var attachments: [AnswerAttachment] = []
+    /// Part of an answer the question being typed is about.
+    @Published var quote: String?
+    /// An earlier question being changed in its place, and its words so far.
+    @Published var editing: Editing?
+    struct Editing {
+        let id: UUID, start: String
+        var words: String
+        /// The text it's about, when that can be changed too, and as it was.
+        var startText: String?, text: String?
+        /// The cursor is in the text rather than the question.
+        var inText = false
+    }
+    /// The cursor is in that one.
+    var typesEdit = false
+    /// What was there before a question was changed, until something else is asked.
+    private var before: (turns: [Turn], source: String, request: AnswerRequest)?
     /// Something couldn't be attached: said over the field until the next change.
     @Published private(set) var refusal: String?
     /// Pictures and files still being made ready to go along.
@@ -103,9 +157,10 @@ final class AnswerModel: ObservableObject, Identifiable {
     private var clock: Task<Void, Never>?
     /// All that's been written, drawn or not.
     private var latest = ""
-    private var prefersKey = false
     /// This Mac answers instead, chosen while a service kept the user waiting.
     private var here = false
+    /// The words of a picture are read by the service too, as the user picked it, or macOS can't read them now.
+    private var readsWithService = false
     private var asksAgain = false
 
     init(_ request: AnswerRequest, access: AIAccess, history: AnswerHistory) {
@@ -116,7 +171,7 @@ final class AnswerModel: ObservableObject, Identifiable {
         self.history = history
         store = access.store
         title = request.title.replacingOccurrences(of: "\n", with: " ")
-        source = access.provider()
+        source = access.provider
     }
 
     /// One kept from before.
@@ -135,13 +190,16 @@ final class AnswerModel: ObservableObject, Identifiable {
         store = access.store
     }
 
-    var saved: SavedChat { SavedChat(id: id, used: used, title: title, source: source, request: request, turns: replaced.map { turns.dropLast() + [$0.turn] } ?? turns, pinned: isPinned ? true : nil,
+    var saved: SavedChat { SavedChat(id: id, used: used, title: title, source: source, request: working && replaced == nil ? before?.request ?? request : request, turns: working && replaced == nil ? before?.turns ?? kept : kept, pinned: isPinned ? true : nil,
                                           draft: field.isEmpty ? nil : field) }
+
+    private var kept: [Turn] { replaced.map { turns.dropLast() + [$0.turn] } ?? turns }
 
     /// Taken off the list before anything was asked: what was in the field goes with it.
     func forget() {
         field = ""
         attachments = []
+        quote = nil
         refusal = nil
         submitsWhenReady = false
         title = request.title.replacingOccurrences(of: "\n", with: " ")
@@ -162,7 +220,7 @@ final class AnswerModel: ObservableObject, Identifiable {
     var noun: String {
         if isChat { return "your question" }
         if request.text != nil { return "this text" }
-        return request.items.count > 1 ? "these clips" : request.items.first?.isImage == true ? "this picture" : "this clip"
+        return request.items.count > 1 ? "these clips" : request.items.first?.isImage == true ? "this picture" : request.link != nil ? "this page" : "this clip"
     }
 
     /// What it's about in a few words, to tell conversations apart.
@@ -172,6 +230,10 @@ final class AnswerModel: ObservableObject, Identifiable {
         if let text = request.text { return oneLine(text) }
         if request.items.count > 1 { return "\(request.items.count) clips" }
         guard let item = request.items.first else { return "" }
+        if let link = request.link {
+            let title = item.title ?? request.pages?.first?.title ?? LinkPreviews.shared.preview(for: link.absoluteString)?.title
+            return title.map { "\(oneLine($0)) · \(PageText.site(link))" } ?? link.absoluteString
+        }
         return item.title ?? (item.isImage ? "Picture" : oneLine(item.text ?? ""))
     }
 
@@ -182,11 +244,26 @@ final class AnswerModel: ObservableObject, Identifiable {
     /// A question can always be typed: while an answer is being written it waits for its turn.
     var canType: Bool { access.canAsk && !asksConsent }
     /// There's something to send.
-    var hasQuestion: Bool { attaching > 0 || !attachments.isEmpty || !field.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+    var hasQuestion: Bool {
+        guard !pageMissing else { return false }
+        // About a part that was picked, something has to be said.
+        return !field.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || quote == nil && (attaching > 0 || attachments.contains(where: \.isReadable))
+    }
+
+    /// A page over the field couldn't be read and there's nothing else to go on: any answer would only say so. The question
+    /// stays until the page is there, its text was pasted, or it was taken off.
+    var pageMissing: Bool { attaching == 0 && !attachments.isEmpty && !attachments.contains(where: \.isReadable) }
+    var missingPages: [URL] { attachments.compactMap { $0.isReadable || $0.isReading ? nil : $0.page?.link } }
+
+    func readAgain() { missingPages.forEach { attach($0) } }
 
     private var picturesWait: Bool { attachments.contains { $0.jpeg != nil } }
+    private var pagesWait: Bool { attachments.contains { $0.page?.text != nil } }
+    /// Something over the field that ready-made questions can be asked about.
+    var offersAsks: Bool { !isNew || picturesWait || pagesWait }
 
     var suggestions: [AISuggestion] {
+        if pagesWait, !picturesWait { return AISuggestion.waitingPage(language: settings.translationTargets.first ?? "en") }
         if picturesWait { return AISuggestion.waiting(language: settings.translationTargets.first ?? "en") }
         if isChat, turns.contains(where: { $0.attachments.contains { $0.jpeg != nil } }) {
             return AISuggestion.chatWithPicture(language: settings.translationTargets.first ?? "en")
@@ -195,7 +272,9 @@ final class AnswerModel: ObservableObject, Identifiable {
     }
 
     private var ownSuggestions: [AISuggestion] {
-        isChat ? AISuggestion.chat : AISuggestion.all(for: request.subject).filter { $0.title != title }
+        if !isChat, request.subject == .image { return AISuggestion.all(for: .image).filter { $0.title != title } }
+        let last = isChat ? turns.last?.answer ?? "" : answer
+        return AISuggestion.after(last, of: request.action, inChat: isChat, languages: settings.translationTargets, small: here || !access.usesKey)
     }
 
     // MARK: - Saved prompts
@@ -227,21 +306,23 @@ final class AnswerModel: ObservableObject, Identifiable {
 
     func offer(_ load: @escaping @Sendable () async -> [AnswerAttachment.Made]) {
         attachments.removeAll { offered.contains($0.id) }
+        offered = []
         attach {
             let made = await load()
             let ids = made.compactMap { try? $0.get().id }
-            await MainActor.run { self.offered = Set(ids) }
+            await MainActor.run { self.offered.formUnion(ids) }
             return made
         }
     }
 
     func offer(_ items: [ClipItem]) {
-        let store = store
+        let store = store, links = items.compactMap(\.page), items = items.filter { $0.page == nil }
         offer {
             var made: [AnswerAttachment.Made] = []
             for item in items { made.append(await AnswerAttachment.clip(item, in: store)) }
             return made
         }
+        offered.formUnion(links.map(attach))
     }
 
     /// `load` runs away from the main thread.
@@ -255,7 +336,52 @@ final class AnswerModel: ObservableObject, Identifiable {
         }
     }
 
+    /// Its page is read at once, so it's ready by the time the question is typed.
+    @discardableResult func attach(_ link: URL) -> UUID {
+        if let same = attachments.first(where: { $0.page?.link == link }) {
+            // Added again: another try, if it couldn't be read.
+            guard !same.isReadable, !same.isReading else { return same.id }
+            attachments.removeAll { $0.id == same.id }
+        }
+        refusal = nil
+        let made = AnswerAttachment.link(link), id = made.id
+        attachments.append(made)
+        attaching += 1
+        if settings.linkPreviews { LinkPreviews.shared.load(link.absoluteString) }
+        let languages = store.recognitionLanguages
+        Task { @MainActor in
+            let read: Result<PageText, Error>
+            do { read = .success(try await PageReader.shared.page(link, languages: languages)) } catch { read = .failure(error) }
+            // Not on the main thread: a long page has many words to count.
+            let words = await Task.detached { (try? read.get())?.words ?? 0 }.value
+            self.attaching -= 1
+            self.fill(id, link, read, words: words)
+            self.sendWhenReady()
+        }
+        return id
+    }
+
+    private func fill(_ id: UUID, _ link: URL, _ read: Result<PageText, Error>, words: Int) {
+        // Taken off meanwhile.
+        guard let i = attachments.firstIndex(where: { $0.id == id }) else { return }
+        var page = AnswerAttachment.Page(link: link)
+        switch read {
+        case .success(let found):
+            let most = AIPromptText.maxLength * 9 / 10
+            page.text = String(found.text.prefix(most))
+            page.words = words
+            if let title = found.title { attachments[i].name = title }
+            if found.text.count > most { refusal = "Only the first part of this page was added: it's longer than \(most.formatted()) characters." }
+        case .failure(let error):
+            page.problem = error.localizedDescription
+            // To be seen before the question goes out without it.
+            submitsWhenReady = false
+        }
+        attachments[i].content = .page(page)
+    }
+
     func attach(_ item: ClipItem) {
+        if let link = item.page { return _ = attach(link) }
         let store = store
         attach { [await AnswerAttachment.clip(item, in: store)] }
     }
@@ -284,6 +410,10 @@ final class AnswerModel: ObservableObject, Identifiable {
             }
             attachments.append(attachment)
         }
+        sendWhenReady()
+    }
+
+    private func sendWhenReady() {
         guard submitsWhenReady, attaching == 0 else { return }
         submitsWhenReady = false
         // Not without something the user meant to send along.
@@ -297,8 +427,11 @@ final class AnswerModel: ObservableObject, Identifiable {
 
     /// Esc in an unsent question. False if there was none.
     func clearQuestion() -> Bool {
-        guard hasQuestion else { return false }
-        if field.isEmpty { attachments = [] }
+        guard !field.isEmpty || hasQuestion || !attachments.isEmpty || quote != nil else { return false }
+        if field.isEmpty {
+            attachments = []
+            quote = nil
+        }
         field = ""
         refusal = nil
         submitsWhenReady = false
@@ -310,20 +443,22 @@ final class AnswerModel: ObservableObject, Identifiable {
         return true
     }
 
-    var canSuggest: Bool { canType && attaching == 0 && !working && (canUse || picturesWait) }
+    var canSuggest: Bool { canType && attaching == 0 && !working && (canUse || picturesWait || pagesWait) }
 
-    /// A failed answer from this Mac can be tried with the key, unless the user said this Mac only.
-    var offersKey: TranslationService? {
-        guard failure != nil, settings.aiProvider == .automatic, !here, !access.usesKey(prefersKey: prefersKey) else { return nil }
-        return access.keyService
-    }
+    /// This Mac took over from a service and failed too: back to the service.
+    var offersKey: TranslationService? { failure != nil && unreadPage == nil && here && access.usesKey ? access.keyService : nil }
 
     /// Whether this Mac could answer in place of a service that is slow or fails.
-    var offersMac: Bool { !here && access.usesKey(prefersKey: prefersKey) && access.onDevice == .ready }
+    var offersMac: Bool { !here && !isReadingHere && unreadPage == nil && access.usesKey && access.onDevice == .ready }
+
+    /// The service that could read a picture's words, while this Mac is slow to.
+    var offersReader: TranslationService? { isReadingHere && access.usesKey ? access.keyService : nil }
+
+    func readWithService() { providerChanged() }
 
     /// Whether a faster model could answer. With one sample picture, Gemini's small one took 0.6–1.8 s
     /// to the first word, and a larger one 11–79 s.
-    var offersFast: Bool { !here && access.usesKey(prefersKey: prefersKey) && access.speed == .thorough }
+    var offersFast: Bool { !here && !isReadingHere && access.usesKey && access.speed == .thorough }
 
     func useFast() {
         settings.aiSpeed = .fast
@@ -347,8 +482,10 @@ final class AnswerModel: ObservableObject, Identifiable {
         working = false
         writing = false
         failure = nil
+        unreadPage = nil
         asksConsent = false
         live.text = ""
+        live.isReading = false
         live.waited = 0
         latest = ""
     }
@@ -364,7 +501,9 @@ final class AnswerModel: ObservableObject, Identifiable {
         conversation = nil
         var back = queued
         queued = []
-        if !restore() {
+        if written.isEmpty, replaced == nil, let changed = undoChange() {
+            back.insert(changed, at: 0)
+        } else if !restore() {
             last.stopped = true
             last.answer = written
             // Half a change is there to read; Paste keeps to the last whole text.
@@ -394,7 +533,7 @@ final class AnswerModel: ObservableObject, Identifiable {
     private func replaceLast() {
         guard let last = turns.last else { return }
         if replaced == nil, !last.answer.isEmpty { replaced = (last, source) }
-        turns[turns.count - 1] = Turn(question: last.question, request: last.request, attachments: last.attachments, suggestion: last.suggestion)
+        turns[turns.count - 1] = Turn(question: last.question, request: last.request, attachments: last.attachments, suggestion: last.suggestion, quote: last.quote)
         conversation = nil
     }
 
@@ -404,6 +543,107 @@ final class AnswerModel: ObservableObject, Identifiable {
         // A suggestion's words weren't typed; what went along with it was put there by the user.
         field = (asked.compactMap { $0.suggestion == nil ? $0.question : nil } + [field]).filter { !$0.isEmpty }.joined(separator: "\n")
         attachments = asked.flatMap(\.attachments) + attachments
+        quote = asked.lazy.compactMap(\.quote).first ?? quote
+    }
+
+    // MARK: - Changing a question
+
+    /// The last question that was typed or picked, for ⌘E.
+    var lastQuestion: Turn? { turns.last { asked($0) != nil } }
+
+    /// The first question about a clip, which the request has rather than the turn.
+    func opens(_ turn: Turn) -> Bool { !isChat && turn.id == turns.first?.id }
+
+    /// What was asked, as it's shown; nil for something sent without a word.
+    func asked(_ turn: Turn) -> String? { turn.question ?? (opens(turn) ? request.title : nil) }
+
+    /// The one text it's about, if that is all there is.
+    private func text(of turn: Turn) -> String? {
+        if opens(turn) {
+            if let text = request.text { return text }
+            guard request.items.count == 1, let item = request.items.first, !item.isImage, item.page == nil else { return nil }
+            return item.text
+        }
+        let texts = turn.attachments.compactMap { if case .text(let text) = $0.content { text } else { nil } }
+        return texts.count == 1 ? texts[0] : nil
+    }
+
+    func copyQuestion(_ turn: Turn) { asked(turn).map { store.copyWithoutSaving($0) } }
+
+    /// Not while an answer is coming: Esc gives its question back to be changed.
+    func edit(_ turn: Turn) {
+        guard !working, canType, var question = asked(turn) else { return NSSound.beep() }
+        // A saved prompt is shown by its name; its words are what can be changed.
+        if turn.question == nil, request.action == nil { question = request.request }
+        let text = text(of: turn)
+        editing = Editing(id: turn.id, start: question, words: question, startText: text, text: text)
+    }
+
+    func cancelEdit() {
+        editing = nil
+        typesEdit = false
+    }
+
+    /// Asks the question in its new words. Its answer and all that came after give way to the new one.
+    func sendEdit() {
+        guard let editing, !working, let i = turns.firstIndex(where: { $0.id == editing.id }) else { return cancelEdit() }
+        let words = editing.words.trimmingCharacters(in: .whitespacesAndNewlines)
+        let text = editing.text != editing.startText ? editing.text : nil
+        guard !words.isEmpty, text?.allSatisfy(\.isWhitespace) != true else { return NSSound.beep() }
+        cancelEdit()
+        // Nothing changed: what there is still answers it.
+        let isSame = words == editing.start.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !isSame || text != nil else { return }
+        var old = turns[i], all = (turns, source, request)
+        if opens(old) {
+            // Only here: the clip itself stays as it is.
+            if let text { request.change(text: text) }
+            if old.question == nil, !isSame { request.change(question: words) }
+        } else if let text, let at = old.attachments.firstIndex(where: { if case .text = $0.content { true } else { false } }) {
+            old.attachments[at] = .text(text)
+        }
+        let isFirst = opens(old) && old.question == nil
+        turns.removeSubrange(i...)
+        conversation = nil
+        replaced = nil
+        add(isFirst ? Turn(request: request.request, attachments: old.attachments)
+            : isSame ? Turn(question: old.question, request: old.request, attachments: old.attachments, suggestion: old.suggestion, quote: old.quote)
+            : Turn(question: words, request: Self.request(words, about: old.quote), attachments: old.attachments, quote: old.quote), restoring: all)
+    }
+
+    private static func request(_ words: String, about quote: String?) -> String { quote.map { AIPromptText.about($0, words) } ?? words }
+
+    /// ⌘Z after a question was changed: what was there is back. False if there's nothing to bring back.
+    func undoEdit() -> Bool {
+        guard before != nil else { return false }
+        let waiting = queued
+        queued = []
+        reset()
+        _ = undoChange(opensAgain: false)
+        giveBack(waiting)
+        history?.save(self)
+        return true
+    }
+
+    /// Gives back the changed question, without what went along with it: that is in the one that's back.
+    private func undoChange(opensAgain: Bool = true) -> Turn? {
+        guard let before, let changed = turns.last else { return nil }
+        // Its text has no place in the field: the question is open for changing again, as it was sent.
+        let words = opens(changed) && changed.question == nil && request.action != nil ? request.title : changed.question ?? request.request
+        let text = text(of: changed), hadPlace = turns.count - 1
+        (turns, source, request) = before
+        if opensAgain, turns.indices.contains(hadPlace), opens(turns[hadPlace]) || text != self.text(of: turns[hadPlace]) {
+            self.before = nil
+            (replaced, conversation) = (nil, nil)
+            edit(turns[hadPlace])
+            editing?.words = words
+            editing?.text = text
+            return Turn()
+        }
+        self.before = nil
+        replaced = nil
+        conversation = nil
+        return Turn(question: changed.question)
     }
 
     /// The last question once more, for another answer.
@@ -417,14 +657,15 @@ final class AnswerModel: ObservableObject, Identifiable {
     /// Another model was picked. A single answer is given anew by it; a longer conversation goes on
     /// with it from the next question.
     func providerChanged() {
-        prefersKey = false
         here = false
+        readsWithService = access.usesKey
         switchEngine()
     }
 
     /// This Mac takes over from a service that is slow or failed.
     func answerHere() {
         here = true
+        readsWithService = false
         switchEngine()
     }
 
@@ -437,7 +678,7 @@ final class AnswerModel: ObservableObject, Identifiable {
 
     func retry(withKey: Bool = false) {
         guard !turns.isEmpty else { return }
-        if withKey { prefersKey = true }
+        if withKey { here = false }
         send()
     }
 
@@ -446,25 +687,30 @@ final class AnswerModel: ObservableObject, Identifiable {
         guard attaching == 0 else { return submitsWhenReady = true }
         let text = field.trimmingCharacters(in: .whitespacesAndNewlines)
         // Something sent without a word: what most people want to know about it.
-        let request = !text.isEmpty ? text : attachments.contains { $0.jpeg != nil } ? "What is this? Explain what it shows." : "Explain this."
-        let turn = Turn(question: text.isEmpty ? nil : text, request: request, attachments: attachments)
+        // Nothing said about the part that was picked, or only a page that couldn't be read.
+        guard !text.isEmpty || quote == nil && attachments.contains(where: \.isReadable) else { return }
+        let request = !text.isEmpty ? Self.request(text, about: quote) : attachments.contains { $0.jpeg != nil } ? "What is this? Explain what it shows." : "Explain this."
+        let turn = Turn(question: text.isEmpty ? nil : text, request: request, attachments: attachments, quote: quote)
         field = ""
         attachments = []
+        quote = nil
         refusal = nil
         if working { queued.append(turn) } else { add(turn) }
     }
 
     func ask(_ suggestion: AISuggestion) {
         guard canSuggest else { return }
-        // A picture waiting over the field is what it's about; words typed there stay.
-        let pictures = picturesWait ? attachments : []
-        attachments = picturesWait ? [] : attachments
+        // A picture or page waiting over the field is what it's about; words typed there stay.
+        let waits = picturesWait || pagesWait, about = waits ? attachments.filter(\.isReadable) : []
+        if waits { attachments = [] }
         refusal = nil
-        add(Turn(question: suggestion.title, request: suggestion.request, attachments: pictures, suggestion: suggestion))
+        add(Turn(question: suggestion.title, request: suggestion.request, attachments: about, suggestion: suggestion))
     }
 
-    private func add(_ turn: Turn) {
+    private func add(_ turn: Turn, restoring old: (turns: [Turn], source: String, request: AnswerRequest)? = nil) {
         var turn = turn
+        cancelEdit()
+        before = old
         // One without an answer gives way to the next, which has its words and pictures too.
         if let last = turns.last, last.answer.isEmpty {
             turns.removeLast()
@@ -479,7 +725,8 @@ final class AnswerModel: ObservableObject, Identifiable {
             }
         }
         turns.append(turn)
-        if isChat, turns.count == 1 {
+        // A changed question keeps the chat's name, which the user knows it by.
+        if isChat, turns.count == 1, old == nil {
             let name = (turn.question ?? turn.attachments.first?.name ?? "").split(whereSeparator: \.isWhitespace).joined(separator: " ")
             title = String(name.prefix(80))
         }
@@ -495,11 +742,20 @@ final class AnswerModel: ObservableObject, Identifiable {
         send()
     }
 
+    /// Not sent, now or later: this Mac answers, until someone else is picked at the top.
+    func keepOnMac() {
+        asksConsent = false
+        access.keepOnMac()
+        send()
+    }
+
     /// Not sent: back to the answer there was. False with none, when there's nothing to show.
     func decline() -> Bool {
         asksConsent = false
-        if restore() {
-            prefersKey = false
+        if restore() { return true }
+        if let changed = undoChange() {
+            giveBack([changed])
+            history?.save(self)
             return true
         }
         guard turns.count > 1 || isChat else { return false }
@@ -509,11 +765,11 @@ final class AnswerModel: ObservableObject, Identifiable {
         return true
     }
 
-    private var provider: String { here ? "On this Mac" : access.provider(prefersKey: prefersKey) }
+    private var provider: String { here ? "On this Mac" : access.provider }
 
     private func consents() -> Bool {
         source = provider
-        guard !here, access.needsConsent(prefersKey: prefersKey) else { return true }
+        guard !here, access.needsConsent else { return true }
         consentShown = Date()
         consentTo = access.keyService
         asksConsent = true
@@ -522,19 +778,25 @@ final class AnswerModel: ObservableObject, Identifiable {
 
     /// Who answers now, as chosen here or in Settings.
     private var currentPartner: String {
-        guard !here, access.usesKey(prefersKey: prefersKey), let service = access.keyService else { return "mac" }
+        guard !here, access.usesKey, let service = access.keyService else { return "mac" }
         return "\(service.rawValue) \(access.model(of: service, at: settings.aiSpeed)) \(settings.aiSpeed == .thorough)"
     }
 
-    private func engine() -> Result<AIConversation.Engine, TranslationFailure> { here ? .success(.onDevice) : access.engine(prefersKey: prefersKey) }
+    private func engine() -> Result<AIConversation.Engine, TranslationFailure> { here ? .success(.onDevice) : access.engine() }
 
     /// The language to answer in; nil for the clip's own.
     private var answerLanguage: String? {
-        if request.action?.keepsLanguage == true { return nil }
+        if let language = request.language { return language }
+        // Copied out as they are, never translated.
+        if request.action?.keepsLanguage == true || request.action == .readText { return nil }
         // A picture has no language of its own: the first one the user reads.
         let picture = request.text == nil && request.items.allSatisfy(\.isImage)
         return settings.aiLanguage ?? (picture ? settings.translationTargets.first : nil)
     }
+
+    private func readsText(_ turn: Turn) -> Bool { turn.suggestion?.readsText == true || (turn.question == nil && !isChat && request.action == .readText) }
+    /// macOS is reading the words of a picture, whoever answers the rest.
+    private var isReadingHere = false
 
     /// Sends the last message.
     private func send() {
@@ -543,12 +805,19 @@ final class AnswerModel: ObservableObject, Identifiable {
         let varied = asksAgain
         asksAgain = false
         let language = answerLanguage
-        if turn.suggestion?.readsText == true || (turn.question == nil && !isChat && request.action == .readText) {
+        isReadingHere = readsText(turn) && !((readsWithService || TextRecognizer.isFailing) && access.usesKey && !here)
+        if isReadingHere {
             source = "On this Mac"
             // The conversation doesn't know of it: told anew with the next question.
             conversation = nil
             return run { model, _ in
                 let words = try await model.wordsInPictures()
+                if words.isEmpty, TextRecognizer.isFailing {
+                    // Not "no text": macOS couldn't read. The service does, if there's one.
+                    guard model.access.usesKey, !model.here else { throw TranslationFailure.server(TextRecognizer.nothingFoundMessage) }
+                    Task { @MainActor in model.send() }
+                    throw CancellationError()
+                }
                 return words.isEmpty ? ("There's no text to read in this picture.", true) : (words, false)
             }
         }
@@ -565,9 +834,17 @@ final class AnswerModel: ObservableObject, Identifiable {
         }
         let known = settings.translationTargets, before = answer, last = turns.dropLast().last?.answer
         run { model, update in
+            if let suggestion = turn.suggestion, let target = suggestion.language, !suggestion.standsAlone, case .onDevice = engine {
+                // The answer there is, rather than what it was made from.
+                let translated = try await AIConversation(engine: engine, instructions: AIPromptText.instructions(language: target))
+                    .ask(AIAction.translate.request(language: target) + " Keep its bullets and ** signs.", readyMade: true, texts: [before], language: target, known: known, varied: varied, update: update)
+                model.conversation = nil
+                return (translated, false)
+            }
             if let target = turn.suggestion?.language, case .onDevice = engine {
                 // Apple's model copies a picture's words rather than translating them; given as text, it does.
-                let words = try await model.wordsInPictures()
+                let texts = turn.attachments.compactMap(\.text)
+                let words = texts.isEmpty ? try await model.wordsInPictures() : texts.joined(separator: "\n\n")
                 guard !words.isEmpty else { return ("There's no text to read in this picture.", true) }
                 let translated = try await AIConversation(engine: engine, instructions: AIPromptText.instructions(language: target))
                     .ask(AIAction.translate.request(language: target, subject: .text), readyMade: true, texts: [words], language: target, known: known, varied: varied, update: update)
@@ -576,8 +853,9 @@ final class AnswerModel: ObservableObject, Identifiable {
             }
             let conversation = try await model.conversation(with: engine, language: language)
             let isFirst = before.isEmpty && !model.isChat
-            if model.isChat || !turn.attachments.isEmpty && !isFirst {
-                return (try await model.say(turn, in: conversation, after: last, varied: varied, update: update), false)
+            if model.isChat || (!turn.attachments.isEmpty || turn.quote != nil) && !isFirst {
+                // About a part of the text, it isn't the text: Paste keeps to that one.
+                return (try await model.say(turn, in: conversation, after: last, varied: varied, update: update), turn.quote != nil && !model.isChat)
             }
             if isFirst {
                 // Nothing answered yet: the clips go along.
@@ -589,12 +867,19 @@ final class AnswerModel: ObservableObject, Identifiable {
                 try Task.checkCancellation()
                 let readyMade = turn.question == nil && model.request.action != nil
                 return (try await conversation.ask(turn.request, readyMade: readyMade, texts: material.texts, images: material.images,
-                                                   language: language, known: known, varied: varied, update: update), false)
+                                                   language: language, known: known, varied: varied, action: readyMade ? model.request.action : nil, note: model.request.note,
+                                                   read: await model.reading(material.images, for: conversation), update: update), false)
             }
             if let suggestion = turn.suggestion, suggestion.standsAlone {
+                // The small model is shown the picture again rather than relying on what it remembers of it.
+                if case .onDevice = engine, let action = suggestion.action, let pictures = try? await model.material(pictures: conversation.seesPictures), !pictures.images.isEmpty,
+                   let answer = try await conversation.explain(suggestion.request, action: action, typed: false, texts: pictures.texts, images: pictures.images,
+                                                               read: await model.reading(pictures.images, for: conversation), language: language ?? known.first, varied: varied, update: update) {
+                    return (answer, false)
+                }
                 return (try await conversation.ask(suggestion.request, readyMade: true, texts: [], language: nil, known: known, varied: varied, update: update), false)
             }
-            let source = model.request.text ?? model.request.items.compactMap { $0.isImage ? nil : $0.text }.joined(separator: "\n\n")
+            let source = model.request.text ?? model.request.texts.joined(separator: "\n\n")
             return try await conversation.reply(turn.request, asked: turn.suggestion.map { .change($0.request) }, to: before, source: source,
                                                 language: language, reader: known.first, varied: varied, update: update)
         }
@@ -604,7 +889,12 @@ final class AnswerModel: ObservableObject, Identifiable {
     @MainActor
     private func conversation(with engine: AIConversation.Engine, language: String?) async throws -> AIConversation {
         if let conversation { return conversation }
-        let instructions = isChat ? AIPromptText.chat : AIPromptText.instructions(language: language)
+        var small = false
+        if case .onDevice = engine { small = true }
+        let words = String((request.text ?? request.items.compactMap(\.text).joined(separator: "\n")).prefix(4000))
+        let instructions = isChat ? AIPromptText.chat(small: small) : AIPromptText.instructions(language: language, look: look, small: small)
+            + (request.action == .rewrite ? AIPromptText.natural(in: AILanguage.of(words, known: settings.translationTargets), text: words)
+               : request.action == .reply ? AIPromptText.natural(in: AILanguage.of(words, known: settings.translationTargets)) : "") + (request.action == .reply ? AIPromptText.style(settings.writingStyle) : "")
         let sees = AIConversation(engine: engine, instructions: "").seesPictures
         var said: [AITurn] = []
         for (i, turn) in turns.dropLast().enumerated() where !turn.answer.isEmpty {
@@ -634,6 +924,37 @@ final class AnswerModel: ObservableObject, Identifiable {
         return (texts, [])
     }
 
+    /// The words in the pictures that go along, for Apple's model: it takes small print for something else.
+    @MainActor
+    private func reading(_ images: [Data], of turn: Turn? = nil, for conversation: AIConversation) async -> [String] {
+        guard case .onDevice = conversation.engine, !images.isEmpty else { return [] }
+        let sent = (turn ?? turns.last)?.attachments.filter { $0.jpeg != nil } ?? [], languages = store.recognitionLanguages
+        let work = Task { @MainActor [weak self] () -> [String] in
+            guard sent.isEmpty else {
+                var read: [String] = []
+                for picture in sent { read.append(await picture.readText(languages: languages) ?? "") }
+                return read
+            }
+            _ = try? await self?.material(pictures: false)
+            return self?.request.pictureTexts ?? []
+        }
+        // Usually well under a second. When macOS has to make its reader ready, or can't, that takes up to a minute
+        // and a half: the picture alone has to do then.
+        return await withCheckedContinuation { done in
+            var isDone = false
+            func finish(_ read: [String]) {
+                guard !isDone else { return }
+                isDone = true
+                done.resume(returning: read)
+            }
+            Task { @MainActor in finish(await work.value) }
+            Task { @MainActor in
+                try? await Task.sleep(for: .seconds(5))
+                finish([])
+            }
+        }
+    }
+
     /// The words in the pictures sent last, read by Vision.
     @MainActor
     private func wordsInPictures() async throws -> String {
@@ -660,11 +981,32 @@ final class AnswerModel: ObservableObject, Identifiable {
         let words = turn.suggestion == nil ? turn.question : turn.suggestion?.standsAlone == true ? nil : last
         var isOnDevice = false
         if case .onDevice = conversation.engine { isOnDevice = true }
-        if turn.suggestion?.language == nil, words == nil || isOnDevice || turn.suggestion != nil {
+        if turn.suggestion?.language == nil, turn.suggestion?.readsText != true, words == nil || isOnDevice || turn.suggestion != nil {
             let language = words.flatMap { AILanguage.of($0, known: known) } ?? settings.aiLanguage ?? known.first ?? "en"
             message += "\n\nAnswer in \(Translator.fullName(of: language))\(turn.question == nil || turn.suggestion != nil ? "." : ", unless the request names another language.")"
         }
-        return try await conversation.send(message, images: images, exact: isOnDevice && !varied, update: update)
+        guard isOnDevice else { return try await conversation.send(message, images: images, update: update) }
+        // Told in words to say it shorter, the small model left a line or two of a whole page.
+        if let last, turn.attachments.isEmpty, turn.quote == nil, turn.suggestion?.request == AISuggestion.chat[0].request || turn.suggestion == nil && AIFollowUp.asksForLess(turn.request),
+           let shorter = try await conversation.shorten(last, language: AILanguage.of(last, known: known), varied: varied, update: update) { return shorter }
+        // The same for the other two, which came back word for word.
+        if let last, turn.suggestion?.request == AISuggestion.simpler.request,
+           let simpler = try await conversation.simplify(last, language: AILanguage.of(last, known: known), varied: varied, update: update) { return simpler }
+        if let last, turn.suggestion?.request == AISuggestion.chat[1].request, let about = turns.dropLast().last(where: { !$0.attachments.isEmpty }) {
+            let (texts, images) = try await contents(of: about, pictures: conversation.seesPictures)
+            if let more = try await conversation.explain(turn.request, action: .explain, typed: false, texts: texts, images: images,
+                                                          read: await reading(images, of: about, for: conversation), language: AILanguage.of(last, known: known), varied: varied, update: update),
+               more.count > last.count { return more }
+        }
+        let read = await reading(images, for: conversation)
+        // Sent without a word, it's to be explained.
+        let action = turn.suggestion?.action ?? (turn.question == nil && turn.suggestion == nil ? .explain : nil)
+        if turn.suggestion == nil || action != nil {
+            let language = turn.question.flatMap { turn.suggestion == nil ? AILanguage.of($0, known: known) : nil } ?? settings.aiLanguage ?? known.first
+            if let answer = try await conversation.explain(turn.request, action: action, typed: turn.question != nil && turn.suggestion == nil, texts: texts, images: images,
+                                                           read: read, language: language, varied: varied, update: update) { return answer }
+        }
+        return try await conversation.send(message + AIPromptText.reading(read), images: images, exact: !varied, update: update)
     }
 
     private func run(_ body: @escaping @MainActor (AnswerModel, @escaping (String) -> Void) async throws -> (text: String, isAside: Bool)) {
@@ -726,6 +1068,14 @@ final class AnswerModel: ObservableObject, Identifiable {
         let message = error.localizedDescription
         reset()
         conversation = nil
+        if let changed = before == nil || replaced != nil || error as? AIFailure != .tooMuch ? nil : undoChange() {
+            giveBack([changed] + queued)
+            queued = []
+            refusal = message
+            history?.save(self)
+            return
+        }
+        if error is PageText.Failure { unreadPage = request.link }
         // Can't work however often it's asked: back to the field, to take something out.
         if let error = error as? AIFailure, [.tooMuch, .cannotSee].contains(error), replaced == nil, turns.count > 1 || isChat, let last = turns.last, last.suggestion == nil {
             turns.removeLast()
@@ -764,12 +1114,35 @@ final class AnswerModel: ObservableObject, Identifiable {
             let images = files.isEmpty ? request.pictures : files, languages = store.recognitionLanguages
             let read = await Task.detached {
                 var texts: [String] = []
-                for image in images { if let text = await AIPicture.text(in: image, languages: languages) { texts.append(text) } }
+                for image in images { texts.append(await AIPicture.text(in: image, languages: languages) ?? "") }
                 return texts
             }.value
             request.pictureTexts = read
         }
-        let texts = request.items.compactMap { $0.isImage ? nil : $0.text } + (pictures ? [] : request.pictureTexts ?? [])
+        let links = request.items.compactMap(\.page)
+        if request.pages == nil, !links.isEmpty {
+            guard links.count <= 10 else { throw TranslationFailure.server("That's more than 10 links. Pick fewer.") }
+            live.isReading = true
+            defer { live.isReading = false }
+            if settings.linkPreviews { links.forEach { LinkPreviews.shared.load($0.absoluteString) } }
+            let languages = store.recognitionLanguages
+            // At the same time: each may take seconds.
+            let reads = links.map { link in Task { try await PageReader.shared.page(link, languages: languages) } }
+            var pages: [PageText] = []
+            for (link, read) in zip(links, reads) {
+                do { pages.append(try await read.value) } catch {
+                    // Among other clips it's told to the model; alone there's nothing to ask about.
+                    guard request.items.count > 1, !(error is CancellationError) else { throw error }
+                    pages.append(PageText(url: link, title: nil, text: "(The page \(link.absoluteString) could not be read. Say so, and never guess what is on it.)"))
+                }
+            }
+            try Task.checkCancellation()
+            // Room is left for the question; that some is missing is told to the model.
+            let most = AIPromptText.maxLength * 9 / 10 / links.count
+            for (i, page) in pages.enumerated() where page.text.count > most { pages[i].text = page.text.prefix(most) + "\n(The rest of this page is too long to go along.)" }
+            request.pages = pages
+        }
+        let texts = request.texts + (pictures ? [] : request.pictureTexts ?? [])
         let images = pictures ? request.pictures : []
         if texts.allSatisfy({ $0.isEmpty }), images.isEmpty { throw AIFailure.cannotSee }
         guard texts.reduce(0, { $0 + $1.count }) <= AIPromptText.maxLength else { throw AIFailure.tooMuch }
@@ -778,20 +1151,40 @@ final class AnswerModel: ObservableObject, Identifiable {
 
     // MARK: - Using the answer
 
-    /// Whether a model marked it up. Text made from a clip, or read in a picture, has only signs of its own.
-    func isMarkdown(_ turn: Turn) -> Bool { isChat && turn.suggestion?.readsText != true }
+    /// Whether a model laid it out. A text to paste, or one read in a picture, has only signs of its own.
+    func isMarkdown(_ turn: Turn) -> Bool {
+        if let suggestion = turn.suggestion, suggestion.standsAlone { return !suggestion.readsText && (isChat || suggestion.language == nil) }
+        return isChat || turn.isAside || look != .plain
+    }
+
+    /// What answers about these clips look like.
+    private var look: AIPromptText.Look {
+        // Of a picture, the words are copied out with tabs, for a spreadsheet.
+        if request.action == .table, !request.items.contains(where: \.isImage) { return .table }
+        if let action = request.action { return action.look }
+        return materialHasSigns ? .plain : .byRequest
+    }
+
+    /// Code, or a Markdown file: what is made of it keeps those signs, so they can't also be layout.
+    private var materialHasSigns: Bool {
+        if let hasSigns { return hasSigns }
+        let has = AnswerBlock.hasSigns(String((request.text ?? request.items.compactMap { $0.page == nil ? $0.text : nil }.joined(separator: "\n")).prefix(20_000)))
+        hasSigns = has
+        return has
+    }
+    private var hasSigns: Bool?
 
     /// An answer as it's pasted and copied.
-    func plain(_ turn: Turn) -> String { isMarkdown(turn) ? AnswerBlock.plain(turn.answer) : turn.answer }
+    func copyable(_ turn: Turn) -> AnswerCopy { AnswerCopy(turn.answer, markdown: isMarkdown(turn)) }
 
     /// The one Paste and Copy take.
-    var plainAnswer: String { turns.last { !$0.answer.isEmpty && !$0.isAside }.map(plain) ?? "" }
+    var copyableAnswer: AnswerCopy { turns.last { !$0.answer.isEmpty && !$0.isAside }.map(copyable) ?? AnswerCopy("", markdown: false) }
 
     /// Whether a word is anywhere in it; for searching.
     private var foldedText: String?
     func find(_ words: [String]) -> Bool {
         let names = Self.folded(title + "\n" + subjectLine)
-        let said = foldedText ?? Self.folded(([request.text ?? ""] + request.items.compactMap(\.text) + turns.flatMap { [$0.question ?? "", $0.answer] }
+        let said = foldedText ?? Self.folded(([request.text ?? ""] + request.items.compactMap(\.text) + (request.pages ?? []).map(\.material) + turns.flatMap { [$0.question ?? "", $0.answer] }
             + turns.flatMap { $0.attachments.map(\.name) }).joined(separator: "\n"))
         foldedText = said
         return words.allSatisfy { names.contains($0) || said.contains($0) }
@@ -813,18 +1206,18 @@ final class AnswerModel: ObservableObject, Identifiable {
 
     /// Without accents and capitals, so "phat hanh" finds "Phát hành".
     static func folded(_ text: String) -> String {
-        text.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: nil).replacingOccurrences(of: "đ", with: "d")
+        text.searchFolded
     }
 
     /// Copies an answer and keeps it in the clip list.
-    func copy(_ answer: String) {
+    func copy(_ answer: AnswerCopy) {
         // Already a clip, such as a sentence that had nothing to correct: adding it again would move
         // that clip to the front and change where it says it's from.
-        if !store.items.contains(where: { $0.isTextual && $0.text == answer }),
-           let item = store.addText(answer, source: "AI") {
+        if !store.items.contains(where: { $0.isTextual && $0.text == answer.plain }),
+           let item = store.addText(answer.plain, source: "AI", html: answer.html) {
             store.copyToPasteboard(item)
         } else {
-            store.copyWithoutSaving(answer)
+            store.copyWithoutSaving(answer.plain, html: answer.html)
         }
     }
 }

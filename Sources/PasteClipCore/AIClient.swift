@@ -232,13 +232,15 @@ public struct AIClient {
             try WebTranslator(service: service, key: key, model: model).check(response, data, target: "")
         }
         var text = ""
-        var isCut = false
+        var isCut = false, isBlocked = false
         for try await line in bytes.lines {
             if line.hasPrefix("data:"), Self.endsEarly(line.dropFirst(5)) { isCut = true }
+            if line.hasPrefix("data:"), Self.isBlocked(line.dropFirst(5)) { (isCut, isBlocked) = (true, true) }
             guard line.hasPrefix("data:"), let piece = try piece(of: line.dropFirst(5)), !piece.isEmpty else { continue }
             text += piece
             update(text)
         }
+        if isBlocked, text.isEmpty { throw AIFailure.declined }
         if isCut { throw AIFailure.cut }
         if text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { throw AIFailure.empty }
     }
@@ -251,6 +253,14 @@ public struct AIClient {
         return (object["delta"] as? [String: Any])?["stop_reason"] as? String == "max_tokens"
             || (object["candidates"] as? [[String: Any]])?.first?["finishReason"] as? String == "MAX_TOKENS"
             || (object["choices"] as? [[String: Any]])?.first?["finish_reason"] as? String == "length"
+    }
+
+    /// Whether an event says the service itself broke the answer off, for what is in it.
+    static func isBlocked(_ event: some StringProtocol) -> Bool {
+        guard event.contains("finishReason") || event.contains("content_filter"),
+              let object = (try? JSONSerialization.jsonObject(with: Data(event.utf8))) as? [String: Any] else { return false }
+        return ["SAFETY", "RECITATION", "BLOCKLIST", "PROHIBITED_CONTENT", "SPII", "LANGUAGE"].contains((object["candidates"] as? [[String: Any]])?.first?["finishReason"] as? String)
+            || (object["choices"] as? [[String: Any]])?.first?["finish_reason"] as? String == "content_filter"
     }
 
     /// The text in one event of a streamed answer; nil for an event without any.
@@ -287,7 +297,7 @@ public final class AIConversation {
     }
 
     public let engine: Engine
-    private let instructions: String
+    private var instructions: String
     private var turns: [AITurn] = []
     /// The on-device session, which keeps what was said by itself.
     private var session: AnyObject?
@@ -318,7 +328,7 @@ public final class AIConversation {
             if session == nil {
                 session = try OnDeviceAI.session(instructions: instructions)
                 // Going on from another model, or from another day: what was said comes along.
-                sent = carrying(turn, room: 5000)
+                sent = carrying(turn, room: 9000)
             }
             do {
                 for try await part in OnDeviceAI.answer(sent, in: session, exact: exact) {
@@ -358,6 +368,7 @@ public final class AIConversation {
             throw CancellationError()
         }
         answer = answer.trimmingCharacters(in: .whitespacesAndNewlines)
+        if case .onDevice = engine { answer = AnswerBlock.withoutLoneBullet(answer) }
         guard !answer.isEmpty else { throw AIFailure.empty }
         // Kept only once answered, so a message that failed isn't sent again with the next one.
         turns += [turn, AITurn(.assistant, answer)]
@@ -374,21 +385,41 @@ public final class AIConversation {
 
     /// Asks the first thing about some clips. `readyMade` is one of the app's own actions rather than
     /// words the user wrote. `language` is the one to answer in; nil for the clips' own, or that of a
-    /// question. `varied` gives another answer than the likeliest one, for asking again.
+    /// question. `varied` gives another answer than the likeliest one, for asking again. `action` is the ready-made
+    /// one it is, and `read` the text macOS read in the pictures, for the model on this Mac, which misreads small print.
     @MainActor
     public func ask(_ request: String, readyMade: Bool, texts: [String], images: [Data] = [], language: String?, known: [String],
-                    varied: Bool = false, update: (String) -> Void) async throws -> String {
+                    varied: Bool = false, action: AIAction? = nil, note: String? = nil, read: [String] = [], update: (String) -> Void) async throws -> String {
         var request = request, language = language, isOnDevice = false
         if case .onDevice = engine { isOnDevice = true }
+        if isOnDevice, readyMade, let note {
+            // At the end of the request, or beside a form, the small model passed over it.
+            if action == .reply, let text = texts.first, images.isEmpty { return try await answer(text, saying: note, language: language ?? AILanguage.of(text, known: known), varied: varied, update: update) }
+            request = "\(request.replacingOccurrences(of: AIPromptText.added(note), with: ""))\n\nMost important, and before anything said above: \(try await Self.inEnglish(note))"
+        }
+        if isOnDevice, readyMade, note == nil, let action, var guide = AIGuide(action, texts: texts, pictures: images.count) {
+            // The form takes the place of the request, which asks for them unless it's about a page.
+            guide.findsTasks = action == .keyPoints && request.contains("☐")
+            let expected = language ?? AILanguage.of((texts + read).joined(separator: "\n"), known: known)
+            if let answer = try await fill(guide, texts: texts, images: images, read: read, language: expected, varied: varied, update: update) { return answer }
+        }
         if isOnDevice, !readyMade {
             // Put in English too, which the small model follows much better.
             let sorted = try await AIConversation(engine: .onDevice, instructions: AIFollowUp.sorting).send(request + " =>", exact: true, update: { _ in })
             let kind = AIFollowUp.parse(sorted, words: request)
             if case .question = kind { language = language ?? AILanguage.of(request, known: known) }
+            if let guide = AIGuide(asked: request, english: AIFollowUp.english(sorted, words: request), texts: texts, pictures: images.count),
+               let answer = try await fill(guide, texts: texts, images: images, read: read, language: language ?? AILanguage.of(request, known: known), varied: varied, update: update) { return answer }
             if !kind.words.isEmpty, kind.words != request { request += "\n(In English: \(kind.words))" }
+            // Told in general which answers are laid out, the small model put bullets in an e-mail too.
+            if turns.isEmpty, AIPromptText.asksForText(kind.words.isEmpty ? request : kind.words) {
+                instructions = AIPromptText.instructions(language: language)
+                session = nil
+                request += "\nWrite it in full, in whole sentences, ready to use."
+            }
         }
         let expected = language ?? AILanguage.of(texts.joined(separator: "\n"), known: known)
-        var message = AIPromptText.message(request, texts: texts, pictures: images.count)
+        var message = AIPromptText.message(request, texts: texts, pictures: images.count) + AIPromptText.reading(read)
         if let expected {
             let name = Translator.fullName(of: expected)
             message += "\n\n" + (readyMade ? "Write your answer in \(name)."
@@ -404,6 +435,156 @@ public final class AIConversation {
         return try await send(message + " Every word of it in \(Translator.fullName(of: expected)), no other language.", images: images, exact: true, update: update)
     }
 
+    /// A reply that says what the user noted, by Apple's model. It's told to turn the note into a message, with examples:
+    /// told to answer the message, it said the note back ("I say thanks."), or the message.
+    @MainActor
+    private func answer(_ message: String, saying note: String, language: String?, varied: Bool, update: (String) -> Void) async throws -> String {
+        let base = language.map(Translator.base(of:)), isVietnamese = base == "vi"
+        let words = AILanguage.of(note, known: ["en", "vi"]) == base ? note : try await Self.inEnglish(note)
+        let examples = isVietnamese ? """
+            Got: Trưa nay đi ăn không bạn?
+            Note: bận rồi, hẹn thứ Sáu
+            Message: Trưa nay mình bận rồi, thứ Sáu đi được không bạn?
+
+            Got: Anh gửi em bản vẽ phòng khách, em xem nhé.
+            Note: cảm ơn, hỏi khi nào bắt đầu làm
+            Message: Em nhận được rồi, cảm ơn anh. Khi nào thì mình bắt đầu làm ạ?
+            """ : """
+            Got: Are you joining us for lunch today?
+            Note: say no, ask for Friday
+            Message: Sorry, I can't make it today. How about Friday?
+
+            Got: Here is the drawing of the living room, please have a look.
+            Note: thank them, ask when the work starts
+            Message: Got it, thank you! When does the work start?
+            """
+        let writer = AIConversation(engine: .onDevice, instructions: """
+            A person got a message and noted in a few words what to answer. You write the message they send back: everything in the note, said by them \
+            to the one who wrote, in one to three short sentences. You never repeat the message they got, and add nothing that isn't in the note.\
+            \(language.map { " Always write in \(Translator.fullName(of: $0))." } ?? "")
+
+            \(examples)
+            """)
+        let answer = try await writer.send("Got: \(message)\nNote: \(words)\nMessage:", exact: !varied, update: update)
+        turns += [AITurn(.user, AIPromptText.message("Write a reply to this that says: \(words)", texts: [message])), AITurn(.assistant, answer)]
+        session = nil
+        return answer
+    }
+
+    /// What the user typed, for Apple's model, which follows English much better.
+    @MainActor
+    static func inEnglish(_ words: String) async throws -> String {
+        guard AILanguage.of(words, known: ["en", "vi"]) != "en" else { return words }
+        let english = try await AIConversation(engine: .onDevice, instructions: "You translate into English what a person wants an assistant to do. Answer with the translation only, as short as the original. Leave names and numbers as they are.")
+            .send(words, exact: true, update: { _ in })
+        return english.trimmingCharacters(in: .whitespacesAndNewlines.union(CharacterSet(charactersIn: "\"“”")))
+    }
+
+    /// Something typed in a chat about what goes along with it, for Apple's model: nil when it doesn't ask for a summary or an
+    /// explanation, and is to be sent as it is.
+    @MainActor
+    public func explain(_ request: String, action: AIAction?, typed: Bool, texts: [String], images: [Data], read: [String], language: String?, varied: Bool,
+                        update: (String) -> Void) async throws -> String? {
+        guard case .onDevice = engine, !texts.isEmpty || !images.isEmpty else { return nil }
+        var guide = action.flatMap { AIGuide($0, texts: texts, pictures: images.count) }
+        if guide == nil, typed {
+            let sorted = try await AIConversation(engine: .onDevice, instructions: AIFollowUp.sorting).send(request + " =>", exact: true, update: { _ in })
+            guide = AIGuide(asked: request, english: AIFollowUp.english(sorted, words: request), texts: texts, pictures: images.count)
+        }
+        guard let guide else { return nil }
+        return try await fill(guide, texts: texts, images: images, read: read, language: language, varied: varied, update: update)
+    }
+
+    /// The last answer in fewer words, by Apple's model; nil if it's too short for that, or another model answers.
+    @MainActor
+    public func shorten(_ answer: String, language: String?, varied: Bool, update: (String) -> Void) async throws -> String? {
+        guard case .onDevice = engine, let guide = AIGuide(shorter: answer) else { return nil }
+        let shorter = try await fill(guide, texts: [answer], images: [], read: [], language: language, varied: varied, update: update)
+        return shorter.flatMap { $0.count < answer.count ? $0 : nil }
+    }
+
+    /// The last answer in simpler words, in the same way.
+    @MainActor
+    public func simplify(_ answer: String, language: String?, varied: Bool, update: (String) -> Void) async throws -> String? {
+        guard case .onDevice = engine, let guide = AIGuide(simpler: answer) else { return nil }
+        return try await fill(guide, texts: [answer], images: [], read: [], language: language, varied: varied, update: update)
+    }
+
+    /// Has Apple's model fill in a form. Nil if it couldn't, for something else to be tried.
+    @MainActor
+    private func fill(_ guide: AIGuide, texts: [String], images: [Data], read: [String], language: String?, varied: Bool, update: (String) -> Void) async throws -> String? {
+        if images.count > 1 {
+            // One after another: shown together, it mixed them up.
+            var parts: [String] = []
+            for (i, image) in images.enumerated() {
+                let title = "## " + (language.map(Translator.base(of:)) == "vi" ? "Ảnh" : "Picture") + " \(i + 1)\n"
+                var one = guide
+                (one.least, one.most) = (2, images.count > 3 ? 3 : 5)
+                let before = turns
+                guard let part = try await fill(one, texts: i == 0 ? texts : [], images: [image], read: i < read.count ? [read[i]] : [], language: language, varied: varied,
+                                                update: { update((parts + [title + $0]).joined(separator: "\n\n")) }) else { return nil }
+                turns = before
+                parts.append(title + part)
+            }
+            let answer = parts.joined(separator: "\n\n")
+            turns += [AITurn(.user, guide.ask, images: images), AITurn(.assistant, answer)]
+            return answer
+        }
+        let name = language.map(Translator.fullName(of:))
+        var guide = guide
+        guide.language = name
+        guide.fit(texts: texts, read: read)
+        // Without its words there's less it can tell of a picture; asked for more, it made things up.
+        if guide.kind == .picture, !guide.isPage, read.allSatisfy(\.isEmpty) { (guide.least, guide.most) = (1, min(guide.most, 4)) }
+        var read = read, stressed = false, varied = varied, long: String?
+        // Once more without the words of the picture when it's too much, in the right language, or not stuck.
+        for attempt in 0..<4 {
+            let message = (guide.parts.isEmpty ? AIPromptText.message(guide.ask, texts: texts, pictures: images.count) + AIPromptText.reading(read)
+                : "\(guide.ask)\n\n\(images.isEmpty ? "The text" : "The text in the picture"), in \(guide.parts.count) parts:\n\(AIPromptText.wrapped(guide.numbered))")
+                + (name.map { "\n\nWrite all of it in \($0)" + (stressed ? ", topics too, and no word in another language." : ".") } ?? "")
+            let turn = AITurn(.user, message, images: images)
+            var answer = "", isStuck = false
+            do {
+                for try await part in guide.answer(turn, varied: varied) {
+                    if let cut = AIRunaway.cut(part) { (answer, isStuck) = (cut, true); break }
+                    answer = part
+                    update(answer)
+                }
+            } catch AIFailure.tooLong where !read.isEmpty {
+                read = []
+                guide.fit(texts: texts, read: [])
+                (guide.least, guide.most) = (1, min(guide.most, 4))
+                continue
+            } catch let failure as AIFailure where failure != .empty {
+                throw failure
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                // Ended in the middle of a form: what is there will do.
+                if answer.isEmpty { return nil }
+            }
+            if Task.isCancelled {
+                if !answer.isEmpty { turns += [turn, AITurn(.assistant, answer)] }
+                throw CancellationError()
+            }
+            guard !answer.isEmpty else { return nil }
+            if attempt < 3, isStuck { varied = true; continue }
+            if attempt == 0, !stressed, let language, AILanguage.isWrong(answer, expected: language) { stressed = true; continue }
+            if let budget = guide.budget, AIGuide.words(in: AIGuide.parted(answer).points) > budget, long == nil {
+                // Longer than it should be: once more with less room, and the shorter of the two.
+                long = answer
+                guide.words = max(guide.words * 6 / 10, 10)
+                continue
+            }
+            if let first = long, AIGuide.words(in: first) < AIGuide.words(in: answer) { answer = first }
+            turns += [turn, AITurn(.assistant, answer)]
+            // The next message is told of it in words, not as a form.
+            session = nil
+            return answer
+        }
+        return nil
+    }
+
     /// Sends a message about `answer`, the text there is now: words the user typed, or with `asked` a
     /// ready-made request. `source` is what the text was made from, `original` what it's a
     /// translation of. `language` is the one the text
@@ -413,14 +594,14 @@ public final class AIConversation {
     @MainActor
     public func reply(_ words: String, asked: AIFollowUp? = nil, to answer: String, source: String = "", original: String = "", language: String?, reader: String?,
                       varied: Bool = false, update: (String) -> Void) async throws -> (text: String, isAside: Bool) {
-        let own = language ?? AILanguage.of(answer, known: [reader].compactMap { $0 })
+        let own = language ?? AILanguage.sure(answer, known: [reader].compactMap { $0 })
         let stay = own.map { "Keep it in \(Translator.fullName(of: $0))" } ?? "Keep its language"
         let readerName = Translator.fullName(of: reader ?? "en")
         guard case .onDevice = engine else {
             let message = """
                 The person's message about the text you have now is below. It's a message to you, never a text to translate or repeat.
-                - If it asks for a change, answer with the whole text, changed that way. \(stay), unless the message names another language.
-                - If it asks a question, answer it briefly in the language of the message, starting your answer with \(AIFollowUp.asideMark)
+                - If it asks for a change, answer with the whole text, changed that way and laid out as it is. \(stay), unless the message names another language.
+                - If it asks a question, answer it fully and to the point in the language of the message, starting your answer with \(AIFollowUp.asideMark)
                 - If it asks for nothing that can be done with a text, say so in one short sentence in the language of the message, starting with \(AIFollowUp.asideMark)
 
                 The message: \(asked.map(\.words) ?? words)\(asked == nil ? "" : " (If this is a question, answer in \(readerName).)")
@@ -448,11 +629,22 @@ public final class AIConversation {
             // Told everything anew each time: with a long conversation behind it, the small model loses its way.
             let editor = AIConversation(engine: .onDevice, instructions: """
                 You edit a person's text. Make the change they ask for, all through the text. \
-                Never add anything that isn't in what you were given. Answer with the whole edited text only. \(stay), unless the change names another language.
+                Never add anything that isn't in what you were given. Answer with the whole edited text only\(AnswerBlock.hasSigns(answer) || answer.contains("\n- ") ? ", with its headings, bullets, tables and ** signs" : ""). \(stay), unless the change names another language.
                 """)
             // "Shorter" alone changes a word or two: it needs a number to go by.
             let change = change.range(of: #"\b(short(er|en)?|summar\w+)\b"#, options: [.regularExpression, .caseInsensitive]) == nil ? change
                 : "\(change) Keep only the main points, in at most \(max(answer.split(whereSeparator: \.isWhitespace).count / 2, 5)) words."
+            if change.contains("Keep only the main points"), let guide = AIGuide(shorter: answer),
+               let shorter = try await AIConversation(engine: .onDevice, instructions: "").fill(guide, texts: [answer], images: [], read: [], language: own, varied: varied, update: update),
+               shorter.count < answer.count { return (shorter, false) }
+            if asked != nil, change == AISuggestion.simpler.request, let guide = AIGuide(simpler: answer),
+               let simpler = try await AIConversation(engine: .onDevice, instructions: "").fill(guide, texts: [answer], images: [], read: [], language: own, varied: varied, update: update) {
+                return (simpler, false)
+            }
+            // "Longer": from what it was made of. Asked to add from it, the model put all of it under the answer.
+            if asked != nil, change == AIRefinement.longer.request, !source.isEmpty, AIGuide(shorter: answer) != nil, let guide = AIGuide(.explain, texts: [source], pictures: 0),
+               let longer = try await AIConversation(engine: .onDevice, instructions: "").fill(guide, texts: [source], images: [], read: [], language: own, varied: varied, update: update),
+               longer.count > answer.count { return (longer, false) }
             let needsMore = change.range(of: #"\b(longer|details?|add|include|mention|missing)\b"#, options: [.regularExpression, .caseInsensitive]) != nil
             let order = "\(needsMore ? material : "")The change: \(change)\n\nThe text:\n\(answer)"
             var edited = AIFollowUp.withoutEcho(try await editor.send(order, exact: !varied, update: update))
@@ -463,9 +655,9 @@ public final class AIConversation {
             }
             return AIFollowUp.isSame(edited, answer) ? (AIFollowUp.unchangedAnswer, true) : (edited, false)
         case .question(let question):
-            if hasPictures { return (try await send("\(question)\nAnswer briefly in \(spoken).", update: update), true) }
+            if hasPictures { return (try await send("\(question)\nAnswer in \(spoken), fully and to the point.", update: update), true) }
             let teacher = AIConversation(engine: .onDevice, instructions: """
-                You answer a person's question about a text in \(spoken), in two or three plain sentences, without lists or Markdown signs. \
+                You answer a person's question about a text in \(spoken), fully and to the point: the answer first, then, when there is more than one point to it, a line for each that starts with "- ". \
                 If the text doesn't say, answer from what you know, and say so if you don't know.
                 """)
             return (try await teacher.send("\(material)\(original.isEmpty || original.count + answer.count > 6000 ? "" : "The original:\n\(original)\n\n")\(original.isEmpty ? "The text" : "Its translation, the text the question is about"):\n\(answer)\n\nThe question: \(asked == nil ? "\(words) (\(question))" : question)", exact: !varied, update: update), true)
@@ -495,6 +687,18 @@ public enum AIPicture {
                 kCGImageSourceThumbnailMaxPixelSize: side,
               ] as CFDictionary) else { return nil }
         return jpeg(of: image)
+    }
+
+    /// A part of a picture, no larger than models look at.
+    static func jpeg(of image: CGImage, showing part: CGRect) -> Data? {
+        guard let cut = image.cropping(to: part) else { return nil }
+        let scale = min(1, CGFloat(side) / CGFloat(max(cut.width, cut.height)))
+        guard scale < 1 else { return jpeg(of: cut) }
+        guard let context = CGContext(data: nil, width: max(Int(CGFloat(cut.width) * scale), 1), height: max(Int(CGFloat(cut.height) * scale), 1), bitsPerComponent: 8, bytesPerRow: 0,
+                                      space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
+        context.interpolationQuality = .high
+        context.draw(cut, in: CGRect(x: 0, y: 0, width: context.width, height: context.height))
+        return context.makeImage().flatMap(jpeg(of:))
     }
 
     static func jpeg(of image: CGImage) -> Data? {

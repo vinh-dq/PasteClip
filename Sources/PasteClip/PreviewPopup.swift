@@ -20,7 +20,9 @@ final class PreviewPanel: NSPanel {
         hasShadow = true
     }
 
-    override var canBecomeKey: Bool { true }
+    /// Off for a line of news with a button, which leaves the keys to the app in front.
+    var takesKeys = true
+    override var canBecomeKey: Bool { takesKeys }
 }
 
 /// Where the popup's arrow sits, in popup coordinates.
@@ -338,7 +340,7 @@ private struct PreviewCard: View {
             } else {
                 // Actions used now and then show their symbol and key; the name is in the tooltip.
                 CapsuleButton(symbol: "doc.on.doc", key: "⌘C", help: "Copy (⌘C)") { state.onCopy(item) }
-                if item.isTextual || item.isImage {
+                if settings.translationEnabled, item.isTextual || item.isImage {
                     CapsuleButton(symbol: "character.bubble", key: settings.translateHotKey?.display,
                                   help: "Translate" + (settings.translateHotKey.map { " (\($0.display))" } ?? "")) {
                         state.onTranslate(item, nil)
@@ -355,7 +357,7 @@ private struct PreviewCard: View {
                         NSWorkspace.shared.activateFileViewerSelecting(files.map { URL(fileURLWithPath: $0) })
                     }
                 }
-                if item.isImage {
+                if settings.floatEnabled, item.isImage {
                     CapsuleButton(symbol: "pip", key: settings.floatImageKey?.display,
                                   help: "Float on screen" + (settings.floatImageKey.map { " (\($0.display))" } ?? "")) {
                         state.onFloatImages([item])

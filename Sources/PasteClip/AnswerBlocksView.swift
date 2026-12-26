@@ -2,42 +2,44 @@ import AppKit
 import PasteClipCore
 import SwiftUI
 
-/// An answer with its code and tables shown as such. Read into its parts once: the views around it are
-/// made again with every letter typed.
+/// An answer as it's laid out: headings, points, code and tables shown as such. Read into its parts once: the views
+/// around it are made again with every letter typed.
 struct AnswerWords: View, Equatable {
     let text: String
-    /// Marked up by a model, in a chat.
+    /// Laid out by a model. Otherwise a text to paste, shown as it is.
     var markdown = false
-    let copy: (String) -> Void
+    /// How much larger than standard its words are.
+    var scale = 1.0
+    /// Said about a text rather than being it.
+    var quiet = false
+    let copy: (AnswerCopy) -> Void
+    /// The room for a table.
+    @StateObject private var width = ViewState(CGFloat(0))
 
-    static func == (a: Self, b: Self) -> Bool { a.text == b.text && a.markdown == b.markdown }
+    static func == (a: Self, b: Self) -> Bool { a.text == b.text && a.markdown == b.markdown && a.scale == b.scale && a.quiet == b.quiet }
 
     var body: some View {
         let blocks = AnswerBlock.all(in: text, markdown: markdown)
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: 12 * scale) {
             ForEach(Array(blocks.enumerated()), id: \.offset) { _, block in
                 switch block {
-                case .text(let words): words_(words)
+                case .text(let words):
+                    LaidOutText(text: words, markdown: markdown, scale: scale, quiet: quiet)
                 case .code(let code, let language):
-                    framed(language.isEmpty ? "Code" : language, copies: code) {
-                        Text(code).font(.system(size: 12.5, design: .monospaced)).lineSpacing(3).textSelection(.enabled).fixedSize()
+                    framed(language.isEmpty ? "Code" : language, copies: AnswerCopy(code: code)) {
+                        Text(code).font(.system(size: 12.5 * scale, design: .monospaced)).lineSpacing(3 * scale).textSelection(.enabled).fixedSize()
                             .padding(.horizontal, 12).padding(.vertical, 9)
                     }
                 case .table(let rows):
-                    framed("\(rows.count) rows", copies: AnswerBlock.tabbed(rows)) { AnswerTable(rows: rows) }
+                    framed("Table", copies: AnswerCopy(table: rows)) { AnswerTable(rows: rows, scale: scale, room: width.value) }
                 }
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { if abs($0 - width.value) > 0.5 { width.value = $0 } }
     }
 
-    private func words_(_ words: String) -> some View {
-        Text(markdown ? Self.styled(words) : AttributedString(words)).font(.system(size: 14)).lineSpacing(4.5).textSelection(.enabled)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .fixedSize(horizontal: false, vertical: true)
-    }
-
-    private func framed(_ title: String, copies: String, @ViewBuilder content: () -> some View) -> some View {
+    private func framed(_ title: String, copies: AnswerCopy, @ViewBuilder content: () -> some View) -> some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack {
                 Text(title).font(.system(size: 11, weight: .medium)).foregroundStyle(.secondary)
@@ -50,30 +52,6 @@ struct AnswerWords: View, Equatable {
         }
         .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Color.primary.opacity(0.045)))
         .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-    }
-
-    /// Bold words, names in `ticks` and headings. Nothing else: a lone star or underscore is usually meant.
-    static func styled(_ text: String) -> AttributedString {
-        var all = AttributedString()
-        for (i, line) in text.components(separatedBy: "\n").enumerated() {
-            if i > 0 { all += AttributedString("\n") }
-            if let heading = AnswerBlock.heading(line) {
-                var words = AttributedString(AnswerBlock.bare(heading))
-                words.font = .system(size: 14, weight: .semibold)
-                all += words
-                continue
-            }
-            var rest = Substring(line)
-            while let found = rest.firstMatch(of: #/\*\*(\S(?:.*?\S)?)\*\*|`([^`]+)`/#) {
-                all += AttributedString(String(rest[..<found.range.lowerBound]))
-                var words = AttributedString(String(found.1 ?? found.2 ?? ""))
-                words.font = found.1 != nil ? .system(size: 14, weight: .semibold) : .system(size: 13, design: .monospaced)
-                all += words
-                rest = rest[found.range.upperBound...]
-            }
-            all += AttributedString(String(rest))
-        }
-        return all
     }
 }
 
@@ -90,27 +68,246 @@ private struct BlockCopyButton: View {
     }
 }
 
+/// Words picked in an answer, for a question about them.
+final class PickedWords: ObservableObject {
+    struct Pick: Equatable {
+        let words: String
+        /// In the window, from its top left.
+        let place: CGRect
+    }
+    @Published private(set) var pick: Pick?
+    /// The text they're in.
+    private weak var view: NSView?
+
+    fileprivate func set(_ pick: Pick?, in view: NSView) {
+        // One text losing its selection says nothing about another's.
+        guard pick != nil || self.view === view else { return }
+        self.view = pick == nil ? nil : view
+        if self.pick != pick { self.pick = pick }
+    }
+
+    /// Scrolled or used: until the next one is made.
+    func clear() { if pick != nil { pick = nil } }
+}
+
+private struct PickedWordsKey: EnvironmentKey { static let defaultValue: PickedWords? = nil }
+extension EnvironmentValues {
+    var pickedWords: PickedWords? {
+        get { self[PickedWordsKey.self] }
+        set { self[PickedWordsKey.self] = newValue }
+    }
+}
+
+/// Headings, paragraphs and points, in one text that can be selected across all of them. AppKit's, as SwiftUI's has
+/// neither lines that hang under their first word nor room between paragraphs: a long answer was one grey block.
+private struct LaidOutText: NSViewRepresentable {
+    let text: String
+    let markdown: Bool
+    let scale: Double
+    let quiet: Bool
+    @Environment(\.pickedWords) private var picked
+
+    func makeNSView(context: Context) -> WordsView { WordsView.make() }
+
+    func updateNSView(_ view: WordsView, context: Context) {
+        view.picked = picked
+        let key = "\(markdown) \(scale) \(quiet) \(text)"
+        guard view.key != key else { return }
+        view.key = key
+        view.show(markdown ? Self.laidOut(text, scale: scale, quiet: quiet) : Self.asItIs(text, scale: scale))
+    }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView: WordsView, context: Context) -> CGSize? {
+        guard let width = proposal.width, width > 0, width < 10_000 else { return nil }
+        return CGSize(width: width, height: nsView.height(at: width))
+    }
+
+    private static func asItIs(_ text: String, scale: Double) -> NSAttributedString {
+        let style = NSMutableParagraphStyle()
+        style.lineSpacing = 4.5 * scale
+        return NSAttributedString(string: text, attributes: [.font: NSFont.systemFont(ofSize: 14 * scale), .foregroundColor: NSColor.labelColor, .paragraphStyle: style])
+    }
+
+    private static func laidOut(_ text: String, scale: Double, quiet: Bool) -> NSAttributedString {
+        // Empty lines are room between paragraphs, which each kind of line has of its own.
+        let lines = AnswerLine.all(in: text).filter { $0 != .empty }
+        let all = NSMutableAttributedString(), color = quiet ? NSColor.labelColor.withAlphaComponent(0.8) : .labelColor
+        for (i, line) in lines.enumerated() {
+            let style = NSMutableParagraphStyle(), next = lines.indices.contains(i + 1) ? lines[i + 1] : nil
+            style.lineSpacing = 3 * scale
+            let start = all.length
+            switch line {
+            case .heading(let words):
+                style.paragraphSpacingBefore = i == 0 ? 0 : 8 * scale
+                style.paragraphSpacing = 5 * scale
+                all.append(inline(words, size: 15 * scale, weight: .semibold, color: color))
+            case .point(let mark, let depth, let words):
+                let isBullet = mark == "-" || mark == "•"
+                let inset = Double(depth) * 17 * scale, hang = inset + (mark.last == "." ? 23 : isBullet ? 15 : 21) * scale
+                style.firstLineHeadIndent = inset
+                style.headIndent = hang
+                style.tabStops = [NSTextTab(textAlignment: .left, location: hang)]
+                if case .point = next { style.paragraphSpacing = 6 * scale } else { style.paragraphSpacing = 10 * scale }
+                all.append(NSAttributedString(string: (isBullet ? "•" : mark) + "\t", attributes: [
+                    .font: NSFont.monospacedDigitSystemFont(ofSize: 14 * scale, weight: isBullet ? .bold : .medium), .foregroundColor: NSColor.secondaryLabelColor]))
+                all.append(inline(words, size: 14 * scale, weight: .regular, color: color))
+            case .words(let words):
+                style.paragraphSpacing = 9 * scale
+                all.append(inline(words, size: 14 * scale, weight: .regular, color: color))
+            case .empty: break
+            }
+            if next == nil { style.paragraphSpacing = 0 } else { all.append(NSAttributedString(string: "\n", attributes: [.font: NSFont.systemFont(ofSize: 14 * scale)])) }
+            all.addAttribute(.paragraphStyle, value: style, range: NSRange(location: start, length: all.length - start))
+        }
+        return all
+    }
+
+    /// Bold words and names in `ticks`. Nothing else: a lone star or underscore is usually meant.
+    private static func inline(_ line: String, size: Double, weight: NSFont.Weight, color: NSColor) -> NSAttributedString {
+        let all = NSMutableAttributedString()
+        func add(_ words: some StringProtocol, _ font: NSFont) { all.append(NSAttributedString(string: String(words), attributes: [.font: font, .foregroundColor: color])) }
+        let plain = NSFont.systemFont(ofSize: size, weight: weight)
+        var rest = Substring(line)
+        while let found = rest.firstMatch(of: #/\*\*(\S(?:.*?\S)?)\*\*|`([^`]+)`/#) {
+            add(rest[..<found.range.lowerBound], plain)
+            if let bold = found.1 { add(bold, .systemFont(ofSize: size, weight: .semibold)) }
+            if let name = found.2 { add(name, .monospacedSystemFont(ofSize: size * 13 / 14, weight: weight)) }
+            rest = rest[found.range.upperBound...]
+        }
+        add(rest, plain)
+        return all
+    }
+
+    final class WordsView: NSTextView {
+        var key = ""
+        weak var picked: PickedWords?
+        /// Measures at widths SwiftUI only tries, without disturbing what's on screen.
+        private let ruler = NSLayoutManager(), ruled = NSTextContainer()
+        private var measured: [CGFloat: CGFloat] = [:]
+
+        static func make() -> WordsView {
+            let storage = NSTextStorage(), layout = NSLayoutManager(), container = NSTextContainer()
+            storage.addLayoutManager(layout)
+            layout.addTextContainer(container)
+            let view = WordsView(frame: .zero, textContainer: container)
+            storage.addLayoutManager(view.ruler)
+            view.ruler.addTextContainer(view.ruled)
+            for box in [container, view.ruled] { box.lineFragmentPadding = 0 }
+            container.widthTracksTextView = true
+            view.textContainerInset = .zero
+            view.isEditable = false
+            view.isSelectable = true
+            view.drawsBackground = false
+            view.isVerticallyResizable = false
+            view.isHorizontallyResizable = false
+            view.setContentHuggingPriority(.defaultLow, for: .horizontal)
+            view.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+            return view
+        }
+
+        func show(_ words: NSAttributedString) {
+            // Written on, what is selected stays so.
+            let selected = selectedRange()
+            textStorage?.setAttributedString(words)
+            if selected.length > 0, NSMaxRange(selected) <= words.length { setSelectedRange(selected) }
+            measured = [:]
+            invalidateIntrinsicContentSize()
+        }
+
+        func height(at width: CGFloat) -> CGFloat {
+            if let known = measured[width] { return known }
+            ruled.size = CGSize(width: width, height: .greatestFiniteMagnitude)
+            ruler.ensureLayout(for: ruled)
+            let height = ceil(ruler.usedRect(for: ruled).height)
+            measured[width] = height
+            return height
+        }
+
+        // The tab after a bullet is only how it's drawn here.
+        private var selectedWords: String {
+            (string as NSString).substring(with: selectedRange()).replacing(#/(?m)^(•|☐|☑|\d+\.)\t/#) { $0.1 + " " }
+        }
+
+        // Told once the mouse is let go: under a selection still growing the buttons would run along.
+        override func setSelectedRanges(_ ranges: [NSValue], affinity: NSSelectionAffinity, stillSelecting: Bool) {
+            super.setSelectedRanges(ranges, affinity: affinity, stillSelecting: stillSelecting)
+            // While SwiftUI is drawing, nothing it draws from may change.
+            DispatchQueue.main.async { [weak self] in self?.tell(stillSelecting) }
+        }
+
+        private func tell(_ stillSelecting: Bool) {
+            guard let picked else { return }
+            let words = selectedRange().length > 0 ? selectedWords.trimmingCharacters(in: .whitespacesAndNewlines) : ""
+            guard !stillSelecting, !words.isEmpty, let layoutManager, let textContainer, let root = window?.contentView else { return picked.set(nil, in: self) }
+            let glyphs = layoutManager.glyphRange(forCharacterRange: selectedRange(), actualCharacterRange: nil)
+            var place = root.convert(layoutManager.boundingRect(forGlyphRange: glyphs, in: textContainer), from: self)
+            if !root.isFlipped { place.origin.y = root.bounds.height - place.maxY }
+            picked.set(PickedWords.Pick(words: words, place: place), in: self)
+        }
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            guard window == nil else { return }
+            DispatchQueue.main.async { [self] in picked?.set(nil, in: self) }
+        }
+
+        override func copy(_ sender: Any?) {
+            guard selectedRange().length > 0 else { return }
+            let words = selectedWords
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(words, forType: .string)
+        }
+
+        // Two answers with something selected in each look as if both would be copied.
+        override func resignFirstResponder() -> Bool {
+            setSelectedRange(NSRange(location: selectedRange().location, length: 0))
+            return super.resignFirstResponder()
+        }
+
+        // The answer scrolls, not this.
+        override func scrollWheel(with event: NSEvent) { nextResponder?.scrollWheel(with: event) }
+    }
+}
+
 private struct AnswerTable: View {
     let rows: [[String]]
+    let scale: Double
+    let room: CGFloat
     /// More would take seconds to lay out; Copy takes them all.
     private static let most = 60
+    private static let padding = 12.0
+
+    private var columns: [Double] {
+        let shown = rows.prefix(Self.most), font = NSFont.systemFont(ofSize: 12.5 * scale, weight: .semibold)
+        func width(_ words: String) -> Double { ceil((words as NSString).size(withAttributes: [.font: font]).width) + 2 * Self.padding + 2 }
+        let count = rows.first?.count ?? 0
+        var ideal = [Double](repeating: 0, count: count), least = ideal
+        for row in shown {
+            for (i, cell) in row.enumerated() {
+                let cell = AnswerBlock.bare(cell)
+                ideal[i] = max(ideal[i], min(width(cell), 420 * scale))
+                // No word is broken, unless it's as long as a link.
+                let longest = cell.components(separatedBy: .whitespacesAndNewlines).max { $0.count < $1.count } ?? ""
+                least[i] = max(least[i], min(width(longest), 150 * scale))
+            }
+        }
+        return AnswerBlock.columns(ideal: ideal, least: least, room: Double(room))
+    }
 
     var body: some View {
+        let widths = columns, all = widths.reduce(0, +)
         VStack(alignment: .leading, spacing: 0) {
-            Grid(alignment: .topLeading, horizontalSpacing: 0, verticalSpacing: 0) {
-                ForEach(Array(rows.prefix(Self.most).enumerated()), id: \.offset) { r, row in
-                    GridRow {
-                        ForEach(Array(row.enumerated()), id: \.offset) { _, cell in
-                            // As wide as its words up to a readable line.
-                            Text(AnswerBlock.bare(cell)).font(.system(size: 12.5, weight: r == 0 ? .semibold : .regular)).lineSpacing(2)
-                                .textSelection(.enabled).frame(width: cell.count > 32 ? 220 : nil, alignment: .leading)
-                                .fixedSize(horizontal: cell.count <= 32, vertical: true)
-                                .padding(.horizontal, 12).padding(.vertical, 7)
-                        }
+            ForEach(Array(rows.prefix(Self.most).enumerated()), id: \.offset) { r, row in
+                HStack(alignment: .top, spacing: 0) {
+                    ForEach(Array(row.enumerated()), id: \.offset) { i, cell in
+                        Text(AnswerBlock.bare(cell)).font(.system(size: 12.5 * scale, weight: r == 0 ? .semibold : i == 0 ? .medium : .regular)).lineSpacing(2 * scale)
+                            .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+                            .padding(.horizontal, Self.padding).padding(.vertical, 7 * scale)
+                            .frame(width: widths[i], alignment: .leading)
                     }
-                    if r < min(rows.count, Self.most) - 1 {
-                        Rectangle().fill(Color.primary.opacity(r == 0 ? 0.14 : 0.06)).frame(height: 1).gridCellUnsizedAxes(.horizontal)
-                    }
+                }
+                if r < min(rows.count, Self.most) - 1 {
+                    Rectangle().fill(Color.primary.opacity(r == 0 ? 0.14 : 0.06)).frame(width: all, height: 1)
                 }
             }
             if rows.count > Self.most {

@@ -56,12 +56,20 @@ final class ScreenTextCapture {
         recognize(file)
     }
 
-    private func recognize(_ file: URL) {
+    /// Copies the text in a picture that was just taken; the picture stays. Translating it is a choice of its own there.
+    func copyText(inPictureAt file: URL) {
+        guard !running else { return }
+        running = true
+        recognize(file, isOwn: false)
+    }
+
+    /// `isOwn` for a file made only to be read, which goes then.
+    private func recognize(_ file: URL, isOwn: Bool = true) {
         // No file means the selection was cancelled.
         guard let source = CGImageSourceCreateWithURL(file as CFURL, nil),
               let image = CGImageSourceCreateImageAtIndex(source, 0, nil)
         else {
-            try? FileManager.default.removeItem(at: file)
+            if isOwn { try? FileManager.default.removeItem(at: file) }
             running = false
             return
         }
@@ -79,12 +87,12 @@ final class ScreenTextCapture {
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             let text = TextRecognizer.recognize(dpi < 100 ? TextRecognizer.upscaled(image, by: 2) : image,
                                                 languages: languages, keepLineBreaks: keepLineBreaks)
-            try? FileManager.default.removeItem(at: file)
-            DispatchQueue.main.async { self?.finish(text) }
+            if isOwn { try? FileManager.default.removeItem(at: file) }
+            DispatchQueue.main.async { self?.finish(text, translates: isOwn) }
         }
     }
 
-    private func finish(_ text: String?) {
+    private func finish(_ text: String?, translates: Bool) {
         running = false
         toast.sharingType = settings.hideDuringScreenSharing ? .none : .readOnly
         guard let text, let item = store.addText(text, source: "Screen Text") else {
@@ -93,7 +101,7 @@ final class ScreenTextCapture {
         }
         store.copyToPasteboard(item)
         onCopied?()
-        if settings.translateScreenText, let onTranslate {
+        if translates, settings.translationEnabled, settings.translateScreenText, let onTranslate {
             // The translation panel says the rest; "Reading text…" mustn't stay behind.
             toast.hide()
             return onTranslate(text)

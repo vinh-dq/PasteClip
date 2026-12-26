@@ -16,6 +16,7 @@ enum SelectedText {
         guard !isReading else { return }
         guard Paster.isTrusted, !NSApp.isActive else { return completion(nil) }
         if let text = said(Paster.selectedText()) { return completion(text) }
+        giveBack()
         let pasteboard = NSPasteboard.general
         let saved = contents(of: pasteboard)
         let before = pasteboard.changeCount
@@ -37,6 +38,30 @@ enum SelectedText {
                 }
             }
         }
+    }
+
+    /// What was on the clipboard while a text of ours is on it to be pasted.
+    private static var borrowed: (contents: [[(NSPasteboard.PasteboardType, Data)]], change: Int, store: ClipStore)?
+
+    /// Puts `text` on the clipboard for one paste. What was there comes back with `giveBack`, by itself after `seconds`.
+    static func borrowClipboard(for text: String, of store: ClipStore, seconds: TimeInterval) {
+        giveBack()
+        let pasteboard = NSPasteboard.general, saved = contents(of: pasteboard)
+        store.copyWithoutSaving(text)
+        let change = pasteboard.changeCount
+        borrowed = (saved, change, store)
+        DispatchQueue.main.asyncAfter(deadline: .now() + seconds) { if borrowed?.change == change { giveBack() } }
+    }
+
+    /// Nothing else may read or fill the clipboard before this: it would take our text for the user's.
+    static func giveBack() {
+        guard let loan = borrowed else { return }
+        borrowed = nil
+        // Something else was copied since: that is what's wanted there.
+        guard NSPasteboard.general.changeCount == loan.change else { return }
+        loan.store.captureSuspended = true
+        restore(loan.contents, to: .general)
+        loan.store.captureSuspended = false
     }
 
     private static func said(_ text: String?) -> String? {

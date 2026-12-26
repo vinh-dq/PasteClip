@@ -9,18 +9,19 @@ struct ShortcutsSheet: View {
     let tone: GlowTone
 
     private var anywhere: [(String, String?)] {
-        [("Open PasteClip", settings.shelfHotKey?.display), ("Copy text from the screen", settings.captureTextHotKey?.display),
-         ("Translate a screen area", settings.translateScreenHotKey?.display), ("Screenshot an area", settings.screenshotHotKey?.display),
-         ("Translate selection, clipboard or image", settings.translateHotKey?.display),
+        [("Open PasteClip", settings.shelfHotKey?.display), ("Copy text from the screen", settings.activeCaptureTextKey?.display),
+         ("Translate a screen area", settings.activeTranslateScreenKey?.display), ("Screenshot an area", settings.activeCaptureKey?.display),
+         ("Translate selection, clipboard or image", settings.activeTranslateKey?.display),
          ("Ask AI: selected text, chosen clips, or a new chat", settings.aiEnabled ? settings.aiHotKey?.display : nil),
-         ("Float the latest image", settings.floatImageKey?.display),
-         ("Start or stop paste stack", settings.stackHotKey?.display), ("Paste next from the stack", settings.pasteNextHotKey?.display)]
+         ("Edit selected text", settings.aiEnabled ? settings.editHotKey?.display ?? settings.aiHotKey.map { "\($0.display) twice" } : nil),
+         ("Float the latest image", settings.activeFloatKey?.display),
+         ("Start or stop paste stack", settings.stackEnabled ? settings.stackHotKey?.display : nil), ("Paste next from the stack", settings.stackEnabled ? settings.pasteNextHotKey?.display : nil)]
     }
 
     private var inShelf: [(String, String?)] {
         [("Paste", "↩"), ("Preview", "Space"), ("AI and actions for the clip", settings.aiEnabled ? "A" : nil), ("Move, extend selection", "← →  ⇧← ⇧→"),
          ("Next pinboard", settings.nextPinboardKey?.display), ("Quick paste", "\(settings.quickPasteModifier.symbol)1…9"),
-         ("Search", "⌘F"), ("Delete", "⌘⌫")]
+         ("Search", "⌘F"), ("Delete", "⌘⌫"), ("Undo delete", "⌘Z")]
     }
 
     var body: some View {

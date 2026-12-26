@@ -82,7 +82,7 @@ public enum OnDeviceAI {
 
     #if canImport(FoundationModels)
     @available(macOS 26.0, *)
-    private static func prompt(for turn: AITurn) -> Prompt {
+    static func prompt(for turn: AITurn) -> Prompt {
         #if compiler(>=6.4)
         if #available(macOS 27.0, *), !turn.images.isEmpty {
             let pictures = turn.images.compactMap(AIPicture.image(from:)).map { Attachment($0) }
@@ -96,7 +96,7 @@ public enum OnDeviceAI {
     }
 
     @available(macOS 26.0, *)
-    private static func failure(for error: Error) -> Error {
+    static func failure(for error: Error) -> Error {
         #if compiler(>=6.4)
         if #available(macOS 27.0, *), let error = error as? LanguageModelError {
             switch error {

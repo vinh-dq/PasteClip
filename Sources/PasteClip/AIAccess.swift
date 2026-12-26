@@ -47,17 +47,15 @@ final class AIAccess: ObservableObject {
 
     var canAsk: Bool { settings.aiEnabled && setup == .ready }
 
-    /// `prefersKey`: the user chose the key for one answer, though the Mac comes first.
-    func usesKey(prefersKey: Bool = false) -> Bool {
-        settings.aiProvider == .key || (settings.aiProvider == .automatic && (prefersKey || onDevice != .ready))
-    }
+    /// Whether the user's key answers now, rather than this Mac.
+    var usesKey: Bool { settings.aiProvider.usesKey(hasKey: keyService != nil, macIsReady: onDevice == .ready) }
 
     /// "On this Mac", or the service clips would go to.
-    func provider(prefersKey: Bool = false) -> String { usesKey(prefersKey: prefersKey) ? keyService?.title ?? "" : "On this Mac" }
+    var provider: String { usesKey ? keyService?.title ?? "" : "On this Mac" }
 
     /// Whether the user has to be asked first. Choosing "My key" in Settings already says where clips go.
-    func needsConsent(prefersKey: Bool) -> Bool {
-        guard usesKey(prefersKey: prefersKey), settings.aiProvider != .key, let service = keyService else { return false }
+    var needsConsent: Bool {
+        guard usesKey, settings.aiProvider != .key, let service = keyService else { return false }
         return !settings.aiAllowed.contains(service.rawValue)
     }
 
@@ -65,9 +63,12 @@ final class AIAccess: ObservableObject {
         if let service = keyService, !settings.aiAllowed.contains(service.rawValue) { settings.aiAllowed.append(service.rawValue) }
     }
 
+    /// Nothing is to leave this Mac, said when asked about the key.
+    func keepOnMac() { choose(.onDevice) }
+
     /// The engine for a new conversation, or why there's none.
-    func engine(prefersKey: Bool = false) -> Result<AIConversation.Engine, TranslationFailure> {
-        guard usesKey(prefersKey: prefersKey) else { return .success(.onDevice) }
+    func engine() -> Result<AIConversation.Engine, TranslationFailure> {
+        guard usesKey else { return .success(.onDevice) }
         guard let service = keyService else { return .failure(.server("Set up AI in Settings → AI.")) }
         let key = keys.key(for: service)
         guard !key.isEmpty else { return .failure(.server("The key for \(service.title) couldn't be read. Add it again in Settings → AI.")) }
@@ -94,8 +95,8 @@ final class AIAccess: ObservableObject {
     /// Who answers, as the menu's label says it.
     func label(_ source: String) -> String { keyService?.title == source && speed == .thorough ? "\(source) · Thorough" : source }
 
-    /// Whether AI has anything to go on: a link or a file is only an address or a name.
-    static func canAsk(about items: [ClipItem]) -> Bool { items.contains { $0.kind == .text || $0.isImage } }
+    /// Whether AI has anything to go on: a file is only a name. Of a link, the page is read once it's asked about.
+    static func canAsk(about items: [ClipItem]) -> Bool { items.contains { $0.kind == .text || $0.isImage || $0.page != nil } }
 
     // MARK: - Getting ready
 
@@ -106,8 +107,8 @@ final class AIAccess: ObservableObject {
         pictures = pictures.filter { id, _ in items.contains { $0.id == id } }
         guard canAsk else { return }
         items.filter(\.isImage).prefix(3).forEach { _ = picture(of: $0) }
-        if !usesKey() { return OnDeviceAI.prewarm() }
-        guard let service = keyService, !needsConsent(prefersKey: false) else { return }
+        if !usesKey { return OnDeviceAI.prewarm() }
+        guard let service = keyService, !needsConsent else { return }
         Task { await AIClient.warmUp(service) }
     }
 
@@ -167,15 +168,16 @@ struct AIChooser: View {
             Section("Answered by") {
                 ForEach(access.choices) { choice in
                     Toggle(choice.title, isOn: Binding(get: { choice.on }, set: { _ in
-                        // Already the one: nothing to ask anew.
-                        guard !choice.on else { return }
-                        choice.choose?()
+                        // Already the one: nothing to ask anew, unless someone else answered this, such as this Mac
+                        // for a picture's words, or for a service that was slow.
+                        guard !choice.on || title != access.provider else { return }
+                        if !choice.on { choice.choose?() }
                         changed()
                     }))
                     .disabled(choice.choose == nil)
                 }
             }
-            if access.usesKey(), let service = access.keyService {
+            if access.usesKey, let service = access.keyService {
                 Section("Speed") {
                     ForEach(AISpeed.allCases) { speed in
                         Toggle(isOn: Binding(get: { access.speed == speed }, set: { _ in

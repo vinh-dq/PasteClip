@@ -4,12 +4,44 @@ import PasteClipCore
 import SwiftUI
 
 /// After a screenshot: a small card in the bottom corner of the screen with the picture and what
-/// can be done with it next, Edit E, Float P, Translate T and Ask AI A, so there's no setting to change
-/// first. It takes those keys at once, wherever the pointer is. Any other key closes it and goes
+/// can be done with it next, Copy Text C, Edit E, Float P, Translate T and Ask AI A (those that are on), so one
+/// shortcut takes anything from the screen. It takes those keys at once, wherever the pointer is. Any other key closes it and goes
 /// on to the app in front, so typing there carries on without losing a letter; Esc just closes it.
 /// It goes on its own after a few seconds unless the pointer is over it.
 final class ScreenshotOffer {
-    enum Choice { case edit, float, translate, ask }
+    enum Choice: CaseIterable {
+        case text, edit, float, translate, ask
+
+        var title: String {
+            switch self {
+            case .text: "Copy Text"
+            case .edit: "Edit"
+            case .float: "Float"
+            case .translate: "Translate"
+            case .ask: "Ask AI"
+            }
+        }
+
+        var symbol: String {
+            switch self {
+            case .text: "text.viewfinder"
+            case .edit: "pencil.tip"
+            case .float: "pip"
+            case .translate: "character.bubble"
+            case .ask: AIColors.symbol
+            }
+        }
+
+        var key: String {
+            switch self {
+            case .text: "C"
+            case .edit: "E"
+            case .float: "P"
+            case .translate: "T"
+            case .ask: "A"
+            }
+        }
+    }
 
     private var panel: OfferPanel?
     private var halo: GlowHalo?
@@ -22,7 +54,7 @@ final class ScreenshotOffer {
     /// From the screen's edges.
     private static let margin: CGFloat = 10
 
-    func show(_ item: ClipItem, image: NSImage, asksAI: Bool, onChoose: @escaping (Choice) -> Void) {
+    func show(_ item: ClipItem, image: NSImage, choices: [Choice], onChoose: @escaping (Choice) -> Void) {
         close(animated: false)
         let panel = OfferPanel()
         let pick: (Choice) -> Void = { [weak self] choice in
@@ -31,7 +63,7 @@ final class ScreenshotOffer {
         }
         let tone = GlowTone()
         let hosting = NSHostingView(rootView: OfferView(
-            image: image, tone: tone, asksAI: asksAI, choose: pick,
+            image: image, tone: tone, choices: choices, choose: pick,
             close: { [weak self] in self?.close() },
             hover: { [weak self] inside in self?.hover(inside) }))
         // Rounded as its glass, so the window's shadow is too.
@@ -42,17 +74,12 @@ final class ScreenshotOffer {
         panel.contentView = hosting
         panel.onKey = { [weak self] event in
             let plain = event.modifierFlags.intersection([.command, .option, .control]).isEmpty
-            switch plain ? event.charactersIgnoringModifiers?.lowercased() : nil {
-            case "e": pick(.edit)
-            case "p": pick(.float)
-            case "t": pick(.translate)
-            case "a" where asksAI: pick(.ask)
-            case _ where event.keyCode == 53: self?.close()              // Esc only closes.
-            default:
-                // At once, so the keyboard is back with the app in front for the key.
-                self?.close(animated: false)
-                Self.passOn(event)
-            }
+            let key = plain ? event.charactersIgnoringModifiers?.uppercased() : nil
+            if let choice = choices.first(where: { $0.key == key }) { return pick(choice) }
+            if plain, event.keyCode == 53 { self?.close(); return }      // Esc only closes.
+            // At once, so the keyboard is back with the app in front for the key.
+            self?.close(animated: false)
+            Self.passOn(event)
         }
         // In the corner of the screen itself: the Dock sits in the middle of the bottom edge.
         let size = hosting.fittingSize
@@ -139,26 +166,23 @@ private final class OfferPanel: NSPanel {
 private struct OfferView: View {
     let image: NSImage
     let tone: GlowTone
-    let asksAI: Bool
+    let choices: [ScreenshotOffer.Choice]
     let choose: (ScreenshotOffer.Choice) -> Void
     let close: () -> Void
     let hover: (Bool) -> Void
     @StateObject private var hovering = ViewState(false)
 
-    private let width: CGFloat = 286
+    private let width: CGFloat = 300
 
     var body: some View {
         VStack(spacing: 6) {
             thumbnail
-            HStack(spacing: 4) {
-                OfferButton(title: "Edit", symbol: "pencil.tip", key: "E") { choose(.edit) }
-                OfferButton(title: "Float", symbol: "pip", key: "P") { choose(.float) }
-                OfferButton(title: "Translate", symbol: "character.bubble", key: "T") { choose(.translate) }
-                if asksAI { OfferButton(title: "Ask AI", symbol: AIColors.symbol, key: "A") { choose(.ask) } }
-            }
+            HStack(spacing: 2) { ForEach(choices, id: \.self) { choice in OfferButton(choice: choice) { choose(choice) } } }
         }
         .padding(6)
         .frame(width: width)
+        // Its words are right on it, over whatever is in that corner of the screen.
+        .background(PanelBacking())
         .lightRim(cornerRadius: 16, tone: tone)
         .background(GlassBackground(cornerRadius: 16))
         .onHover { inside in
@@ -203,30 +227,29 @@ private struct OfferView: View {
             .strokeBorder(Color.primary.opacity(0.1), lineWidth: 0.5))
         // Double-clicking the picture floats it, as P does.
         .contentShape(Rectangle())
-        .onTapGesture(count: 2) { choose(.float) }
-        .help("Double-click to float (P)")
+        .onTapGesture(count: 2) { if choices.contains(.float) { choose(.float) } }
+        .help(choices.contains(.float) ? "Double-click to float (P)" : "")
     }
 }
 
-/// As small as it can be read: its key is in the tooltip.
+/// Its symbol over its name, all as wide as each other; its key is in the tooltip.
 private struct OfferButton: View {
-    let title: String
-    let symbol: String
-    let key: String
+    let choice: ScreenshotOffer.Choice
     let action: () -> Void
     @StateObject private var hovering = ViewState(false)
 
     var body: some View {
+        let shape = RoundedRectangle(cornerRadius: 10, style: .continuous)
         Button(action: action) {
-            HStack(spacing: 4) {
-                if symbol == AIColors.symbol { AISymbol(size: 10) } else { Image(systemName: symbol).font(.system(size: 9.5, weight: .medium)) }
-                Text(title).font(.system(size: 11, weight: .medium)).lineLimit(1).fixedSize()
+            VStack(spacing: 4) {
+                Group { if choice == .ask { AISymbol(size: 14) } else { Image(systemName: choice.symbol).font(.system(size: 13.5, weight: .medium)) } }.frame(height: 17)
+                Text(choice.title).font(.system(size: 10.5, weight: .medium)).lineLimit(1).fixedSize()
             }
-            .padding(.horizontal, 7).frame(maxWidth: .infinity).frame(height: 24)
-            .background(CapsuleFill(hovering: hovering.value))
-            .contentShape(Capsule())
+            .frame(maxWidth: .infinity).frame(height: 46)
+            .background(shape.fill(Color.primary.opacity(hovering.value ? 0.09 : 0)))
+            .contentShape(shape)
         }
-        .buttonStyle(.plain).focusable(false).help("\(title) (\(key))")
+        .buttonStyle(.plain).focusable(false).help("\(choice.title) (\(choice.key))")
         .onHover { inside in withAnimation(.easeOut(duration: 0.12)) { hovering.value = inside } }
     }
 }

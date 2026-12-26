@@ -183,31 +183,31 @@ CARD_W, CARD_H = 124, 133
 
 def card(kind, x, y, tools=False):
     """A card of the shelf at 0.565 of its size."""
-    app, colour, mark = {"text": ("Notes", "#f2b63c", "lines"), "hello": ("Mail", "#2d8cf0", "lines"), "image": ("Screenshot", "#4a90e2", "picture"), "link": ("Safari", "#2d8cf0", "link"), "colour": ("Design", "#e2574c", "oval")}[kind]
+    app, colour = {"text": ("Notes", "#f2b63c"), "hello": ("Mail", "#2d8cf0"), "image": ("Screenshot", "#4a90e2"), "link": ("Safari", "#2d8cf0"), "colour": ("Design", "#e2574c")}[kind]
     on = kind == "colour"
     out = f'<g filter="url(#low)">{box(0, 0, CARD_W, CARD_H, 11.500, "#5b6cff" if on else "#fff")}</g>'
-    if kind == "image": out += box(0, 0, CARD_W, CARD_H, 11.500, "#eceaf2") + sales(8, 32, .72)
-    out += box(7, 6, 25 + len(app) * 5.300, 16, 8, "#fff" if on else INK, f'fill-opacity="{.3 if on else .07}"') + f'<circle cx="15" cy="14" r="5" fill="{colour}"/>' + text(24, 17.500, app, 9, "#fff" if on else SOFT, 600)
-    out += icon(mark, CARD_W - 14, 14, 9, "#fff" if on else FAINT, 1)
+    if kind == "image": out += box(0, 0, CARD_W, CARD_H, 11.500, "#f3f3f5") + sales(9, 31, .7)
+    if on: out += box(7, 6, 25 + len(app) * 5.300, 16, 8, "#fff", 'fill-opacity=".85"')
+    out += f'<circle cx="15" cy="14" r="5" fill="{colour}"/>' + text(24, 17.500, app, 9, INK, 650)
     lines = {"text": ["Picnic list", "1. Bread and cheese", "2. Lemonade", "3. A blanket"], "hello": ["See you at the", "lake on Sunday,", "around ten!"], "link": ["Lake weather", "weather.example"]}.get(kind, [])
     for i, line in enumerate(lines): out += text(10, 39 + i * 14, line, 10, SOFT if kind == "link" and i else INK, 600 if kind == "link" and not i else 400)
     if on: out += text(10, 112, "#5B6CFF", 13, "#fff", 700)
-    elif kind != "image": out += text(10, CARD_H - 10, {"text": "54 characters", "hello": "41 characters", "link": ""}[kind], 8, FAINT, 500)
+    else: out += text(10, CARD_H - 10, {"text": "54 characters", "hello": "41 characters", "link": "", "image": "1200 × 784"}[kind], 8, SOFT, 500)
     if tools:
         out += f'<g filter="url(#low)"><circle cx="{CARD_W - 33}" cy="{CARD_H - 14}" r="8.500" fill="#fff"/><circle cx="{CARD_W - 14}" cy="{CARD_H - 14}" r="8.500" fill="#fff" stroke="#eb7449"/></g>' + icon("bubble", CARD_W - 33, CARD_H - 14, 9.500, SOFT, 1) + star(CARD_W - 14, CARD_H - 14, 9)
     return f'<g transform="translate({x} {y})">{out}</g>'
 
 def shelf_bar(x, y):
-    out = box(x, y, 112, 23, 11.500, "#fff", 'fill-opacity=".72" stroke="#eb7449" stroke-width="1.400"') + star(x + 15, y + 11.500, 11) + text(x + 25, y + 15.500, "Ask AI", 10.500, INK, 650)
-    out += box(x + 68, y + 5.500, 36, 12, 3, "none", f'stroke="{SOFT}" stroke-opacity=".5" stroke-width=".7"') + text(x + 86, y + 14.500, "⌥Space", 7.500, SOFT, 500, "middle")
-    out += box(x + 118, y, 86, 23, 11.500, "#fff", 'fill-opacity=".72"') + icon("picture", x + 132, y + 11.500, 11) + text(x + 142, y + 15.500, "Images", 10.500, INK, 650) + text(x + 186, y + 15, "⌘I", 7.500, SOFT, 500)
-    out += box(x + 210, y, 136, 23, 11.500, "#fff", 'fill-opacity=".5"') + icon("search", x + 224, y + 11.500, 10, SOFT, 1.200)
-    out += box(x + 352, y, 74, 23, 11.500, BLUE) + icon("clock", x + 366, y + 11.500, 10.500, "#fff", 1.300) + text(x + 376, y + 15.500, "History", 10.500, "#fff", 650)
+    out = box(x, y, 112, 23, 11.500, "#fff", 'fill-opacity=".9" stroke="#ee6a38" stroke-width="1"') + star(x + 15, y + 11.500, 11) + text(x + 25, y + 15.500, "Ask AI", 10.500, INK, 650)
+    out += text(x + 85, y + 15, "⌃Space", 8.500, SOFT, 500, "middle")
+    out += box(x + 118, y, 86, 23, 11.500, "#fff", 'fill-opacity=".9"') + icon("picture", x + 132, y + 11.500, 11) + text(x + 142, y + 15.500, "Images", 10.500, INK, 650) + text(x + 186, y + 15, "⌘I", 7.500, SOFT, 500)
+    out += box(x + 210, y, 136, 23, 11.500, "#fff", 'fill-opacity=".9"') + icon("search", x + 224, y + 11.500, 10, SOFT, 1.200)
+    out += box(x + 351, y, 240, 23, 11.500, "#fff", 'fill-opacity=".4"') + box(x + 352.500, y + 1.500, 73, 20, 10, "#4a4a50") + icon("clock", x + 366, y + 11.500, 10.500, "#fff", 1.300) + text(x + 376, y + 15.500, "History", 10.500, "#fff", 650)
     for at, name, colour in ((438, "Work", "#eb4242"), (488, "Family", "#f28030"), (544, "Ideas", "#e0a822")): out += f'<circle cx="{x + at}" cy="{y + 11.500}" r="3.500" fill="{colour}"/>' + text(x + at + 8, y + 15.500, name, 10.500, INK, 500)
-    for i, mark in enumerate(("plus", "moon")): out += f'<circle cx="{x + 660 + i * 27}" cy="{y + 11.500}" r="10.500" fill="#fff" fill-opacity=".55"/>' + icon(mark, x + 660 + i * 27, y + 11.500, 10, SOFT, 1.200)
+    for i, mark in enumerate(("plus", "moon")): out += icon(mark, x + 660 + i * 27, y + 11.500, 10.500, INK, 1.200)
     return out
 
-def ring(x=0, y=0): return box(x - 2.500, y - 2.500, CARD_W + 5, CARD_H + 5, 14, "none", f'stroke="{BLUE}" stroke-width="2.200"')
+def ring(x=0, y=0): return box(x - 3, y - 3, CARD_W + 6, CARD_H + 6, 14, "none", f'stroke="{BLUE}" stroke-width="1.400"')
 
 def area(s, x, y, w, h, start, end, dark=.36):
     """Dragging over a part of the screen: all of it is dimmed, less where it was dragged over."""
@@ -242,7 +242,7 @@ def shelf():
 
 def ask_ai():
     s = Scene("ask-ai", 760, 460, 15, 10.5, "Ask AI about anything you copied",
-              "With a picture chosen in the shelf, Option Space opens a chat with it attached. A question is typed, and the answer comes with a table that can be pasted.")
+              "With a picture chosen in the shelf, Control Space opens a chat with it attached. A question is typed, and the answer comes with a table that can be pasted.")
     left, step, top = 44, 139, 299
     s.add(s.show(0, 1.8, window(170, 70, 420, 160, "Notes") + text(190, 126, "This week at the ice cream stand", 14, INK, 650) + "".join(box(190, 144 + i * 18, w, 8, 4, "#e4e2ea") for i, w in enumerate((330, 280, 190)))))
     panel = glass(12, 252, 736, 200, 22) + shelf_bar(26, 264) + text(264, 279.5, "Search", 10.5, FAINT) + text(0, 0, "TODAY", 7.5, SOFT, 600, "middle", f'letter-spacing="1" transform="translate(30 {top + 66}) rotate(-90)"')
@@ -276,12 +276,12 @@ def ask_ai():
     win += s.show(5.05, 14.5, talk, .1)
     win += s.show(5.1, 6.9, box(0, 0, 780, 460, 24, "none", 'stroke="#eb7449" stroke-width="3"'))
     s.add(s.show(1.9, 14.4, f'<g transform="translate(52 60) scale(.841)">{win}</g>'))
-    s.keys(.8, ["⌥Space"], "Ask AI about the card", 2.7); s.keys(4.9, ["↩"], "Send", 6.1); s.keys(11.3, ["⌘↩"], "Paste the answer, table and all", 14.2)
+    s.keys(.8, ["⌃Space"], "Ask AI about the card", 2.7); s.keys(4.9, ["↩"], "Send", 6.1); s.keys(11.3, ["⌘↩"], "Paste the answer, table and all", 14.2)
     s.write()
 
 def translate():
     s = Scene("translate-text", 760, 410, 12, 4, "Translate what you select",
-              "A Japanese message is selected, Control Space shows it in English by the pointer, the 2 key changes the language to Vietnamese, and Command Return puts the translation in its place.")
+              "A Japanese message is selected, Option Space shows it in English by the pointer, the 2 key changes the language to Vietnamese, and Command Return puts the translation in its place.")
     jp, en, vi = "日曜日に湖で会いましょう。", "Let's meet at the lake on Sunday.", "Hẹn gặp nhau ở hồ vào Chủ nhật nhé."
     s.add(window(80, 56, 600, 122, "Message from Kenji"))
     s.add(s.animate([(0, {"width": 0}), (.6, {"width": 0}), (1.3, {"width": 212}), (9.0, {"width": 212}), (9.1, {"width": 0})], "").replace("<g ", '<rect x="102" y="104" height="26" rx="3" fill="#b9d3ff" ').replace("></g>", "/>"))
@@ -295,28 +295,33 @@ def translate():
     p += s.show(0, 5.2, text(22, 109, en, 16), .12) + s.show(5.3, 11, text(22, 109, vi, 16), .12)
     p += text(22, 133, "Google Translate", 11.5, SOFT) + icon("down", 121, 129.5, 8, SOFT)
     p += field(14, 150, 360, 34) + star(32, 167, 13) + text(48, 171.5, "Change it, or ask about it…", 12.5, FAINT) + text(410, 171.5, "Copy", 13, INK, 650, "middle") + filled(447, 150, 91, 34, "Paste", "⌘↩")
-    for x, words, wide in ((14, "More natural", 100), (120, "Shorter", 69), (195, "More formal", 97), (298, "Explain", 67)): p += outlined(x, 194, words, wide, 27)
+    for x, words, wide in ((14, "More natural", 100), (120, "Shorter", 69), (195, "Explain", 67)): p += outlined(x, 194, words, wide, 27)
     s.add(s.show(2.2, 8.8, f'<g transform="translate(110 150)">{p}</g>'))
     s.pointer([(0, {"x": 102, "y": 112, "opacity": 1}), (.6, {"x": 102}), (1.3, {"x": 316, "y": 120}), (2.4, {"opacity": 1}), (2.6, {"opacity": 0})])
-    s.keys(1.6, ["⌃Space"], "Translate", 3.4); s.keys(4.8, ["2"], "Another language", 6.6); s.keys(8.2, ["⌘↩"], "Put it in place", 10.4)
+    s.keys(1.6, ["⌥Space"], "Translate", 3.4); s.keys(4.8, ["2"], "Another language", 6.6); s.keys(8.2, ["⌘↩"], "Put it in place", 10.4)
     s.write()
 
 def strip(x, y, translated, clear="100%"):
-    """The controls under a floating image: 454 × 30."""
-    out = glass(x, y, 454, 30, 15) + icon("close", x + 19, y + 15, 9, INK, 1.7) + text(x + 28, y + 18.5, "esc", 8.5, SOFT, 600)
-    for at in (52, 268, 416): out += f'<path d="M{x + at} {y + 7.5}v15" stroke="{INK}" stroke-opacity=".14"/>'
-    at = x + (112 if translated else 96)
-    if translated: out += icon("bubble", x + 72, y + 15, 11) + text(x + 81, y + 18.8, "EN", 10.5, INK, 600)
-    out += f'<circle cx="{at + 8}" cy="{y + 15}" r="4.5" fill="none" stroke="{INK}"/><path d="M{at + 8} {y + 10.5}a4.5 4.5 0 0 0 0 9z" fill="{INK}"/>' + text(at + 16, y + 18.8, clear, 10.5, INK, 600)
-    out += f'<circle cx="{at + 58}" cy="{y + 15}" r="8" fill="{INK}" fill-opacity=".08"/><circle cx="{at + 108}" cy="{y + 15}" r="8" fill="{INK}" fill-opacity=".08"/>' + icon("minus", at + 58, y + 15, 9) + icon("plus", at + 108, y + 15, 9) + text(at + 83, y + 18.8, "100%", 10.5, INK, 600, "middle")
-    if translated: out += box(x + 273, y + 3, 34, 24, 12, BLUE)
+    """The strip under a floating image, 368 wide."""
+    out = box(x, y, 368, 38, 19, "#f7f7f9") + f'<rect x="{x}" y="{y}" width="368" height="38" rx="19" fill="none" stroke="#000" stroke-opacity=".1"/>'
     ink = "#fff" if translated else INK
-    out += icon("bubble", x + 285, y + 15, 11, ink) + text(x + 294, y + 18.5, "T", 8.5, ink if translated else SOFT, 600)
-    return out + star(x + 321, y + 15, 11) + text(x + 330, y + 18.5, "A", 8.5, SOFT, 600) + icon("pencil", x + 354, y + 15, 10) + text(x + 363, y + 18.5, "E", 8.5, SOFT, 600) + icon("copy", x + 386, y + 15, 11) + text(x + 395, y + 18.5, "⌘C", 8.5, SOFT, 600) + icon("lock", x + 432, y + 15, 11) + text(x + 441, y + 18.5, "L", 8.5, SOFT, 600)
+    if translated: out += box(x + 5, y + 5, 112, 28, 14, "#4a4a50")
+    out += icon("bubble", x + 20, y + 19, 13, ink) + text(x + 32, y + 23.300, "English" if translated else "Translate", 12.5, ink, 550) + text(x + 102, y + 23, "T", 10.5, ink if translated else SOFT, 550)
+    out += f'<path d="M{x + 126} {y + 17.500}l4 4 4-4" fill="none" stroke="{INK}" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/><path d="M{x + 147} {y + 10.500}v17" stroke="{INK}" stroke-opacity=".14"/>'
+    out += star(x + 164, y + 19, 13) + text(x + 176, y + 23.300, "Ask", 12.5, INK, 550) + text(x + 201, y + 23, "A", 10.5, SOFT, 550)
+    out += icon("pencil", x + 228, y + 19, 12) + text(x + 240, y + 23.300, "Edit", 12.5, INK, 550) + text(x + 266, y + 23, "E", 10.5, SOFT, 550)
+    out += icon("copy", x + 292, y + 19, 13) + text(x + 304, y + 23.300, "Copy", 12.5, INK, 550) + text(x + 338, y + 23, "⌘C", 10.5, SOFT, 550)
+    # How clear it is, on the image, while that changes.
+    if clear != "100%": out += box(x + 152, y - 50, 64, 26, 13, "#f7f7f9") + text(x + 184, y - 32.500, clear, 12, INK, 550, "middle")
+    return out
+
+def closer(x, y):
+    """The × on a floating image's corner."""
+    return f'<circle cx="{x}" cy="{y}" r="13" fill="#f7f7f9" stroke="#000" stroke-opacity=".12"/>' + icon("close", x, y, 10, INK, 1.8)
 
 def translate_image():
     s = Scene("translate-image", 760, 430, 11, 5, "Translate the text in a picture, in place",
-              "Shift Command 2, then a drag over a Japanese cafe menu: its text turns into English on the same background, and pointing at a line shows the original.")
+              "Shift Command 1, a drag over a Japanese cafe menu, then T: its text turns into English on the same background, and pointing at a line shows the original.")
     x, y, w, h = 180, 58, 400, 300
     rows = [("抹茶ラテ", "Matcha latte", "¥580"), ("ほうじ茶", "Roasted green tea", "¥450"), ("チーズケーキ", "Cheesecake", "¥620"), ("季節のパフェ", "Seasonal parfait", "¥980")]
     s.add(f'<g filter="url(#soft)">{box(x, y, w, h, 10, "#2f4a3f")}</g>' + box(x + 10, y + 10, w - 20, h - 20, 6, "none", 'stroke="#d9c48f" stroke-opacity=".6"'))
@@ -324,23 +329,24 @@ def translate_image():
     said = lambda k, head: text(x + w / 2, y + 58, head, 24, "#f3ead2", 700, "middle") + "".join(text(x + 36, y + 120 + i * 43, r[k], 16, "#f3ead2", 500) for i, r in enumerate(rows))
     s.add(s.show(0, 3.9, said(0, "本日のメニュー"), .3), s.show(4.0, 10.6, said(1, "Today's menu"), .3))
     area(s, x, y, w, h, 1.7, 3.4)
-    s.add(s.show(4.1, 10.5, strip(x - 27, y + h + 12, True)))
+    s.add(s.show(4.1, 10.5, strip(x + 16, y + h + 11, True) + closer(x + 2, y + 2)))
     tip = glass(x + 30, y + 78, 152, 45, 12) + box(x + 31, y + 79, 150, 43, 11, "#f1e4fb") + text(x + 41, y + 97, "ほうじ茶", 13, INK, 500) + text(x + 41, y + 114, "↖ Click to copy", 10.5, SOFT, 500)
     s.add(s.show(6.6, 9.4, box(x + 30, y + 144, 150, 26, 4, "#fff", 'fill-opacity=".16"') + tip))
     s.pointer([(0, {"x": x - 40, "y": y + 10}), (1.4, {"x": x, "y": y}), (1.8, {}), (3.0, {"x": x + w, "y": y + h}), (5.6, {}), (6.4, {"x": x + 120, "y": y + 156}), (9.6, {}), (10.8, {"x": x - 40, "y": y + 10})])
-    s.keys(.5, ["⇧⌘2"], "Translate an area of the screen", 3.1); s.keys(6.6, ["Point"], "See the original, click to copy", 9.4)
+    s.keys(.5, ["⇧⌘1", "T"], "Capture an area, then Translate", 3.1); s.keys(6.6, ["Point"], "See the original, click to copy", 9.4)
     s.write()
 
 def capture():
     s = Scene("screenshot", 760, 470, 14, 10.4, "Capture, mark up, ask",
-              "Shift Command 1 and a drag take a screenshot. A small card offers Edit, Float, Translate and Ask AI; Edit opens the picture, where a box, an arrow and a numbered step are drawn.")
+              "Shift Command 1 and a drag take a screenshot. A small card offers Copy Text, Edit, Float, Translate and Ask AI; Edit opens the picture, where a box, an arrow and a numbered step are drawn.")
     s.add(window(100, 62, 520, 340, "Beach shop"), poster(130, 110, 1.5), "".join(box(512, 112 + i * 24, (84, 66, 76, 52)[i], 8, 4, "#e4e2ea") for i in range(4)), box(130, 354, 220, 8, 4, "#e4e2ea"))
     area(s, 124, 104, 372, 237, 1.7, 3.3)
     s.add(s.show(3.3, 3.42, box(124, 104, 372, 237, 3, "#fff", 'fill-opacity=".7"'), .12))
     x, y = 462, 254
-    offer = glass(x, y, 286, 204, 18) + f'<clipPath id="thumb">{box(x + 6, y + 6, 274, 162, 12)}</clipPath><g clip-path="url(#thumb)">{shade(x + 6, y + 6, 274, 162, 0, .07)}{poster(x + 13.5, y + 6, 1.08)}</g>'
-    for at, wide, mark, word in ((6, 58, "nib", "Edit"), (68, 60, "pip", "Float"), (132, 81, "bubble", "Translate"), (217, 63, "", "Ask AI")):
-        offer += white(x + at, y + 174, wide) + (icon(mark, x + at + 15, y + 186, 11, INK, 1.2) if mark else star(x + at + 14, y + 186, 11)) + text(x + at + 25, y + 190, word, 11, INK, 550)
+    offer = glass(x, y, 286, 210, 18) + f'<clipPath id="thumb">{box(x + 6, y + 6, 274, 162, 12)}</clipPath><g clip-path="url(#thumb)">{shade(x + 6, y + 6, 274, 162, 0, .07)}{poster(x + 13.5, y + 6, 1.08)}</g>'
+    for i, (mark, word) in enumerate((("lines", "Copy Text"), ("nib", "Edit"), ("pip", "Float"), ("bubble", "Translate"), ("", "Ask AI"))):
+        at = x + 6 + 54.8 * (i + .5)
+        offer += (icon(mark, at, y + 183, 14, INK, 1.2) if mark else star(at, y + 183, 14)) + text(at, y + 200, word, 10, INK, 550, "middle")
     s.add(s.show(3.7, 6.3, offer))
     # The editor in its own points, 860 × 540.
     edit = f'<g filter="url(#soft)">{box(0, 0, 860, 540, 16, "#dfd0ee")}</g>' + rim(0, 0, 860, 540, 16) + glass(103, 9, 726, 36, 18)
@@ -374,7 +380,7 @@ def capture():
     ex, ey, z = 74, 60, .72
     s.add(s.show(6.5, 13.4, f'<g transform="translate({ex} {ey}) scale({z})">{edit}</g>'))
     at = lambda px, py: {"x": ex + px * z, "y": ey + py * z}
-    s.pointer([(0, {"x": 84, "y": 90}), (1.3, {"x": 124, "y": 104}), (1.8, {}), (2.9, {"x": 496, "y": 341}), (4.4, {}), (5.5, {"x": x + 34, "y": y + 184}), (6.6, {}), (7.3, at(ox + 28, oy + 162)), (8.1, at(ox + 314, oy + 216)), (8.5, at(*a)), (9.4, at(*b)), (10.0, at(a[0] + 26, a[1] + 20)), (13.2, {}), (13.9, {"x": 84, "y": 90})])
+    s.pointer([(0, {"x": 84, "y": 90}), (1.3, {"x": 124, "y": 104}), (1.8, {}), (2.9, {"x": 496, "y": 341}), (4.4, {}), (5.5, {"x": x + 88, "y": y + 190}), (6.6, {}), (7.3, at(ox + 28, oy + 162)), (8.1, at(ox + 314, oy + 216)), (8.5, at(*a)), (9.4, at(*b)), (10.0, at(a[0] + 26, a[1] + 20)), (13.2, {}), (13.9, {"x": 84, "y": 90})])
     s.keys(.4, ["⇧⌘1"], "Capture an area", 3.2); s.keys(4.2, ["E", "P", "T", "A"], "One key for each", 6.3)
     s.keys(7.0, ["R", "A", "N"], "Box, arrow, numbered step", 10.4); s.keys(11.0, ["↩"], "Done", 13.2)
     s.write()
@@ -385,20 +391,20 @@ def floating():
     s.add(window(60, 58, 640, 340, "Shop page") + text(90, 116, "New banner", 18, INK, 700) + "".join(box(90, 136 + i * 24, w, 9, 4.5, "#e4e2ea") for i, w in enumerate((560, 520, 580, 430, 540, 500, 560, 380, 470, 520))))
     x, y, k = 200, 86, 1.5
     s.add(s.show(1.2, 10.4, s.animate([(0, {"opacity": 1}), (3.2, {"opacity": 1}), (4.0, {"opacity": .45}), (4.9, {"opacity": .45}), (5.7, {"opacity": 1})], f'<g filter="url(#soft)">{poster(x, y, k)}</g>')))
-    s.add(s.show(1.5, 3.6, strip(x - 47, y + 235, False), .1), s.show(3.6, 5.3, strip(x - 47, y + 235, False, "45%"), .1), s.show(5.3, 10.3, strip(x - 47, y + 235, False), .1))
+    s.add(s.show(1.5, 3.6, strip(x - 4, y + 235, False) + closer(x + 2, y + 2), .1), s.show(3.6, 5.3, strip(x - 4, y + 235, False, "45%") + closer(x + 2, y + 2), .1), s.show(5.3, 10.3, strip(x - 4, y + 235, False) + closer(x + 2, y + 2), .1))
     s.add(s.animate([(0, {"width": 0}), (6.8, {"width": 0}), (7.6, {"width": 150}), (9.9, {"width": 150}), (10.0, {"width": 0})], "").replace("<g ", f'<rect x="{x + 22}" y="{y + 97}" height="26" rx="2" fill="#5b8def" fill-opacity=".5" ').replace("></g>", "/>"))
     s.pointer([(0, {"x": 420, "y": 230}), (5.8, {}), (6.7, {"x": x + 22, "y": y + 112}), (7.6, {"x": x + 172, "y": y + 116}), (10, {}), (10.8, {"x": 420, "y": 230})])
     s.keys(.6, ["⌃F"], "Float the latest image", 2.6); s.keys(3.1, ["Scroll"], "Fainter or clearer", 5.7); s.keys(6.6, ["Drag"], "Select its text", 8.1); s.keys(8.3, ["⌘C"], "Copy it", 9.9)
     s.write()
 
 def screen_text():
-    s = Scene("screen-text", 372, 404, 9, 5, "Copy text from the screen", "Option backquote and a drag over a slide in a video call copy its text; a message says how many lines.")
+    s = Scene("screen-text", 372, 404, 9, 5, "Copy text from the screen", "Shift Command 1, a drag over a slide in a video call, then C copy its text; a message says how many lines.")
     s.add(f'<g filter="url(#soft)">{box(26, 66, 320, 230, 10, "#23253a")}</g>' + text(50, 116, "Lake trip", 22, "#fff", 700) + text(50, 150, "Meet at 10 on Sunday", 15, "#d6d8ea") + text(50, 178, "Bring a blanket", 15, "#d6d8ea")
           + '<circle cx="306" cy="254" r="24" fill="#5a5f86"/><circle cx="306" cy="247" r="8.5" fill="#c9ccea"/><path d="M290 268a16 13 0 0 1 32 0" fill="#c9ccea"/>')
     area(s, 40, 86, 200, 106, 1.5, 3.2, .45)
     s.add(s.show(3.5, 8.3, glass(80, 306, 212, 76, 14) + f'<circle cx="104" cy="326" r="7.5" fill="{INK}"/>' + icon("check", 104, 326, 9, "#fff", 1.6) + text(122, 330.5, "Copied 3 lines of text", 13, INK, 550) + text(96, 352, "Lake trip", 12, SOFT) + text(96, 368, "Meet at 10 on Sunday", 12, SOFT)))
     s.pointer([(0, {"x": 24, "y": 60}), (1.3, {"x": 40, "y": 86}), (1.6, {}), (2.8, {"x": 240, "y": 192}), (5, {}), (8.6, {"x": 24, "y": 60})])
-    s.keys(.4, ["⌥`"], "Copy text you can't select", 3.0)
+    s.keys(.4, ["⇧⌘1", "C"], "Copy text you can't select", 3.0)
     s.write()
 
 def paste_stack():

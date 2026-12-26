@@ -19,6 +19,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
     /// The card panel for text selected in another app; the shelf has its own for clips.
     private lazy var textPanel = CardPanelController(access: aiAccess)
+    /// Changes that text where it is.
+    private lazy var textEdits = TextEdits(access: aiAccess)
+    /// Which side the panel for selected text opens on, while the text is still being read.
+    private var opensEditing = false
     private lazy var aiAccess = AIAccess(store: store, settings: settings, keys: apiKeys)
     private lazy var answers = AnswerWindows(access: aiAccess)
     private lazy var welcome: WelcomeController = {
@@ -38,7 +42,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private lazy var screenTranslation = ScreenTranslation()
     private lazy var translation = TranslationController(store: store, settings: settings, keys: apiKeys, access: aiAccess)
     private lazy var imageEditors = ImageEditors(store: store, settings: settings)
-    private lazy var floatingImages = FloatingImages(store: store, settings: settings, keys: apiKeys)
+    private lazy var floatingImages = FloatingImages(store: store, settings: settings, access: aiAccess)
     private var statusItem: NSStatusItem!
     private var hotKeys: [HotKey] = []
     private var subscriptions = Set<AnyCancellable>()
@@ -46,8 +50,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.mainMenu = Self.editMenu()
+        Task { await PageReader.shared.use { try await PageBrowser.read($0) } }
         // New here rather than from when history was kept forever.
-        if settings.retentionWasUnset, store.items.isEmpty { settings.retentionDays = RetentionStep.month.rawValue }
+        if settings.retentionWasUnset, store.items.isEmpty { settings.startFresh() }
         bindSettings()
         store.onCleared = { [weak self] in self?.answers.clear() }
         store.onCapture = { [weak self] _ in self?.play("Tink") }
@@ -63,7 +68,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         shelf.onAnswer = { [weak self] in self?.answers.show($0) }
         shelf.onTranslateInto = { [weak self] items, language, withAI in self?.translation.show(items, target: language, withAI: withAI) }
         translation.openSettings = { [weak self] in self?.settingsWindow.show(.ai) }
-        answers.paste = { [weak self] text in self?.paste(answer: text) }
+        answers.paste = { [weak self] answer in self?.paste(answer) }
         // Clips picked while the AI window was in use go into it, not into the app behind it.
         shelf.receiver = { [weak self] in self?.answers.active }
         shelf.onOpenChats = { [weak self] in self?.answers.open(about: $0) }
@@ -81,6 +86,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             self?.textPanel.hide()
             if let text { self?.translation.show(text, target: language, withAI: withAI) }
         }
+        textPanel.model.actions.change = { [weak self] edit, text, note in
+            guard let self else { return }
+            let frame = self.textPanel.frame, canReplace = self.textPanel.model.canReplace
+            self.textPanel.hide()
+            self.textEdits.start(edit, text, note: note, canReplace: canReplace, at: frame, wasMoved: self.textPanel.wasMoved)
+        }
+        textEdits.openSettings = { [weak self] in self?.settingsWindow.show(.ai) }
         textPanel.model.actions.openSettings = { [weak self] in
             self?.textPanel.hide()
             self?.settingsWindow.show(.ai)
@@ -97,7 +109,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         screenshot.onCaptured = { [weak self] item in
             guard let self else { return }
             self.play("Tink")
-            switch self.settings.screenshotAction {
+            switch self.settings.activeScreenshotAction {
             case .offer:
                 self.offer(item)
             case .copy: break
@@ -121,12 +133,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             }
             RunLoop.main.add(keys, forMode: .default)
         }
-        PermissionCard.shared.say = { [weak self] words in
-            guard let self else { return }
-            self.toast.sharingType = self.settings.hideDuringScreenSharing ? .none : .readOnly
-            self.toast.show(words, symbol: "doc.on.clipboard")
-        }
+        PermissionCard.shared.say = { [weak self] in self?.say($0, symbol: "doc.on.clipboard") }
         openFromArguments()
+    }
+
+    /// A few words at the bottom of the screen.
+    private func say(_ words: String, symbol: String) {
+        toast.sharingType = settings.hideDuringScreenSharing ? .none : .readOnly
+        toast.show(words, symbol: symbol)
     }
 
     /// Lets you jump straight to a screen while working on the UI:
@@ -170,6 +184,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { self.shelf.showCardPanel() }
         } else if args[i + 1] == "ask-text" {
             textPanel.show(text: "Thanks for the quick turnaround! The new build fixes the login issue.")
+        } else if args[i + 1] == "edit-text" {
+            textPanel.show(text: "Thanks for the quick turnaround! The new build fixes the login issue.", editing: true, canReplace: true)
+        } else if args[i + 1] == "menu" {
+            DispatchQueue.main.async { self.statusItem.button?.performClick(nil) }
         } else if args[i + 1] == "welcome" {
             welcome.show()
         } else if args[i + 1] == "chat" {
@@ -194,13 +212,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
-    /// The card offering Edit, Float and Translate for a screenshot just taken.
+    /// The card with what can be done with a screenshot just taken, of what is on.
     private func offer(_ item: ClipItem) {
         guard let image = store.image(for: item) else { return }
+        let offered: [ScreenshotOffer.Choice] = [.text, .edit] + (settings.floatEnabled ? [.float] : []) + (settings.translationEnabled ? [.translate] : []) + (settings.aiEnabled ? [.ask] : [])
         screenshotOffer.sharingType = settings.hideDuringScreenSharing ? .none : .readOnly
-        screenshotOffer.show(item, image: image, asksAI: settings.aiEnabled) { [weak self] choice in
+        screenshotOffer.show(item, image: image, choices: offered) { [weak self] choice in
             guard let self, let current = self.store.item(withID: item.id) else { return }
             switch choice {
+            case .text: self.store.pictureURL(for: current).map { self.screenText.copyText(inPictureAt: $0) }
             case .edit: self.imageEditors.edit(current)
             case .float: self.floatingImages.show(current)
             case .translate: self.floatingImages.show(current, translate: true)
@@ -252,11 +272,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                          settings.$captureTextHotKey, settings.$screenshotHotKey, settings.$translateHotKey,
                          settings.$translateScreenHotKey, settings.$floatImageKey,
                          settings.$newNoteHotKey, settings.$allNotesHotKey, settings.$archivedNotesHotKey,
-                         settings.$newTimerHotKey, settings.$aiHotKey]
+                         settings.$newTimerHotKey, settings.$aiHotKey, settings.$editHotKey]
         Publishers.MergeMany(shortcuts.map { $0.map { _ in () }.eraseToAnyPublisher() }
                              + [settings.$isRecordingShortcut.map { _ in () }.eraseToAnyPublisher(),
                                 settings.$notesEnabled.map { _ in () }.eraseToAnyPublisher(),
                                 settings.$aiEnabled.map { _ in () }.eraseToAnyPublisher(),
+                                settings.$stackEnabled.map { _ in () }.eraseToAnyPublisher(),
+                                settings.$captureEnabled.map { _ in () }.eraseToAnyPublisher(),
+                                settings.$floatEnabled.map { _ in () }.eraseToAnyPublisher(),
+                                settings.$translationEnabled.map { _ in () }.eraseToAnyPublisher(),
                                 settings.$timerEnabled.map { _ in () }.eraseToAnyPublisher()])
             .debounce(for: .milliseconds(10), scheduler: DispatchQueue.main)
             .sink { [weak self] in self?.registerHotKeys() }
@@ -275,6 +299,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 .store(in: &subscriptions)
         }
 
+        // Turned off in the middle of collecting: its panel goes too.
+        settings.$stackEnabled.filter { !$0 }.sink { [store] _ in store.stackMode = false }.store(in: &subscriptions)
+
         store.$stackMode
             .removeDuplicates()
             .receive(on: DispatchQueue.main)
@@ -287,14 +314,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         guard !settings.isRecordingShortcut else { return }
         let bindings: [(KeyCombo?, () -> Void)] = [
             (settings.shelfHotKey, { [weak self] in self?.shelf.toggle() }),
-            (settings.stackHotKey, { [weak self] in self?.toggleStack() }),
-            (settings.pasteNextHotKey, { [weak self] in self?.pasteNextFromStack() }),
-            (settings.captureTextHotKey, { [weak self] in self?.captureText() }),
-            (settings.screenshotHotKey, { [weak self] in self?.captureScreenshot() }),
-            (settings.translateScreenHotKey, { [weak self] in self?.translateScreen() }),
-            (settings.floatImageKey, { [weak self] in self?.floatImage() }),
-            (settings.translateHotKey, { [weak self] in self?.translate() }),
-        ] + (settings.aiEnabled ? [(settings.aiHotKey, { [weak self] in self?.askAI() })] : []) + (settings.timerEnabled ? [
+            (settings.stackEnabled ? settings.stackHotKey : nil, { [weak self] in self?.toggleStack() }),
+            (settings.stackEnabled ? settings.pasteNextHotKey : nil, { [weak self] in self?.pasteNextFromStack() }),
+            (settings.activeCaptureTextKey, { [weak self] in self?.captureText() }),
+            (settings.activeCaptureKey, { [weak self] in self?.captureScreenshot() }),
+            (settings.activeTranslateScreenKey, { [weak self] in self?.translateScreen() }),
+            (settings.activeFloatKey, { [weak self] in self?.floatImage() }),
+            (settings.activeTranslateKey, { [weak self] in self?.translate() }),
+        ] + (settings.aiEnabled ? [(settings.aiHotKey, { [weak self] in self?.askAI() }), (settings.editHotKey, { [weak self] in self?.editText() })] : []) + (settings.timerEnabled ? [
             (settings.newTimerHotKey, { [weak self] in self?.timers.beginAdd() }),
         ] : []) + (settings.notesEnabled ? [
             (settings.newNoteHotKey, { [weak self] in self?.notes.newNote() }),
@@ -335,12 +362,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     // MARK: - Text from the screen
 
-    @objc private func captureText() {
+    private func captureText() {
         shelf.hide()
         screenText.start()
     }
 
-    @objc private func translateScreen() {
+    private func translateScreen() {
         shelf.hide()
         screenTranslation.start()
     }
@@ -372,31 +399,77 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     /// The shortcut: a chat about the cards chosen in the shelf, else the text selected in the app in front, else
-    /// a chat. Pressed again it closes what it opened.
+    /// a chat. Pressed again it closes the chat, and in the panel for selected text goes between asking about it and changing it.
     @objc private func askAI() {
         if let window = answers.active { return window.close() }
         if shelf.isVisible { return shelf.askAI() }
-        if textPanel.isVisible { return textPanel.hide() }
+        if textPanel.isVisible {
+            if textPanel.model.hasSides { textPanel.model.switchSide() } else { textPanel.hide() }
+            return
+        }
+        // Pressed twice with ⌃ held: an app that has to be asked to copy only does so once ⌃ is let go.
+        guard !SelectedText.isReading else { return opensEditing.toggle() }
+        readSelection(editing: false)
+    }
+
+    /// The shortcut of its own, for who sets one: straight to changing the selected text. Pressed again, the change made last.
+    private func editText() {
+        if answers.active != nil || shelf.isVisible { return askAI() }
+        if textPanel.isVisible {
+            let model = textPanel.model
+            if model.screen == .edit { model.change(model.usualEdit) } else if model.hasSides { model.switchSide() } else { textPanel.hide() }
+            return
+        }
         guard !SelectedText.isReading else { return }
+        readSelection(editing: true)
+    }
+
+    private func readSelection(editing: Bool) {
+        textEdits.close()
+        opensEditing = editing
+        // An editor that copies the whole line when nothing is selected would get that line twice.
+        let canReplace = Paster.selectedText()?.isEmpty == true ? nil : Paster.selectionIsEditable()
         SelectedText.read(suspending: store, late: { [weak self] text in
             // There was a selection after all: the panel for it takes the place of the chat just opened,
             // unless that was closed or is being typed in already.
-            guard let self, let window = self.answers.active, !window.desk.current.hasQuestion else { return }
+            guard let self else { return }
+            if editing { return self.showTextPanel(text, editing: true, canReplace: canReplace) }
+            guard let window = self.answers.active, !window.desk.current.hasQuestion else { return }
             if window.desk.current.isNew, !window.desk.pinned { window.close() }
-            self.textPanel.show(text: text)
+            self.showTextPanel(text, editing: self.opensEditing, canReplace: canReplace)
         }, { [weak self] text in
             guard let self else { return }
-            guard let text else { return self.answers.open() }
-            self.textPanel.show(text: text)
+            guard let text else {
+                // A chat is no help to who wanted a text changed.
+                if editing { return self.say("Select some text to change first", symbol: "pencil") }
+                return self.answers.open()
+            }
+            self.showTextPanel(text, editing: self.opensEditing, canReplace: canReplace)
         })
+    }
+
+    private func showTextPanel(_ text: String, editing: Bool, canReplace: Bool?) {
+        let place = Paster.selectionBounds()
+        textEdits.selection = place
+        textPanel.show(text: text, editing: editing, canReplace: canReplace, beside: place)
+        guard canReplace == nil, textPanel.model.hasSides else { return }
+        textEdits.learning(about: text)
+        Paster.learnWhetherEditable(text) { [weak self] known, place in
+            guard let self else { return }
+            // Slack and the like tell at once. Told later, only what comes after the panel goes beside the text.
+            if self.textEdits.selection == nil { self.textEdits.selection = place }
+            if let place, self.textPanel.model.selectedText == text { self.textPanel.place(beside: place) }
+            if known != nil, self.textPanel.isVisible, self.textPanel.model.selectedText == text { self.textPanel.model.canReplace = known }
+            self.textEdits.learned(known, about: text)
+        }
     }
 
     /// The AI window: the earlier chats and a new one.
     @objc private func openChats() { answers.open() }
 
     /// Puts an answer where the selected text was.
-    private func paste(answer: String) {
-        store.copyWithoutSaving(answer)
+    private func paste(_ answer: AnswerCopy) {
+        store.copyWithoutSaving(answer.plain, html: answer.html)
         PermissionCard.shared.paste(after: 0.05)
     }
 
@@ -423,7 +496,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     /// when the connection is still open, unless `force`.
     private func warmUpTranslation(force: Bool) {
         let service = StandIns.shared.likely(for: settings.translationService, standIn: settings.translationStandIn)
-        guard service != .apple, force || Date().timeIntervalSince(lastWarmUp) > 20 else { return }
+        guard settings.translationEnabled, service != .apple, force || Date().timeIntervalSince(lastWarmUp) > 20 else { return }
         lastWarmUp = Date()
         Task { await WebTranslator(service: service).warmUp() }
     }
@@ -441,29 +514,33 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     func menuNeedsUpdate(_ menu: NSMenu) {
         menu.removeAllItems()
 
+        func group(_ title: String, _ items: [NSMenuItem?]) {
+            let items = items.compactMap { $0 }
+            guard !items.isEmpty else { return }
+            menu.addItem(.sectionHeader(title: title))
+            items.forEach(menu.addItem)
+        }
+        // The same groups as in Settings, with only what is on. Copying text from the screen and translating an area are on
+        // the card after a capture, the archived notes in the window of all notes.
         menu.addItem(item("Open PasteClip", #selector(openShelf), settings.shelfHotKey))
-        menu.addItem(item(store.stackMode ? "Stop Paste Stack" : "Start Paste Stack", #selector(toggleStack),
-                          settings.stackHotKey))
-        menu.addItem(item("Copy Text from Screen", #selector(captureText), settings.captureTextHotKey))
-        menu.addItem(item("Capture Screen Area", #selector(captureScreenshot), settings.screenshotHotKey))
-        menu.addItem(item("Translate Screen Area", #selector(translateScreen), settings.translateScreenHotKey))
-        menu.addItem(item("Float Latest Image", #selector(floatImage), settings.floatImageKey))
-        menu.addItem(item("Translate Selection or Clipboard", #selector(translate), settings.translateHotKey))
-        if settings.aiEnabled { menu.addItem(item("Ask AI", #selector(openChats), settings.aiHotKey)) }
-        if settings.timerEnabled {
-            menu.addItem(.separator())
-            menu.addItem(item("New Timer", #selector(newTimer), settings.newTimerHotKey))
+        if settings.stackEnabled {
+            menu.addItem(item(store.stackMode ? "Stop Paste Stack" : "Start Paste Stack", #selector(toggleStack), settings.stackHotKey))
         }
-        if settings.notesEnabled {
-            menu.addItem(.separator())
-            menu.addItem(item("New Note", #selector(newNote), settings.newNoteHotKey))
-            menu.addItem(item("All Notes", #selector(allNotes), settings.allNotesHotKey))
-            menu.addItem(item("Archived Notes", #selector(archivedNotes), settings.archivedNotesHotKey))
-            menu.addItem(.separator())
-        }
+        group(FeatureGroup.screen.title, [
+            settings.captureEnabled ? item("Capture Screen Area", #selector(captureScreenshot), settings.screenshotHotKey) : nil,
+            settings.floatEnabled ? item("Float Latest Image", #selector(floatImage), settings.floatImageKey) : nil,
+        ])
+        group(FeatureGroup.text.title, [
+            settings.aiEnabled ? item("Ask AI", #selector(openChats), settings.aiHotKey) : nil,
+            settings.translationEnabled ? item("Translate Selection or Clipboard", #selector(translate), settings.translateHotKey) : nil,
+        ])
+        group(FeatureGroup.extras.title, [
+            settings.timerEnabled ? item("New Timer", #selector(newTimer), settings.newTimerHotKey) : nil,
+            settings.notesEnabled ? item("New Note", #selector(newNote), settings.newNoteHotKey) : nil,
+            settings.notesEnabled ? item("All Notes", #selector(allNotes), settings.allNotesHotKey) : nil,
+        ])
         if floatingImages.count > 0 {
             menu.addItem(.separator())
-            if floatingImages.hasLocked { menu.addItem(item("Unlock Floating Images", #selector(unlockFloatingImages), nil)) }
             menu.addItem(item(floatingImages.count == 1 ? "Close Floating Image" : "Close \(floatingImages.count) Floating Images",
                               #selector(closeFloatingImages), nil))
         }
@@ -504,11 +581,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     @objc private func allNotes() { notes.showList(.all) }
 
-    @objc private func archivedNotes() { notes.showList(.archived) }
-
     @objc private func closeFloatingImages() { floatingImages.closeAll() }
-
-    @objc private func unlockFloatingImages() { floatingImages.unlockAll() }
 
     @objc private func openSettings() { settingsWindow.show() }
 
