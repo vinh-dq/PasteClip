@@ -143,7 +143,8 @@ final class TranslationTuner: ObservableObject {
             return
         }
         let engine: AIConversation.Engine
-        switch access.engine() {
+        var other: TranslationService?
+        switch access.engine(tookOver: { other = $0 }) {
         case .success(let ready): engine = ready
         case .failure(let problem): return failure = problem.localizedDescription
         }
@@ -161,7 +162,7 @@ final class TranslationTuner: ObservableObject {
                 if reply.isAside {
                     self.note = Note(question: ask.title, answer: reply.text)
                 } else {
-                    self.makers.append(maker)
+                    self.makers.append(other.map { "Changed by \($0.title)" } ?? maker)
                     self.versions.append(reply.text)
                     self.index = self.versions.count - 1
                 }

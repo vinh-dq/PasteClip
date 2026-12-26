@@ -77,6 +77,9 @@ final class TextEdits {
         if access.needsConsent { show(.consent(service: access.provider)) } else { run() }
     }
 
+    /// Who did it in place of the service chosen.
+    private var standIn: TranslationService?
+
     /// The text the app in front is being asked about: whether it can be replaced.
     private var asking: String?
     /// A result that came before the app told.
@@ -118,9 +121,10 @@ final class TextEdits {
     private func run(here: Bool = false) {
         guard let job else { return }
         task?.cancel()
+        standIn = nil
         let engine: AIConversation.Engine
         if here { engine = .onDevice } else {
-            switch access.engine() {
+            switch access.engine(tookOver: { [weak self] in self?.standIn = $0 }) {
             case .success(let ready): engine = ready
             case .failure(let problem): return show(.failed(problem.localizedDescription))
             }
@@ -185,7 +189,7 @@ final class TextEdits {
                 if let said = job.said, !said.isEmpty, said != text, Paster.selectedText() == said {
                     return self.show(.result(text, note: "This text can’t be changed here", canReplace: false))
                 }
-                self.pass(.done(job.edit.done), for: 6)
+                self.pass(.done(job.edit.done + (self.standIn.map { " by \($0.title)" } ?? "")), for: 6)
             }
         }, refused: { [weak self] in
             SelectedText.giveBack()

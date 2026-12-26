@@ -951,6 +951,9 @@ private struct AnswerHeader: View {
                 // In line with the text under it.
                 .padding(.leading, 8)
             Spacer(minLength: 8)
+            if let chosen = model.standsInFor {
+                Text("\(chosen) isn't answering").font(.system(size: 11.5)).foregroundStyle(.secondary).lineLimit(1).allowsHitTesting(false)
+            }
             AIChooser(access: access, settings: settings, title: model.source, changed: { model.providerChanged() }, openSettings: { desk.openSettings() })
             QuietButton(symbol: desk.pinned ? "pin.fill" : "pin", help: desk.pinned ? "Unpin (⌘P)" : "Keep on screen after pasting (⌘P)", on: desk.pinned) {
                 desk.pinned.toggle()
@@ -1524,7 +1527,10 @@ private struct AnswerDone: View {
                     }
                     if last { QuietButton(symbol: "arrow.clockwise", help: "Ask again") { model.askAgain() } }
                     if turn.isCut == true {
-                        Text("Cut off: longer than the service answers at once").font(.system(size: 11.5)).foregroundStyle(.secondary).padding(.leading, 4)
+                        Text(turn.brokeOff.map { "Cut off: \($0) stopped answering" } ?? "Cut off: longer than the service answers at once").font(.system(size: 11.5)).foregroundStyle(.secondary).padding(.leading, 4)
+                    }
+                    if last, turn.brokeOff != nil, let other = model.backupName {
+                        CapsuleButton(title: "Ask \(other)", help: "Ask the same again, this time \(other)") { model.askAgain() }.padding(.leading, 6)
                     }
                     if turn.stopped { Text("Stopped").font(.system(size: 11.5)).foregroundStyle(.secondary).padding(.leading, 4) }
                 }

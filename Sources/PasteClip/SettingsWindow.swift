@@ -551,9 +551,9 @@ private struct AIPage: View {
                 ShortcutField(combo: $settings.editHotKey, settings: settings)
             }
         }
-        SettingsGroup("Who answers", footer: "With This Mac only, nothing leaves it. With a key, only the clips you ask about are sent, to that service. "
+        SettingsGroup("Who answers", footer: "With This Mac only, nothing leaves it. With a service, only the clips you ask about are sent, to that service. "
                       + "A free Gemini key lets Google use what's sent to improve its products.") {
-            SettingRow("Runs with", settings.aiProvider == .automatic ? service.map { "\($0.title), with your key. It asks before sending anything the first time." } ?? "This Mac, until you add a key. A key gives better answers." : nil) {
+            SettingRow("Runs with", settings.aiProvider == .automatic ? service.map { $0.isLocal ? "\($0.title), running on this Mac." : "\($0.title), which you set up. It asks before sending anything the first time." } ?? "This Mac, until you add a service. A service gives better answers." : nil) {
                 PillPicker(label: "Runs with", values: AIProvider.allCases, selection: $settings.aiProvider, title: \.title)
             }
             if settings.aiProvider != .key {
@@ -573,7 +573,9 @@ private struct AIPage: View {
                 }
             }
             if settings.aiProvider != .onDevice {
-                ForEach(services) { AIKeyRow(service: $0, picked: service == $0, settings: settings, keys: keys) }
+                ForEach(services.filter(keys.hasKey)) { AIKeyRow(service: $0, picked: service == $0, settings: settings, keys: keys) }
+                AddServiceRow(forTranslation: false, settings: settings, keys: keys)
+                if let service, services.filter(keys.hasKey).count > 1 { BackupRow(service: service, others: services.filter { keys.hasKey($0) && $0 != service }, settings: settings) }
             }
         }
         SettingsGroup("Answers") {
@@ -657,7 +659,7 @@ private struct AIKeyRow: View {
                         .foregroundStyle(picked ? Color.accentColor : Color.secondary).opacity(hasKey ? 1 : 0.4)
                     VStack(alignment: .leading, spacing: 1) {
                         Text(service.title).font(.system(size: 13))
-                        Text(hasKey ? "Uses \(model)" + (AIClient.seesPictures(service) ? "" : ". Reads text only.") : "No key yet")
+                        Text(hasKey ? "Uses \(model)" + (AIClient.seesPictures(service, model: model) ? "" : ". Reads text only.") : "No key yet")
                             .font(.system(size: 11.5)).foregroundStyle(.secondary)
                     }
                     Spacer(minLength: 0)
@@ -666,10 +668,10 @@ private struct AIKeyRow: View {
             }
             .buttonStyle(.plain)
             .accessibilityAddTraits(picked ? .isSelected : [])
-            Button(hasKey ? "Edit Key…" : "Add Key…") { editingKey.value = true }
+            Button("Edit…") { editingKey.value = true }
+                .accessibilityLabel("Edit \(service.title)")
                 .sheet(isPresented: $editingKey.value) {
-                    APIKeyEditor(service: service, keys: keys, settings: settings, forTranslation: false) { editingKey.value = false }
-                        .buttonStyle(.automatic)
+                    ServiceEditor(service: service, keys: keys, settings: settings, forTranslation: false) { editingKey.value = false }
                 }
         }
         .settingsRow()
@@ -743,8 +745,17 @@ private struct TranslationPage: View {
                 SettingToggle("Translate text copied from the screen", "Show a translation after \(key.display).", isOn: $settings.translateScreenText)
             }
             SettingRow("Translate pictures with", pictureHint) {
-                PillPicker(label: "Translate pictures with", values: [nil] + ImageTranslator.choices(settings, keys),
-                           selection: Binding(get: { settings.pictureService }, set: { ImageTranslator.choose($0, in: settings) })) { $0?.shortTitle ?? "Automatic" }
+                let choices = [nil] + ImageTranslator.choices(settings, keys)
+                let picked = Binding(get: { settings.pictureService }, set: { ImageTranslator.choose($0, in: settings) })
+                // Side by side while they fit.
+                if choices.count <= 5, !choices.contains(where: { $0?.other != nil }) {
+                    PillPicker(label: "Translate pictures with", values: choices, selection: picked) { $0?.shortTitle ?? "Automatic" }
+                } else {
+                    Picker("Translate pictures with", selection: picked) {
+                        ForEach(choices, id: \.self) { Text($0?.shortTitle ?? "Automatic").tag($0) }
+                    }
+                    .labelsHidden().fixedSize()
+                }
             }
             SettingToggle("Save translated images to history",
                           "Off, a translated image is only shown; editing it saves it then.",
@@ -793,10 +804,11 @@ private struct TranslationPage: View {
             }
         }
         SettingsGroup("AI", note: "Language models follow context and keep the tone, but take a few seconds and bill each "
-                      + "translation to your API key. Pick the model when you add the key.") {
-            ForEach(TranslationService.allCases.filter(\.isAI)) { service in
+                      + "translation to your API key. The same services as in AI.") {
+            ForEach(TranslationService.allCases.filter { $0.isAI && keys.hasKey($0) }) { service in
                 ServiceRow(service: service, settings: settings, keys: keys)
             }
+            AddServiceRow(forTranslation: true, settings: settings, keys: keys)
         }
     }
 
@@ -862,11 +874,11 @@ private struct ServiceRow: View {
                     NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.Localization-Settings.extension")!)
                 }
                 .help("Download or remove translation languages in System Settings")
-            } else if service.needsKey {
-                Button(hasKey ? "Edit Key…" : "Add Key…") { editingKey.value = true }
+            } else if service.needsKey || service.isAI {
+                Button(service.isAI ? "Edit…" : hasKey ? "Edit Key…" : "Add Key…") { editingKey.value = true }
+                    .accessibilityLabel("\(hasKey ? "Edit" : "Add key for") \(service.title)")
                     .sheet(isPresented: $editingKey.value) {
-                        APIKeyEditor(service: service, keys: keys, settings: settings) { editingKey.value = false }
-                            .buttonStyle(.automatic)
+                        ServiceEditor(service: service, keys: keys, settings: settings, forTranslation: true) { editingKey.value = false }
                     }
             }
         }
@@ -882,6 +894,7 @@ private struct ServiceRow: View {
         let (label, color): (String, Color) = switch service {
         case .google, .bing: ("Free", .green)
         case .apple: ("Offline", .blue)
+        case .other: service.isLocal ? ("On this Mac", .blue) : ("Your own", .secondary)
         default: hasKey ? ("Key saved", .green) : ("API key", .secondary)
         }
         return Self.badge(label, color)
@@ -906,7 +919,10 @@ private struct ServiceRow: View {
         case .microsoft: return "Microsoft's Azure Translator, with a free monthly allowance."
         default:
             let model = settings.translationModels[service.rawValue].flatMap { $0.isEmpty ? nil : $0 } ?? service.defaultModel ?? ""
-            let maker = ["openAI": "OpenAI", "claude": "Anthropic", "gemini": "Google", "deepSeek": "DeepSeek", "grok": "xAI"][service.rawValue] ?? ""
+            let maker = ["openAI": "OpenAI", "claude": "Anthropic", "gemini": "Google", "deepSeek": "DeepSeek", "grok": "xAI", "qwen": "Alibaba Cloud",
+                         "kimi": "Moonshot AI", "glm": "Z.ai"][service.rawValue] ?? service.other?.host ?? ""
+            if service.isLocal { return "Uses \(model). Runs on this Mac, so text never leaves it." }
+            if service.other != nil { return "Uses \(model). Text is sent to \(maker)." }
             return "Uses \(model). Text is sent to \(maker) with your API key."
         }
     }
@@ -928,6 +944,8 @@ private struct APIKeyEditor: View {
     @StateObject private var testing = ViewState(false)
     @StateObject private var error = ViewState<String?>(nil)
     @StateObject private var refreshing = ViewState(false)
+    /// The key typed when the list was last fetched.
+    @StateObject private var listedFor = ViewState<String?>(nil)
     @FocusState private var focus: Field?
 
     private enum Field { case key, region, model }
@@ -967,7 +985,7 @@ private struct APIKeyEditor: View {
             Divider()
 
             VStack(alignment: .leading, spacing: 16) {
-                row("API key") {
+                EditorRow("API key") {
                     Group {
                         if showsKey.value {
                             TextField(keyPlaceholder, text: $draft.value)
@@ -993,7 +1011,7 @@ private struct APIKeyEditor: View {
                     }
                 }
                 if service == .microsoft {
-                    row("Region") {
+                    EditorRow("Region") {
                         TextField("southeastasia", text: $settings.microsoftRegion)
                             .focused($focus, equals: .region)
                             .roomyField(focused: focus == .region, monospaced: false)
@@ -1005,34 +1023,17 @@ private struct APIKeyEditor: View {
                     }
                 }
                 if let defaultModel = service.defaultModel {
-                    row("Model") {
+                    EditorRow("Model") {
                         TextField(defaultModel, text: $model.value)
                             .focused($focus, equals: .model)
                             .roomyField(focused: focus == .model)
                             .onSubmit(test)
                     } accessory: {
-                        Menu {
-                            Button("\(defaultModel) (default)") { model.value = defaultModel }
-                            Divider()
-                            let listed = settings.translationModelLists[service.rawValue] ?? []
-                            Section(listed.isEmpty ? "Suggested" : "From \(service.title)") {
-                                ForEach((listed.isEmpty ? service.suggestedModels : listed).filter { $0 != defaultModel }, id: \.self) { name in
-                                    Button(name) { model.value = name }
-                                }
-                            }
-                            Divider()
-                            Button("Update List from \(service.title)", action: refreshModels)
-                                .disabled(!canTest || refreshing.value)
-                        } label: {
-                            Image(systemName: refreshing.value ? "arrow.triangle.2.circlepath" : "list.bullet")
-                        }
-                        .menuStyle(.borderlessButton)
-                        .menuIndicator(.hidden)
-                        .fixedSize()
-                        .help("Pick a model")
+                        ModelButton(service: service, names: listedModels, isUpdating: refreshing.value, isFresh: listedFor.value == draft.value, canUpdate: canTest,
+                                    pick: { model.value = $0 }, update: refreshModels)
                     } note: {
                         Text("\(defaultModel) is the default: fast and cheap. Pick another from the list, or type any model name \(service.title) offers. "
-                             + "The list comes from \(service.title) when the key is saved; Update List in the menu fetches it again.")
+                             + "The list comes from \(service.title) once there's a key.")
                             .foregroundStyle(.secondary)
                     }
                 }
@@ -1082,24 +1083,10 @@ private struct APIKeyEditor: View {
         .onAppear { focus = .key }
     }
 
-    /// A labelled field: the label on the left, the field filling the width, a button beside it
-    /// (each row keeps the same room for one, so the fields line up), and a note underneath.
-    private func row<Field: View, Accessory: View, Note: View>(
-        _ label: String, @ViewBuilder field: () -> Field, @ViewBuilder accessory: () -> Accessory,
-        @ViewBuilder note: () -> Note
-    ) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 10) {
-                Text(label).frame(width: 64, alignment: .trailing)
-                field().frame(maxWidth: .infinity)
-                accessory().frame(width: 28)
-            }
-            note()
-                .font(.caption)
-                .fixedSize(horizontal: false, vertical: true)
-                .padding(.leading, 74)
-                .padding(.trailing, 38)
-        }
+    private var listedModels: [String] {
+        let listed = settings.translationModelLists[service.rawValue] ?? []
+        guard let first = service.defaultModel, !listed.isEmpty else { return service.suggestedModels }
+        return [first] + listed.filter { $0 != first }
     }
 
     private var keyPlaceholder: String {
@@ -1120,11 +1107,14 @@ private struct APIKeyEditor: View {
     /// Asks the provider which models the key can use, for the menu.
     private func refreshModels() {
         let translator = WebTranslator(service: service, key: keyToTest)
+        guard !refreshing.value else { return }
         refreshing.value = true
         error.value = nil
+        let typed = draft.value
         Task { @MainActor in
             do {
                 let names = try await translator.models()
+                listedFor.value = typed
                 if !names.isEmpty { settings.translationModelLists[service.rawValue] = names }
             } catch {
                 self.error.value = "Couldn't get the list of models: \(error.localizedDescription)"
@@ -1155,6 +1145,7 @@ private struct APIKeyEditor: View {
                     settings.aiSpeed = nil
                 }
                 if forTranslation { settings.translationService = service } else { settings.aiService = service }
+                StandIns.shared.wake(service)
                 close()
                 // A fresh list of models for the menu, after the sheet has closed.
                 if service.isAI, let names = try? await WebTranslator(service: service, key: key).models(), !names.isEmpty {
@@ -1164,6 +1155,419 @@ private struct APIKeyEditor: View {
                 self.error.value = error.localizedDescription
             }
             testing.value = false
+        }
+    }
+}
+
+/// The sheet for a service: its key and model, and for one of the user's own its address too.
+private struct ServiceEditor: View {
+    let service: TranslationService
+    let keys: APIKeys
+    let settings: AppSettings
+    let forTranslation: Bool
+    let close: () -> Void
+
+    var body: some View {
+        Group {
+            if case .other(let id) = service {
+                OtherServiceEditor(id: id, keys: keys, settings: settings, forTranslation: forTranslation, close: close)
+            } else {
+                APIKeyEditor(service: service, keys: keys, settings: settings, forTranslation: forTranslation, close: close)
+            }
+        }
+        .buttonStyle(.automatic)
+    }
+}
+
+/// Who answers when the service picked can't. Picking one agrees to what is asked being sent there.
+private struct BackupRow: View {
+    let service: TranslationService
+    let others: [TranslationService]
+    @ObservedObject var settings: AppSettings
+
+    var body: some View {
+        let able = others.filter { $0.isLocal || !service.isLocal }
+        SettingRow("If it fails, use", able.isEmpty ? "Nothing asked of a model on this Mac leaves it, so no other service steps in."
+                   : "When \(service.title) is busy, out of requests or can't be reached. The answer says who gave it.") {
+            Picker("If it fails, use", selection: Binding(get: { settings.backup(for: service, among: others) }, set: pick)) {
+                ForEach(able) { Text($0.title).tag(TranslationService?.some($0)) }
+                Text("Off").tag(TranslationService?.none)
+            }
+            .labelsHidden().fixedSize().disabled(able.isEmpty)
+        }
+    }
+
+    private func pick(_ other: TranslationService?) {
+        if let other, !other.isLocal, !settings.aiAllowed.contains(other.rawValue) { settings.aiAllowed.append(other.rawValue) }
+        settings.aiBackup = other?.rawValue ?? "off"
+    }
+}
+
+/// The last row of the AI services: only those set up are listed, the others are in its menu.
+private struct AddServiceRow: View {
+    let forTranslation: Bool
+    @ObservedObject var settings: AppSettings
+    @ObservedObject var keys: APIKeys
+    @StateObject private var adding = ViewState<TranslationService?>(nil)
+
+    var body: some View {
+        SettingRow("Add a service", "With your own key, or a model running on this Mac.") {
+            Menu {
+                ForEach(TranslationService.allCases.filter { $0.isAI && !keys.hasKey($0) }) { service in
+                    Button(service.title) { adding.value = service }
+                }
+                Divider()
+                Button("Other…") { adding.value = .other(OtherService.newID()) }
+            } label: {
+                Text("Add Service…")
+            }
+            .menuStyle(.button).buttonStyle(SettingsButtonStyle()).menuIndicator(.hidden).fixedSize()
+        }
+        .sheet(item: $adding.value) { service in
+            ServiceEditor(service: service, keys: keys, settings: settings, forTranslation: forTranslation) { adding.value = nil }
+        }
+    }
+}
+
+/// A sheet for a service PasteClip doesn't know by name: its address, key and model, as its guide gives them.
+/// Saved only once it has answered.
+private struct OtherServiceEditor: View {
+    let id: String
+    let keys: APIKeys
+    let settings: AppSettings
+    let forTranslation: Bool
+    let close: () -> Void
+    @StateObject private var name: ViewState<String>
+    @StateObject private var address: ViewState<String>
+    @StateObject private var key = ViewState("")
+    @StateObject private var model: ViewState<String>
+    @StateObject private var seesPictures: ViewState<Bool>
+    @StateObject private var names: ViewState<[String]>
+    @StateObject private var showsKey = ViewState(false)
+    @StateObject private var refreshing = ViewState(false)
+    /// The address and key the list was last fetched with.
+    @StateObject private var listedFor = ViewState<String?>(nil)
+    @StateObject private var testing = ViewState<Task<Void, Never>?>(nil)
+    @StateObject private var error = ViewState<String?>(nil)
+    @FocusState private var focus: Field?
+
+    private enum Field { case name, address, key, model }
+
+    init(id: String, keys: APIKeys, settings: AppSettings, forTranslation: Bool, close: @escaping () -> Void) {
+        self.id = id
+        self.keys = keys
+        self.settings = settings
+        self.forTranslation = forTranslation
+        self.close = close
+        let saved = settings.otherServices.first { $0.id == id }
+        _name = StateObject(wrappedValue: ViewState(saved?.name ?? ""))
+        _address = StateObject(wrappedValue: ViewState(saved?.address ?? ""))
+        _model = StateObject(wrappedValue: ViewState(settings.translationModels[id] ?? ""))
+        _seesPictures = StateObject(wrappedValue: ViewState(saved?.seesPictures ?? false))
+        _names = StateObject(wrappedValue: ViewState(settings.translationModelLists[id] ?? []))
+    }
+
+    private var service: TranslationService { .other(id) }
+    private var isSaved: Bool { settings.otherServices.contains { $0.id == id } }
+    private var hasKey: Bool { keys.hasSavedKey(service) }
+    /// The address is another server's now, which the saved key isn't for.
+    private var hasMoved: Bool {
+        guard let saved = settings.otherServices.first(where: { $0.id == id }), let typed else { return false }
+        return !typed.isSamePlace(as: saved)
+    }
+    private var usesSavedKey: Bool { hasKey && !hasMoved }
+    private var listSource: String { "\(typed?.address ?? "") \(key.value)" }
+    private static func trimmed(_ text: String) -> String { text.trimmingCharacters(in: .whitespacesAndNewlines) }
+
+    /// What the fields say, once the address can be used.
+    private var typed: OtherService? {
+        guard let address = OtherService.address(from: address.value) else { return nil }
+        var service = OtherService(id: id, name: String(Self.trimmed(name.value).prefix(30)), address: address, seesPictures: seesPictures.value)
+        if service.name.isEmpty { service.name = service.host }
+        return service
+    }
+
+    private var addressNote: String {
+        if Self.trimmed(address.value).isEmpty { return "From the service's guide, often called “Base URL”." }
+        guard let typed else { return "Use an address that starts with https://, or http://localhost for this Mac." }
+        return typed.isLocal ? "On this Mac: what you ask doesn't leave it." : "What you ask is sent to \(typed.host)."
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(alignment: .top, spacing: 12) {
+                Image(systemName: "sparkles")
+                    .font(.system(size: 18, weight: .semibold)).foregroundStyle(.white)
+                    .frame(width: 40, height: 40)
+                    .background(RoundedRectangle(cornerRadius: 9).fill(Color.brandFill))
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(isSaved ? "Edit Service" : "Other Service").font(.title3.weight(.semibold))
+                    Text("Works with any service or app that is compatible with OpenAI's API.")
+                        .font(.callout).foregroundStyle(.secondary)
+                }
+            }
+            .padding(20)
+            Divider()
+            VStack(alignment: .leading, spacing: 14) {
+                EditorRow("Name") {
+                    TextField(typed?.host ?? "My AI", text: $name.value).focused($focus, equals: .name)
+                        .roomyField(focused: focus == .name, monospaced: false).onSubmit(test)
+                } accessory: { EmptyView() } note: {
+                    Text("What you want to call it.").foregroundStyle(.secondary)
+                }
+                EditorRow("Address") {
+                    TextField("https://ai.example.com/v1", text: $address.value).focused($focus, equals: .address)
+                        .roomyField(focused: focus == .address).onSubmit(test)
+                } accessory: { EmptyView() } note: {
+                    Text(addressNote).foregroundStyle(.secondary)
+                }
+                EditorRow("API key") {
+                    Group {
+                        if showsKey.value { TextField(keyPlaceholder, text: $key.value) } else { SecureField(keyPlaceholder, text: $key.value) }
+                    }
+                    .focused($focus, equals: .key).roomyField(focused: focus == .key).onSubmit(test)
+                } accessory: {
+                    Button { showsKey.value.toggle() } label: { Image(systemName: showsKey.value ? "eye.slash" : "eye") }
+                        .buttonStyle(.borderless).help(showsKey.value ? "Hide the key" : "Show the key")
+                } note: {
+                    Text(usesSavedKey ? "Key saved on this Mac. Paste a new one only to replace it."
+                         : hasKey ? "The saved key was for another address, and isn't sent to this one. Leave empty if it needs none." : "Leave empty if it needs none.").foregroundStyle(.secondary)
+                }
+                EditorRow("Model") {
+                    TextField("Model name", text: $model.value).focused($focus, equals: .model)
+                        .roomyField(focused: focus == .model).onSubmit(test)
+                } accessory: {
+                    ModelButton(service: service, names: names.value, isUpdating: refreshing.value, isFresh: listedFor.value == listSource, canUpdate: typed != nil,
+                                pick: { model.value = $0 }, update: refresh)
+                } note: {
+                    Text("Type its name, or pick it from the service's own list.").foregroundStyle(.secondary)
+                }
+                EditorRow("Pictures") {
+                    HStack(spacing: 10) {
+                        Toggle("This model can see pictures", isOn: $seesPictures.value).toggleStyle(.switch).controlSize(.small).labelsHidden()
+                        Text("This model can see pictures").font(.callout).foregroundStyle(.secondary)
+                        Spacer(minLength: 0)
+                    }
+                } accessory: { EmptyView() } note: { EmptyView() }
+            }
+            .padding(20)
+            // Always there, so the buttons stay where they are: an empty Group would have no height.
+            ZStack(alignment: .topLeading) {
+                Color.clear
+                if testing.value != nil {
+                    HStack(spacing: 8) {
+                        ProgressView().controlSize(.small)
+                        Text(typed?.isLocal == true ? "Testing… A model on this Mac can take a minute to load." : "Testing…")
+                    }
+                    .foregroundStyle(.secondary)
+                } else if let message = error.value {
+                    Label(message, systemImage: "xmark.octagon.fill").foregroundStyle(.red).lineLimit(3).help(message)
+                }
+            }
+            .font(.callout)
+            .frame(maxWidth: .infinity, minHeight: 48, maxHeight: 48, alignment: .topLeading)
+            .padding(.horizontal, 20)
+            Divider()
+            HStack {
+                Spacer()
+                if isSaved {
+                    Button("Remove", role: .destructive) {
+                        guard !hasKey || keys.set("", for: service) else {
+                            error.value = keys.needsMoving ? APIKeys.stillInKeychain : "The key couldn't be removed. Try again."
+                            return
+                        }
+                        cancel()
+                        settings.removeOther(id)
+                    }
+                }
+                Button("Cancel", action: cancel).keyboardShortcut(.cancelAction)
+                Button("Test & Save", action: test).keyboardShortcut(.defaultAction)
+                    .disabled(typed == nil || Self.trimmed(model.value).isEmpty || testing.value != nil)
+            }
+            .padding(.horizontal, 20).padding(.vertical, 14)
+        }
+        .frame(width: 560)
+        .onAppear { focus = isSaved ? .model : .name }
+    }
+
+    private var keyPlaceholder: String { usesSavedKey ? String(repeating: "•", count: 24) : "Optional" }
+
+    private func cancel() {
+        testing.value?.cancel()
+        close()
+    }
+
+    /// The key typed in, or else the saved one, or none.
+    private var keyToUse: String {
+        let typed = Self.trimmed(key.value)
+        return typed.isEmpty && usesSavedKey ? keys.key(for: service) : typed
+    }
+
+    private func said(_ error: Error, by service: OtherService) -> String {
+        guard error as? TranslationFailure == .network || error is URLError else { return error.localizedDescription }
+        return service.isLocal ? "Nothing answers at this address. Is the app that runs the model open?"
+            : "Nothing answers at this address. Check it, and the internet connection."
+    }
+
+    private func refresh() {
+        guard let typed, !refreshing.value else { return }
+        let translator = WebTranslator(service: .tryingOut(typed), key: keyToUse)
+        refreshing.value = true
+        error.value = nil
+        let source = listSource
+        Task { @MainActor in
+            do {
+                names.value = try await translator.models()
+                listedFor.value = source
+                if names.value.isEmpty { error.value = "The service gave no list. Type the model's name." }
+            } catch { self.error.value = "Couldn't get the list of models. " + said(error, by: typed) }
+            refreshing.value = false
+        }
+    }
+
+    private func test() {
+        let model = Self.trimmed(model.value), key = keyToUse
+        guard let typed, !model.isEmpty, testing.value == nil else { return }
+        let translator = WebTranslator(service: .tryingOut(typed), key: key, model: model), dropsKey = hasKey && hasMoved
+        error.value = nil
+        testing.value = Task { @MainActor in
+            defer { testing.value = nil }
+            do {
+                _ = try await translator.translate("Hello", to: "vi")
+                // Closed meanwhile: nothing is to be saved.
+                guard !Task.isCancelled else { return }
+                // Empty for a new address: the old one's key goes, rather than along with the next question.
+                guard key.isEmpty && !dropsKey || keys.set(key, for: service) else {
+                    error.value = "It works, but PasteClip couldn't save the key. " + (keys.needsMoving ? APIKeys.stillInKeychain : "Try again, and check that the disk isn't full.")
+                    return
+                }
+                settings.keep(typed)
+                settings.translationModels[id] = model
+                settings.translationModelLists[id] = names.value
+                if forTranslation { settings.translationService = service } else { settings.aiService = service }
+                StandIns.shared.wake(service)
+                close()
+            } catch {
+                if !Task.isCancelled { self.error.value = said(error, by: typed) }
+            }
+        }
+    }
+}
+
+/// The button beside a model's name: the names the service offers, to search and pick from. Some offer hundreds.
+private struct ModelButton: View {
+    let service: TranslationService
+    let names: [String]
+    let isUpdating: Bool
+    /// The names came from the service just now.
+    let isFresh: Bool
+    let canUpdate: Bool
+    let pick: (String) -> Void
+    let update: () -> Void
+    @StateObject private var open = ViewState(false)
+    @StateObject private var search = ViewState("")
+
+    private var found: [String] {
+        let words = search.value.split(separator: " ")
+        return names.filter { name in words.allSatisfy { name.localizedCaseInsensitiveContains($0) } }
+    }
+
+    var body: some View {
+        Button {
+            search.value = ""
+            open.value = true
+            if !isFresh, canUpdate { update() }
+        } label: { Image(systemName: "list.bullet") }
+        .buttonStyle(.borderless)
+        .disabled(names.isEmpty && !canUpdate)
+        .help("Pick a model").accessibilityLabel("Pick a model")
+        .popover(isPresented: $open.value, arrowEdge: .bottom) {
+            VStack(spacing: 0) {
+                TextField("Search models", text: $search.value)
+                    .textFieldStyle(.plain).font(.system(size: 13)).padding(.horizontal, 12).frame(height: 36)
+                    .onSubmit { if !isUpdating { found.first.map(choose) } }
+                Divider()
+                ScrollView {
+                    LazyVStack(spacing: 1) {
+                        // Not until they're here: names would move under the pointer.
+                        ForEach(isUpdating ? [] : found, id: \.self) { name in
+                            ModelRow(name: name, isDefault: name == service.defaultModel) { choose(name) }
+                        }
+                    }
+                    .padding(5)
+                }
+                .overlay {
+                    if found.isEmpty || isUpdating {
+                        Text(isUpdating ? "Getting the list…" : names.isEmpty ? "No list yet" : "No model by that name")
+                            .font(.system(size: 12)).foregroundStyle(.secondary)
+                    }
+                }
+                Divider()
+                HStack {
+                    Button("Update List", action: update).buttonStyle(.borderless).disabled(!canUpdate || isUpdating)
+                    Spacer()
+                    if isUpdating { ProgressView().controlSize(.small) }
+                }
+                .font(.system(size: 12)).padding(.horizontal, 12).frame(height: 32)
+            }
+            .frame(width: 330, height: 300)
+        }
+    }
+
+    private func choose(_ name: String) {
+        pick(name)
+        open.value = false
+    }
+}
+
+private struct ModelRow: View {
+    let name: String
+    let isDefault: Bool
+    let action: () -> Void
+    @StateObject private var hovering = ViewState(false)
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 8) {
+                Text(name).font(.system(size: 12.5)).lineLimit(1).truncationMode(.middle)
+                Spacer(minLength: 0)
+                if isDefault { Text("Default").font(.system(size: 11)).foregroundStyle(.secondary) }
+            }
+            .padding(.horizontal, 8).frame(height: 26)
+            .background(RoundedRectangle(cornerRadius: 6).fill(Color.primary.opacity(hovering.value ? 0.08 : 0)))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain).onHover { hovering.value = $0 }.help(name)
+    }
+}
+
+/// A labelled field: the label on the left, the field filling the width, a button beside it
+/// (each row keeps the same room for one, so the fields line up), and a note underneath.
+private struct EditorRow<Field: View, Accessory: View, Note: View>: View {
+    let label: String
+    @ViewBuilder let field: Field
+    @ViewBuilder let accessory: Accessory
+    @ViewBuilder let note: Note
+
+    init(_ label: String, @ViewBuilder field: () -> Field, @ViewBuilder accessory: () -> Accessory, @ViewBuilder note: () -> Note) {
+        self.label = label
+        self.field = field()
+        self.accessory = accessory()
+        self.note = note()
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 10) {
+                Text(label).frame(width: 64, alignment: .trailing)
+                field.frame(maxWidth: .infinity)
+                accessory.frame(width: 28)
+            }
+            note
+                .font(.caption)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.leading, 74)
+                .padding(.trailing, 38)
         }
     }
 }

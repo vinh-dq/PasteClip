@@ -133,7 +133,7 @@ import Testing
     #expect(openAI.value(forHTTPHeaderField: "Authorization") == "Bearer sk")
     let openAIBody = try body(openAI)
     let messages = try #require(openAIBody["messages"] as? [[String: String]])
-    #expect(openAIBody["model"] as? String == "gpt-4.1-nano")
+    #expect(openAIBody["model"] as? String == "gpt-6-luna" && openAIBody["reasoning_effort"] as? String == "none")
     #expect(messages[0]["role"] == "system" && messages[0]["content"]?.contains("Simplified Chinese") == true)
     #expect(messages[1] == ["role": "user", "content": "Xin chào"])
     #expect(WebTranslator(service: .deepSeek, key: "k").request(for: "x", to: "vi").url?.host == "api.deepseek.com")
@@ -155,6 +155,7 @@ import Testing
     #expect(claudeBody["fallbacks"] as? String == "default")
     #expect((claudeBody["output_config"] as? [String: String]) == ["effort": "low"])
     #expect(claudeBody["temperature"] == nil)
+    #expect(try body(WebTranslator(service: .claude, key: "k", model: "claude-sonnet-5-6").request(for: "x", to: "vi"))["fallbacks"] as? String == "default")
     // Older models take no effort setting.
     let olderBody = try body(WebTranslator(service: .claude, key: "k", model: "claude-haiku-4-5").request(for: "x", to: "vi"))
     #expect(olderBody["output_config"] == nil)
@@ -380,4 +381,22 @@ private let bingPage = """
     // A blank line in the original is kept, and so is a translation that already matches.
     #expect(Translator.keepingLineBreaks(of: "A\n\nB", in: "Một\n\nHai") == "Một\n\nHai")
     #expect(Translator.keepingLineBreaks(of: original, in: "Một\nHai\nBa") == "Một\nHai\nBa")
+}
+
+@Test func aTranslationGoesToTheOtherAIServiceWhenOneIsBusy() async throws {
+    var glm = WebTranslator(service: .glm, key: "k"), gemini = WebTranslator(service: .gemini, key: "k")
+    (glm.session, gemini.session) = (CannedResponses.session(), CannedResponses.session())
+    glm.standIns = StandIns()
+    CannedResponses.responder = nil
+    let answer = (200, #"{"candidates":[{"content":{"parts":[{"text":"Xin chào"}]}}]}"#)
+    CannedResponses.responses = [(429, #"{"error":{"message":"Overloaded"}}"#), answer, answer]
+    let backed = glm.backed(by: gemini)
+    for _ in 0..<2 {
+        let (result, by) = try await backed.translate("Hello", to: "vi", standIn: false)
+        #expect(result.text == "Xin chào" && by == .gemini)
+    }
+    #expect(CannedResponses.responses.isEmpty)
+    // Tested in Settings it stands alone, so that its own trouble shows.
+    CannedResponses.responses = [(429, #"{"error":{"message":"Overloaded"}}"#)]
+    await #expect(throws: TranslationFailure.unavailable("Overloaded")) { try await glm.translate("Hello", to: "vi") }
 }

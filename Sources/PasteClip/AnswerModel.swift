@@ -90,6 +90,8 @@ final class AnswerModel: ObservableObject, Identifiable {
         var quote: String?
         /// The service ended it at its longest; nil in chats from before this was told.
         var isCut: Bool?
+        /// The service that stopped in the middle of it.
+        var brokeOff: String?
     }
 
     let id: UUID
@@ -116,6 +118,8 @@ final class AnswerModel: ObservableObject, Identifiable {
     @Published private(set) var unreadPage: URL?
     @Published private(set) var asksConsent = false
     @Published private(set) var source = ""
+    /// The service chosen, while another one answers in its place.
+    @Published private(set) var standsInFor: String?
     @Published private(set) var title = ""
     @Published var field = ""
     /// What goes along with the question being typed.
@@ -671,7 +675,7 @@ final class AnswerModel: ObservableObject, Identifiable {
 
     private func switchEngine() {
         let unanswered = working || failure != nil || asksConsent || turns.last?.answer.isEmpty == true
-        guard turns.count == 1 || (unanswered && !isNew) else { return source = provider }
+        guard turns.count == 1 || (unanswered && !isNew) else { standsInFor = nil; return source = provider }
         replaceLast()
         send()
     }
@@ -769,6 +773,7 @@ final class AnswerModel: ObservableObject, Identifiable {
 
     private func consents() -> Bool {
         source = provider
+        standsInFor = nil
         guard !here, access.needsConsent else { return true }
         consentShown = Date()
         consentTo = access.keyService
@@ -777,12 +782,19 @@ final class AnswerModel: ObservableObject, Identifiable {
     }
 
     /// Who answers now, as chosen here or in Settings.
-    private var currentPartner: String {
-        guard !here, access.usesKey, let service = access.keyService else { return "mac" }
-        return "\(service.rawValue) \(access.model(of: service, at: settings.aiSpeed)) \(settings.aiSpeed == .thorough)"
+    private var currentPartner: String { here ? "mac" : access.terms }
+
+    private func engine() -> Result<AIConversation.Engine, TranslationFailure> {
+        guard !here else { return .success(.onDevice) }
+        let chosen = access.provider
+        return access.engine { [weak self] other in
+            self?.source = other?.title ?? chosen
+            self?.standsInFor = other == nil ? nil : chosen
+        }
     }
 
-    private func engine() -> Result<AIConversation.Engine, TranslationFailure> { here ? .success(.onDevice) : access.engine() }
+    /// Who would go on with an answer that broke off.
+    var backupName: String? { here || !access.usesKey ? nil : access.keyService.flatMap(access.backup)?.title }
 
     /// The language to answer in; nil for the clip's own.
     private var answerLanguage: String? {
@@ -808,6 +820,7 @@ final class AnswerModel: ObservableObject, Identifiable {
         isReadingHere = readsText(turn) && !((readsWithService || TextRecognizer.isFailing) && access.usesKey && !here)
         if isReadingHere {
             source = "On this Mac"
+            standsInFor = nil
             // The conversation doesn't know of it: told anew with the next question.
             conversation = nil
             return run { model, _ in
@@ -1013,6 +1026,7 @@ final class AnswerModel: ObservableObject, Identifiable {
         working = true
         turns[turns.count - 1].stopped = false
         turns[turns.count - 1].isCut = nil
+        turns[turns.count - 1].brokeOff = nil
         used = Date()
         history?.use(self)
         history?.save(self)
@@ -1047,6 +1061,11 @@ final class AnswerModel: ObservableObject, Identifiable {
                 guard !Task.isCancelled, !(error is CancellationError), let self else { return }
                 let written = self.latest.trimmingCharacters(in: .whitespacesAndNewlines)
                 if error as? AIFailure == .cut, !written.isEmpty { return self.finish(written, isAside: self.turns.count > 1 && !self.isChat, isCut: true) }
+                // What it wrote before it broke off is kept, unless there's a whole answer to go back to.
+                if StandIns.passes(error), !written.isEmpty, self.replaced == nil {
+                    self.turns[self.turns.count - 1].brokeOff = self.source
+                    return self.finish(written, isAside: self.turns.count > 1 && !self.isChat, isCut: true)
+                }
                 self.fail(error)
             }
         }

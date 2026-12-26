@@ -54,7 +54,9 @@ final class APIKeys: ObservableObject {
     }
 
     var needsMoving: Bool { isInKeychain }
-    func hasKey(_ service: TranslationService) -> Bool { saved.contains(service) }
+    /// Whether it's set up to be used. One of the user's own is, with or without a key.
+    func hasKey(_ service: TranslationService) -> Bool { saved.contains(service) || service.other != nil }
+    func hasSavedKey(_ service: TranslationService) -> Bool { saved.contains(service) }
 
     /// Empty if there is none, or if it's still in the keychain and macOS was told no.
     func key(for service: TranslationService) -> String {

@@ -20,7 +20,8 @@ Return to paste.
 Press **⌃Space** on a clip, on text selected in any app, or on nothing for a new chat. Ask about a
 screenshot, a PDF or a spreadsheet, get tables and code that paste cleanly, and go on with it later:
 chats are kept on your Mac, searchable, and pinned if you like. It runs on Apple Intelligence, or
-with your own key for Gemini, Claude, OpenAI, DeepSeek or Grok.
+with your own key for Gemini, Claude, OpenAI and others, or with any service or local model that is
+compatible with OpenAI's API.
 
 <img src="docs/media/ask-ai.svg" width="760" alt="Animation: a screenshot of test results is asked about, and the answer comes with a table of next steps, ready to paste">
 
@@ -139,7 +140,7 @@ Skipped one? PasteClip offers it when you need it, or open **Settings → Genera
 - **Ask about a link**: paste one in the chat, or right-click a link in the shelf, and PasteClip reads the page: summarize it, get its key points, or ask anything about it. Pages drawn by scripts are opened in a hidden browser without your cookies or accounts. A page that needs signing in or can't be read says so rather than being guessed at.
 - **Change a question** you already asked: the pencil beside it, or ⌘E for the last one. The text it was about can be changed in the same box, without touching the clip. The new answer replaces what followed; ⌘Z brings it back.
 - **Ask about one part**: select words in an answer and press Ask about this.
-- **You choose who answers**: with your own key for Gemini, OpenAI, Claude, DeepSeek or Grok, that service answers; without one, Apple Intelligence does, free, private and offline (macOS 26; pictures from macOS 27). PasteClip asks before the first clip goes to a service, always shows who answers (click the name to pick another), and can be kept to this Mac only or turned off in Settings → AI
+- **You choose who answers**: with your own key for OpenAI, Claude, Gemini, DeepSeek, Grok, Qwen, Kimi or GLM, that service answers; **Other…** in Settings → AI → Add Service takes any service, or a model running on your Mac, that is compatible with OpenAI's API: give its address, model and, if it needs one, key. When a service is busy or out of requests, another one you've agreed to answers at once, and the window says so (**If it fails, use**); without one, Apple Intelligence does, free, private and offline (macOS 26; pictures from macOS 27). PasteClip asks before the first clip goes to a service, always shows who answers (click the name to pick another), and can be kept to this Mac only or turned off in Settings → AI
 
 ### Translation
 
@@ -315,6 +316,7 @@ Sources/
     PageText.swift        The words of a web page, for a question about a link
     HTMLText.swift        What there is to read in a page's source
     AIClient.swift        AI services with the user's key, answers as they're written, conversations
+    OtherService.swift    AI services the user sets up by their address
     OnDeviceAI.swift      Apple's model on this Mac
   PasteClipSystem/        Library, OS integration
     HotKey.swift          Global hotkeys through Carbon RegisterEventHotKey
