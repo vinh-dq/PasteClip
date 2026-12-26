@@ -626,10 +626,12 @@ final class TranslationModel: ObservableObject {
     /// Who translates, for the menu's label.
     var serviceName: String {
         if let maker = tuner.maker { return maker }
-        if usesAI { return access.usesKey ? access.provider : "Apple Intelligence" }
+        if usesAI { return access.usesKey ? standIn?.title ?? access.provider : "Apple Intelligence" }
         let service = standIn ?? service
         return service == .apple ? "Apple" : service.title
     }
+    /// The service asked first, which another may stand in for.
+    var asked: TranslationService { usesAI ? access.keyService ?? service : service }
     /// Apple's model as a choice of the menu, when it's ready; a service with a key is there by its own name.
     var aiName: String? { settings.aiEnabled && access.onDevice == .ready ? "Apple Intelligence" : nil }
     /// Whether `service` made the translation, picked in Settings or as the AI with the user's key.
@@ -767,6 +769,7 @@ final class TranslationModel: ObservableObject {
     }
 
     func use(_ service: TranslationService) {
+        StandIns.shared.wake(service)
         settings.translationService = service
         usesAI = false
         run()
@@ -774,7 +777,7 @@ final class TranslationModel: ObservableObject {
 
     func retry() {
         cache[cacheKey] = nil
-        StandIns.shared.wake(service)
+        StandIns.shared.wake(asked)
         run()
     }
 
@@ -811,7 +814,7 @@ final class TranslationModel: ObservableObject {
         note = nil
         standIn = nil
         // What the other service gave counts only while this one can't.
-        if let cached = cache[cacheKey], cachedBy[cacheKey] == nil || StandIns.shared.isResting(service) {
+        if let cached = cache[cacheKey], cachedBy[cacheKey] == nil || StandIns.shared.isResting(asked) {
             standIn = cachedBy[cacheKey]
             return done(cached)
         }
@@ -828,8 +831,9 @@ final class TranslationModel: ObservableObject {
             return phase = keys.hasKey(service) ? .failed(APIKeys.stillInKeychain, retryable: true)
                 : .failed("Add an API key for \(service.title) in Settings → Translation.", retryable: false)
         }
+        let backup = access.backup(for: service).map { WebTranslator(service: $0, key: keys.key(for: $0), model: settings.translationModels[$0.rawValue] ?? "") }
         let translator = WebTranslator(service: service, key: key, region: settings.microsoftRegion,
-                                       model: settings.translationModels[service.rawValue] ?? "")
+                                       model: settings.translationModels[service.rawValue] ?? "").backed(by: backup)
         // Lines broken only for their width are put back together, so sentences go whole.
         let generation = generation, text = TextSegments(text).text, target = target
         let mayStandIn = settings.translationStandIn, source = source
@@ -858,7 +862,8 @@ final class TranslationModel: ObservableObject {
             return phase = .needsConsent
         }
         let engine: AIConversation.Engine
-        switch access.engine() {
+        var other: TranslationService?
+        switch access.engine(tookOver: { other = $0 }) {
         case .success(let ready): engine = ready
         case .failure(let problem): return phase = .failed(problem.localizedDescription, retryable: false)
         }
@@ -868,7 +873,7 @@ final class TranslationModel: ObservableObject {
         task = Task { @MainActor [weak self] in
             do {
                 let text = try await AIConversation(engine: engine, instructions: AIPromptText.instructions(language: target)).ask(request, readyMade: true, texts: [words], language: target, known: [], update: { _ in })
-                self?.finish(TranslationResult(text: text, source: source), generation)
+                self?.finish(TranslationResult(text: text, source: source), generation, by: other)
             } catch is CancellationError {
             } catch {
                 self?.fail(error, generation)
@@ -1505,8 +1510,8 @@ struct TranslationView: View {
             .help("Who translates (↑ ↓), and which AI is asked")
             // Why it isn't the one from Settings; nothing about it once AI has made a version of its own.
             if model.standIn != nil, tuner.maker == nil {
-                Text("\(model.service.title) isn't answering").font(.system(size: 11.5)).foregroundStyle(.tertiary).lineLimit(1).allowsHitTesting(false)
-                    .help("It's limiting requests, or can't be reached. Settings → Translation can turn this off")
+                Text("\(model.asked.title) isn't answering").font(.system(size: 11.5)).foregroundStyle(.tertiary).lineLimit(1).allowsHitTesting(false)
+                    .help("It's busy, limiting requests, or can't be reached. Settings → \(model.asked.isAI ? "AI" : "Translation") can turn this off")
             }
             Spacer(minLength: 0)
             if tuner.versions.count > 1 { versions }

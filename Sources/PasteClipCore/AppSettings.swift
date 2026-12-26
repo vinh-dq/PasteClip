@@ -265,6 +265,33 @@ public final class AppSettings: ObservableObject {
     @Published public var saveImageTranslations: Bool {
         didSet { defaults.set(saveImageTranslations, forKey: "saveImageTranslations") }
     }
+    /// AI services the user set up by their address.
+    @Published public var otherServices: [OtherService] {
+        didSet {
+            OtherServices.shared.keep(otherServices)
+            defaults.set(try? JSONEncoder().encode(otherServices), forKey: "otherServices")
+        }
+    }
+
+    /// Adds a service of the user's own, or changes it. One that's somewhere else now has to be agreed to anew.
+    public func keep(_ service: OtherService) {
+        guard let i = otherServices.firstIndex(where: { $0.id == service.id }) else { return otherServices.append(service) }
+        if otherServices[i].address != service.address { aiAllowed.removeAll { $0 == service.id } }
+        otherServices[i] = service
+    }
+
+    /// Takes it out, with all that was picked for it.
+    public func removeOther(_ id: String) {
+        if translationService == .other(id) { translationService = .google }
+        if aiService == .other(id) { aiService = nil }
+        if aiBackup == id { aiBackup = nil }
+        if pictureService == .other(id) { pictureService = nil }
+        translationModels[id] = nil
+        translationModelLists[id] = nil
+        aiAllowed.removeAll { $0 == id }
+        otherServices.removeAll { $0.id == id }
+    }
+
     /// The model chosen for each AI service, by its raw value; a missing one uses the service's default.
     @Published public var translationModels: [String: String] {
         didSet { defaults.set(translationModels, forKey: "translationModels") }
@@ -293,7 +320,25 @@ public final class AppSettings: ObservableObject {
     @Published public var lastEdit: TextEdit { didSet { lastEdit.id.map { defaults.set($0, forKey: "aiLastEdit") } } }
     @Published public var aiProvider: AIProvider { didSet { defaults.set(aiProvider.rawValue, forKey: "aiProvider") } }
     /// The service whose key AI uses; nil for the first one with a key.
-    @Published public var aiService: TranslationService? { didSet { defaults.set(aiService?.rawValue, forKey: "aiService") } }
+    @Published public var aiService: TranslationService? {
+        didSet {
+            defaults.set(aiService?.rawValue, forKey: "aiService")
+            // With "My key" picking a service was the yes to it; it may step in for the next one.
+            if aiProvider == .key, let oldValue, oldValue != aiService, !aiAllowed.contains(oldValue.rawValue) { aiAllowed.append(oldValue.rawValue) }
+        }
+    }
+    /// Who answers when an AI service can't: a service's raw value, "off", or nil for one of those agreed to.
+    @Published public var aiBackup: String? { didSet { defaults.set(aiBackup, forKey: "aiBackup") } }
+
+    /// The service to step in for `service`, among those set up. Only one the user agreed to send clips to, and
+    /// none for a model on this Mac, unless it's on this Mac too: what's asked there isn't to leave it.
+    public func backup(for service: TranslationService, among services: [TranslationService]) -> TranslationService? {
+        guard aiEnabled, aiProvider != .onDevice, service.isAI, aiBackup != "off" else { return nil }
+        let able = services.filter { $0.isAI && $0 != service && ($0.isLocal || !service.isLocal && aiAllowed.contains($0.rawValue)) }
+        if let picked = able.first(where: { $0.rawValue == aiBackup }) { return picked }
+        // Not one on this Mac by itself: the app that runs it is often closed.
+        return able.first { $0 == .gemini } ?? able.first { !$0.isLocal }
+    }
     /// Conversations are kept on this Mac after quitting.
     @Published public var aiKeepsChats: Bool { didSet { defaults.set(aiKeepsChats, forKey: "aiKeepsChats") } }
     /// How long after they were last used.
@@ -481,8 +526,12 @@ public final class AppSettings: ObservableObject {
         editHotKey = defaults.data(forKey: "editHotKey").flatMap { try? JSONDecoder().decode(KeyCombo.self, from: $0) }
         writingStyle = defaults.string(forKey: "aiWritingStyle") ?? ""
         lastEdit = defaults.string(forKey: "aiLastEdit").flatMap(TextEdit.init(id:)) ?? .fix
+        let others = defaults.data(forKey: "otherServices").flatMap { try? JSONDecoder().decode([OtherService].self, from: $0) } ?? []
+        otherServices = others
+        OtherServices.shared.keep(others)
         aiProvider = defaults.string(forKey: "aiProvider").flatMap(AIProvider.init(rawValue:)) ?? .automatic
         aiService = defaults.string(forKey: "aiService").flatMap(TranslationService.init(rawValue:))
+        aiBackup = defaults.string(forKey: "aiBackup")
         aiKeepsChats = defaults.object(forKey: "aiKeepsChats") as? Bool ?? true
         if let days = defaults.object(forKey: "aiChatDays") as? Int, days > 0 {
             aiChatDays = days
@@ -514,7 +563,8 @@ public final class AppSettings: ObservableObject {
         microsoftRegion = defaults.string(forKey: "microsoftRegion") ?? ""
         translationModelLists = defaults.dictionary(forKey: "translationModelLists") as? [String: [String]] ?? [:]
         translationShowsOriginal = defaults.object(forKey: "translationShowsOriginal") as? Bool ?? true
-        translationModels = defaults.dictionary(forKey: "translationModels") as? [String: String] ?? [:]
+        let models = defaults.dictionary(forKey: "translationModels") as? [String: String] ?? [:]
+        translationModels = Dictionary(uniqueKeysWithValues: models.map { ($0, TranslationService.successor(of: $1, from: $0) ?? $1) })
         if needsSamples { defaults.set(try? JSONEncoder().encode(aiPrompts), forKey: "aiPrompts") }
         defaults.set(true, forKey: "aiSamplePromptsGiven")
         // ⇧⌘2 copied text from the screen before it translated it; a copy of that shortcut saved

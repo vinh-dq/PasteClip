@@ -84,7 +84,7 @@ public struct PictureTranslator {
         }
         let repeats = Set(same.values.flatMap { $0 }), copies = same, asked = asked.filter { !repeats.contains($0) }
         let parts = Self.parts(of: asked, blocks: blocks, joinable: joinable, size: CGSize(width: image.width, height: image.height))
-        let sees = AIClient.seesPictures(client.service)
+        let sees = client.seesPictures
         var problem: Error?
         await withTaskGroup(of: Error?.self) { group in
             var next = 0

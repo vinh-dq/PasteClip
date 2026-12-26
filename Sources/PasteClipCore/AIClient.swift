@@ -77,6 +77,9 @@ public struct AIClient {
     let model: String
     /// Left to think as long as it does by itself.
     let thorough: Bool
+    /// None or one: a struct can't hold itself.
+    private var backups: [AIClient] = []
+    private var tookOver: (@MainActor (Bool) -> Void)?
 
     public init(service: TranslationService, key: String, model: String = "", thorough: Bool = false) {
         self.service = service
@@ -86,8 +89,19 @@ public struct AIClient {
         self.model = model.isEmpty ? service.defaultModel ?? "" : model
     }
 
-    /// Whether the service's models look at pictures. DeepSeek's chat models only read.
-    public static func seesPictures(_ service: TranslationService) -> Bool { service.isAI && service != .deepSeek }
+    /// Whether the service's `model` (its default when empty) looks at pictures. DeepSeek's large one only reads,
+    /// and so do most of GLM's, the free ones among them.
+    public static func seesPictures(_ service: TranslationService, model: String = "") -> Bool {
+        if let other = service.other { return other.seesPictures }
+        let model = model.isEmpty ? service.defaultModel ?? "" : model
+        return switch service {
+        case .deepSeek: model.hasPrefix("deepseek-flash")
+        case .glm: model.range(of: #"^glm-(5\.3-flash|5\.[4-9]|[6-9]|\d+(\.\d+)?v)"#, options: [.regularExpression, .caseInsensitive]) != nil
+        default: service.isAI
+        }
+    }
+
+    public var seesPictures: Bool { Self.seesPictures(service, model: model) }
 
     func request(instructions: String, turns: [AITurn], stream: Bool) -> URLRequest {
         var request: URLRequest
@@ -105,7 +119,7 @@ public struct AIClient {
                 body["output_config"] = ["effort": "low"]
             }
             // If a model declines the text, the API can retry on another one.
-            if ["claude-fable-5-1", "claude-opus-5-5", "claude-opus-5", "claude-sonnet-5-5"].contains(model) {
+            if ["claude-fable-5-2", "claude-fable-5-1", "claude-opus-5-6", "claude-opus-5-5", "claude-opus-5", "claude-sonnet-5-6", "claude-sonnet-5-5"].contains(model) {
                 request.setValue("server-side-fallback-2026-07-01", forHTTPHeaderField: "anthropic-beta")
                 body["fallbacks"] = "default"
             }
@@ -126,20 +140,27 @@ public struct AIClient {
             ]
             if thinksLong { body["generationConfig"] = ["thinkingConfig": ["thinkingLevel": "low"]] }
         default:
-            let endpoint = ["deepSeek": "https://api.deepseek.com/chat/completions",
-                            "grok": "https://api.x.ai/v1/chat/completions"][service.rawValue] ?? "https://api.openai.com/v1/chat/completions"
-            request = URLRequest(url: URL(string: endpoint)!)
-            request.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
+            request = URLRequest(url: URL(string: service.base + "/chat/completions")!)
+            if !key.isEmpty { request.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization") }
             body = ["model": model, "messages": [["role": "system", "content": instructions]] + turns.map { turn in
                 message(turn) { ["type": "image_url", "image_url": ["url": "data:image/jpeg;base64,\($0)"]] }
             }]
-            if thinksLong { body["reasoning_effort"] = "low" }
+            if thinksLong {
+                switch service {
+                // A switch instead of a measure.
+                case .qwen: body["enable_thinking"] = false
+                case .deepSeek: body["thinking"] = ["type": "disabled"]
+                default:
+                    let canSkipIt = model.range(of: #"^(grok-4\.3|gpt-6(\.\d+)?-(luna|terra))"#, options: .regularExpression) != nil
+                    body["reasoning_effort"] = canSkipIt ? "none" : "low"
+                }
+            }
             if stream { body["stream"] = true }
         }
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        // Models can take a while on a long text.
-        request.timeoutInterval = thorough ? 240 : 90
+        // Models can take a while on a long text, and one on this Mac to load.
+        request.timeoutInterval = thorough || service.isLocal ? 240 : 90
         request.httpBody = WebTranslator.json(body)
         return request
     }
@@ -150,7 +171,12 @@ public struct AIClient {
         guard !thorough else { return false }
         let models: String? = switch service {
         case .gemini: #"^gemini-(flash|pro|([3-9]|\d\d)(\.\d+)?-(flash|pro))(?!.*lite)"#
-        case .openAI: #"^gpt-5(\.\d+)?(-mini|-nano)?(-\d{4}-\d\d-\d\d)?$"#
+        case .openAI: #"^gpt-[5-9](\.\d+)?(-mini|-nano|-luna|-terra|-sol|-astra)?(-\d{4}-\d\d-\d\d)?$"#
+        case .deepSeek: #"^deepseek-(flash|v[4-9])"#
+        case .grok: #"^grok-(4\.[3-9]$|4\.[3-9]-latest|[5-9])"#
+        case .qwen: #"^qwen(3\.[5-9]|[4-9])"#
+        case .kimi: #"^kimi-k([3-9]|\d\d)"#
+        case .glm: #"^glm-(5\.[3-9]|[6-9])"#
         default: nil
         }
         return models.map { model.range(of: $0, options: .regularExpression) != nil } ?? false
@@ -162,7 +188,7 @@ public struct AIClient {
         guard status == 400, let message = WebTranslator.errorMessage(in: data),
               message.range(of: "thinking|reasoning", options: [.regularExpression, .caseInsensitive]) != nil,
               var body = request.httpBody.flatMap({ try? JSONSerialization.jsonObject(with: $0) }) as? [String: Any],
-              body.removeValue(forKey: "generationConfig") != nil || body.removeValue(forKey: "reasoning_effort") != nil else { return nil }
+              ["generationConfig", "reasoning_effort", "enable_thinking", "thinking"].contains(where: { body.removeValue(forKey: $0) != nil }) else { return nil }
         var request = request
         request.httpBody = WebTranslator.json(body)
         return request
@@ -178,7 +204,7 @@ public struct AIClient {
     /// Opens the connection ahead of a question. Nothing of the user's goes with it.
     public static func warmUp(_ service: TranslationService) async {
         let client = AIClient(service: service, key: "")
-        guard service.isAI, let host = client.request(instructions: "", turns: [], stream: false).url?.host else { return }
+        guard service.isAI, !service.isLocal, let host = client.request(instructions: "", turns: [], stream: false).url?.host else { return }
         var request = URLRequest(url: URL(string: "https://\(host)/")!, timeoutInterval: 10)
         request.httpMethod = "HEAD"
         _ = try? await AIConnection.shared.session().data(for: request)
@@ -187,34 +213,61 @@ public struct AIClient {
     /// Lost on the way rather than refused: worth asking again over a new connection.
     private static let passing: Set<URLError.Code> = [.networkConnectionLost, .cannotConnectToHost, .cannotFindHost, .dnsLookupFailed, .secureConnectionFailed]
 
+    /// This one, with another service to ask when it can't answer. `tookOver` is told whose turn it is, before each.
+    public func backed(by other: AIClient?, tookOver: @escaping @MainActor (Bool) -> Void) -> AIClient {
+        var copy = self
+        copy.backups = other.map { [$0] } ?? []
+        copy.tookOver = tookOver
+        return copy
+    }
+
     /// The answer as it's written: each value is all of it so far. One that's cut off is asked for
     /// again, twice at most, and starts over. `session` is for tests.
     public func answer(instructions: String, turns: [AITurn], session: URLSession? = nil) -> AsyncThrowingStream<String, Error> {
-        let request = request(instructions: instructions, turns: turns, stream: true)
+        // One that only reads is no help with a picture.
+        let backup = backups.first.flatMap { $0.seesPictures || turns.allSatisfy(\.images.isEmpty) ? $0 : nil }
         return AsyncThrowingStream { continuation in
             let task = Task {
                 do {
-                    for attempt in 0... {
-                        let used = session ?? AIConnection.shared.session()
-                        do {
-                            try await stream(request, over: used, lastTry: attempt == 2) { continuation.yield($0) }
-                            break
-                        } catch let error as URLError where Self.passing.contains(error.code) {
-                            guard attempt < 2 else { throw AIFailure.dropped }
-                            AIConnection.shared.renew(after: used)
-                        } catch is Busy {
-                            // Often so for a moment, with the free and cheap models.
-                            try await Task.sleep(for: .seconds(0.8 * Double(attempt + 1)))
+                    if let backup {
+                        var hasBegun = false
+                        try await StandIns.shared.inTurn(service, backup: backup.service, hasBegun: { hasBegun }) { isBackup in
+                            await tookOver?(isBackup)
+                            try await (isBackup ? backup : self).write(instructions, turns, over: session, tries: 1) {
+                                hasBegun = true
+                                continuation.yield($0)
+                            }
                         }
+                    } else {
+                        try await write(instructions, turns, over: session, tries: 3) { continuation.yield($0) }
                     }
                     continuation.finish()
-                } catch let error as URLError {
-                    continuation.finish(throwing: error.code == .cancelled ? CancellationError() : TranslationFailure.network)
                 } catch {
                     continuation.finish(throwing: error)
                 }
             }
             continuation.onTermination = { _ in task.cancel() }
+        }
+    }
+
+    /// Asks this service alone. `tries` is how often a busy one is asked; a lost connection is made anew once at least.
+    private func write(_ instructions: String, _ turns: [AITurn], over session: URLSession?, tries: Int, _ update: (String) -> Void) async throws {
+        let request = request(instructions: instructions, turns: turns, stream: true)
+        do {
+            for attempt in 1... {
+                let used = session ?? AIConnection.shared.session()
+                do {
+                    return try await stream(request, over: used, lastTry: attempt >= tries, update)
+                } catch let error as URLError where Self.passing.contains(error.code) {
+                    guard attempt < max(tries, 2) else { throw AIFailure.dropped }
+                    AIConnection.shared.renew(after: used)
+                } catch is Busy {
+                    // Often so for a moment, with the free and cheap models.
+                    try await Task.sleep(for: .seconds(0.8 * Double(attempt)))
+                }
+            }
+        } catch let error as URLError {
+            throw error.code == .cancelled ? CancellationError() : TranslationFailure.network
         }
     }
 
@@ -236,13 +289,32 @@ public struct AIClient {
         for try await line in bytes.lines {
             if line.hasPrefix("data:"), Self.endsEarly(line.dropFirst(5)) { isCut = true }
             if line.hasPrefix("data:"), Self.isBlocked(line.dropFirst(5)) { (isCut, isBlocked) = (true, true) }
-            guard line.hasPrefix("data:"), let piece = try piece(of: line.dropFirst(5)), !piece.isEmpty else { continue }
+            let piece: String?
+            do { piece = line.hasPrefix("data:") ? try self.piece(of: line.dropFirst(5)) : nil } catch TranslationFailure.server(let message) {
+                // Accepted, then given up by the service.
+                throw TranslationFailure.unavailable(message)
+            }
+            guard let piece, !piece.isEmpty else { continue }
             text += piece
-            update(text)
+            // Until its notes are over, there's nothing to show.
+            let answer = Self.withoutNotes(text)
+            if !answer.isEmpty { update(answer) }
         }
+        text = Self.withoutNotes(text)
         if isBlocked, text.isEmpty { throw AIFailure.declined }
         if isCut { throw AIFailure.cut }
         if text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { throw AIFailure.empty }
+    }
+
+    /// An answer without what the model thought before it: some, above all on this Mac, write it in the answer itself.
+    static func withoutNotes(_ text: String) -> String {
+        let start = text.drop(while: \.isWhitespace)
+        guard start.hasPrefix("<think>") else {
+            // Perhaps the start of the mark, still being written.
+            return !start.isEmpty && start.count < 7 && "<think>".hasPrefix(start) ? "" : text
+        }
+        guard let end = start.range(of: "</think>") else { return "" }
+        return String(start[end.upperBound...].drop(while: \.isWhitespace))
     }
 
     /// Whether an event says the answer ends for its length: half a text isn't to pass for all of it.
@@ -313,7 +385,7 @@ public final class AIConversation {
     public var seesPictures: Bool {
         switch engine {
         case .onDevice: return OnDeviceAI.seesPictures
-        case .web(let client): return AIClient.seesPictures(client.service)
+        case .web(let client): return client.seesPictures
         }
     }
 

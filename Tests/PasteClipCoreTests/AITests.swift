@@ -74,7 +74,7 @@ private func body(_ request: URLRequest) throws -> [String: Any] {
     let geminiBody = try body(gemini)
     let contents = try #require(geminiBody["contents"] as? [[String: Any]])
     #expect(contents.map { $0["role"] as? String } == ["user", "model", "user"])
-    #expect(!AIClient.seesPictures(.deepSeek) && AIClient.seesPictures(.gemini) && !AIClient.seesPictures(.google))
+    #expect(AIClient.seesPictures(.deepSeek) && !AIClient.seesPictures(.deepSeek, model: "deepseek-v4-pro") && AIClient.seesPictures(.gemini) && !AIClient.seesPictures(.google))
 }
 
 @Test func streamedAnswersAreReadPieceByPiece() throws {
@@ -123,6 +123,83 @@ private final class AIStub: URLProtocol {
     }
 }
 
+@Test func anotherServiceStepsInAtOnce() async throws {
+    let configuration = URLSessionConfiguration.ephemeral
+    configuration.protocolClasses = [AIStub.self]
+    let session = URLSession(configuration: configuration)
+    let own = TranslationService.glm, other = TranslationService.gemini
+    func rested() { StandIns.shared.wake(own); StandIns.shared.wake(other) }
+    defer { rested() }
+    var turnsTaken: [Bool] = []
+    func ask(_ backup: AIClient? = AIClient(service: .gemini, key: "k"), images: [Data] = []) async throws -> [String] {
+        turnsTaken = []
+        var parts: [String] = []
+        let client = AIClient(service: own, key: "k").backed(by: backup) { turnsTaken.append($0) }
+        for try await part in client.answer(instructions: "", turns: [AITurn(.user, "x", images: images)], session: session) { parts.append(part) }
+        return parts
+    }
+    let busy = (429, #"{"error":{"code":"1305","message":"The service may be temporarily overloaded, please try again later"}}"#)
+    let glm = (200, "data: {\"choices\":[{\"delta\":{\"content\":\"GLM\"}}]}\n\n"), gemini = (200, "data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"Gemini\"}]}}]}\n\n")
+
+    AIStub.answers = [busy, gemini]
+    #expect(try await ask() == ["Gemini"] && turnsTaken == [false, true])
+    // Left alone for now, and asked again once it's picked anew.
+    AIStub.answers = [gemini]
+    #expect(try await ask() == ["Gemini"] && turnsTaken == [true])
+    rested()
+    AIStub.answers = [glm]
+    #expect(try await ask() == ["GLM"] && turnsTaken == [false])
+    // Out of money, down (not asked three times first), or given up after it was accepted.
+    for failure in [(402, #"{"error":{"message":"Insufficient Balance"}}"#), (503, "{}"), (200, "data: {\"error\":{\"message\":\"Provider is overloaded\"}}\n\n")] {
+        rested()
+        AIStub.answers = [failure, gemini]
+        #expect(try await ask() == ["Gemini"], "\(failure)")
+    }
+    // The user's to put right: said, not covered up.
+    rested()
+    AIStub.answers = [(401, #"{"error":{"message":"token expired or incorrect"}}"#)]
+    await #expect(throws: TranslationFailure.badKey) { try await ask() }
+    #expect(!StandIns.shared.isResting(own))
+    // Broken off in the middle: nobody starts over, but the next question goes to the other.
+    AIStub.answers = [(200, glm.1 + "data: {\"error\":{\"message\":\"Overloaded\"}}\n\n")]
+    await #expect(throws: TranslationFailure.unavailable("Overloaded")) { try await ask() }
+    #expect(StandIns.shared.isResting(own))
+    // Neither: both are told.
+    rested()
+    AIStub.answers = [busy, (401, "{}")]
+    await #expect { try await ask() } throws: { $0.localizedDescription.contains("overloaded") && $0.localizedDescription.contains("Gemini, which was to step in: The API key was refused.") }
+    // One that only reads is no help with a picture, and without a backup all is as it was.
+    rested()
+    AIStub.answers = [busy]
+    await #expect(throws: TranslationFailure.self) { try await ask(AIClient(service: .deepSeek, key: "k", model: "deepseek-v4-pro"), images: [Data([1])]) }
+    AIStub.answers = [busy]
+    await #expect(throws: TranslationFailure.self) { try await ask(nil) }
+    #expect(AIStub.answers.isEmpty)
+}
+
+@Test func whoStepsInHasBeenAgreedTo() {
+    let settings = AppSettings(defaults: UserDefaults(suiteName: "backup-\(UUID().uuidString)")!)
+    defer { settings.otherServices = [] }
+    let mac = OtherService(name: "Mac", address: "http://localhost:1/v1"), local = TranslationService.other(mac.id)
+    settings.keep(mac)
+    let all: [TranslationService] = [.google, .claude, .gemini, .glm, local]
+    func backup(_ service: TranslationService) -> TranslationService? { settings.backup(for: service, among: all) }
+    #expect(backup(.glm) == nil)
+    settings.aiAllowed = ["claude", "gemini"]
+    #expect(backup(.glm) == .gemini && backup(.gemini) == .claude && backup(.google) == nil)
+    // Nothing asked of a model on this Mac leaves it.
+    #expect(backup(local) == nil)
+    settings.aiBackup = "claude"
+    #expect(backup(.glm) == .claude && backup(.claude) == .gemini && backup(local) == nil)
+    settings.aiBackup = mac.id
+    #expect(backup(.glm) == local)
+    settings.aiBackup = "off"
+    #expect(backup(.glm) == nil)
+    settings.aiBackup = nil
+    settings.aiProvider = .onDevice
+    #expect(backup(.glm) == nil)
+}
+
 @Test func anAnswerGrowsAsItArrivesAndErrorsAreTold() async throws {
     let configuration = URLSessionConfiguration.ephemeral
     configuration.protocolClasses = [AIStub.self]
@@ -141,7 +218,7 @@ private final class AIStub: URLProtocol {
                       (503, #"{"error":{"message":"Busy"}}"#), (200, event("OK"))]
     #expect(try await ask() == ["Xin", "Xin chào"])
     await #expect(throws: TranslationFailure.badKey) { try await ask() }
-    await #expect(throws: TranslationFailure.server("You ran out of credit")) { try await ask() }
+    await #expect(throws: TranslationFailure.unavailable("You ran out of credit")) { try await ask() }
     await #expect(throws: AIFailure.empty) { try await ask() }
     // Busy once: asked again by itself.
     #expect(try await ask() == ["OK"])
@@ -223,7 +300,20 @@ private final class AIStub: URLProtocol {
         #expect(try !isTold(.gemini, model), "\(model)")
     }
     #expect(try isTold(.openAI, "gpt-5-nano") && isTold(.openAI, "gpt-5-mini") && !isTold(.openAI, "gpt-4.1-nano") && !isTold(.openAI, "gpt-5-chat-latest"))
-    #expect(try !isTold(.grok, "grok-4") && !isTold(.deepSeek, "deepseek-chat"))
+    #expect(try isTold(.openAI, "gpt-6.2-sol") && isTold(.grok, "grok-4.7") && !isTold(.grok, "grok-4.20-0309-reasoning"))
+    // These can leave it out altogether.
+    func sent(_ service: TranslationService, _ thorough: Bool = false) throws -> [String: Any] {
+        try body(AIClient(service: service, key: "k", model: thorough ? service.thoroughModel ?? "" : "", thorough: thorough).request(instructions: "", turns: [AITurn(.user, "x")], stream: true))
+    }
+    #expect(try sent(.openAI)["reasoning_effort"] as? String == "none" && sent(.grok)["reasoning_effort"] as? String == "none")
+    #expect(try sent(.deepSeek)["thinking"] as? [String: String] == ["type": "disabled"])
+    for service in [TranslationService.openAI, .grok, .deepSeek] { #expect(try sent(service, true)["reasoning_effort"] == nil && sent(service, true)["thinking"] == nil) }
+}
+
+@Test func aModelThatIsGoneGivesWayToItsSuccessor() {
+    let defaults = UserDefaults(suiteName: "models-\(UUID().uuidString)")!
+    defaults.set(["openAI": "gpt-5-mini", "deepSeek": "deepseek-chat", "gemini": "gemini-3.8-flash", "claude": ""], forKey: "translationModels")
+    #expect(AppSettings(defaults: defaults).translationModels == ["openAI": "gpt-6.1-terra", "deepSeek": "", "gemini": "gemini-3.8-flash", "claude": ""])
 }
 
 @Test func seeThroughPicturesAreSentOnWhite() throws {

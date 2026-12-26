@@ -2,7 +2,7 @@ import Foundation
 import NaturalLanguage
 
 /// A service that translates text.
-public enum TranslationService: String, CaseIterable, Identifiable, Codable {
+public enum TranslationService: RawRepresentable, Hashable, CaseIterable, Identifiable, Codable {
     /// The endpoint Google's own web widgets use. Free and needs no key, but isn't an official API:
     /// Google can slow it down or turn it off.
     case google
@@ -14,8 +14,43 @@ public enum TranslationService: String, CaseIterable, Identifiable, Codable {
     case googleCloud, deepL, microsoft
     /// Large language models, asked to translate. They take context into account and keep the
     /// tone, but are slower and bill each request to your key.
-    case openAI, claude, gemini, deepSeek, grok
+    case openAI, claude, gemini, deepSeek, grok, qwen, kimi, glm
+    /// One the user set up by its address, by its id (`OtherService`).
+    case other(String)
     public var id: String { rawValue }
+
+    private static let known: [TranslationService] = [.google, .bing, .apple, .googleCloud, .deepL, .microsoft,
+                                                     .openAI, .claude, .gemini, .deepSeek, .grok, .qwen, .kimi, .glm]
+
+    /// The user's own come last.
+    public static var allCases: [TranslationService] { known + OtherServices.shared.all.map { .other($0.id) } }
+
+    public init?(rawValue: String) {
+        if let service = Self.known.first(where: { $0.rawValue == rawValue }) { self = service }
+        else if rawValue.hasPrefix(OtherService.prefix) { self = .other(rawValue) }
+        else { return nil }
+    }
+
+    public var rawValue: String {
+        // Written out: comparing two services compares these, so it can't be looked up by comparing.
+        switch self {
+        case .google: "google"
+        case .bing: "bing"
+        case .apple: "apple"
+        case .googleCloud: "googleCloud"
+        case .deepL: "deepL"
+        case .microsoft: "microsoft"
+        case .openAI: "openAI"
+        case .claude: "claude"
+        case .gemini: "gemini"
+        case .deepSeek: "deepSeek"
+        case .grok: "grok"
+        case .qwen: "qwen"
+        case .kimi: "kimi"
+        case .glm: "glm"
+        case .other(let id): id
+        }
+    }
 
     public var title: String {
         switch self {
@@ -30,20 +65,32 @@ public enum TranslationService: String, CaseIterable, Identifiable, Codable {
         case .gemini: return "Gemini"
         case .deepSeek: return "DeepSeek"
         case .grok: return "Grok"
+        case .qwen: return "Qwen"
+        case .kimi: return "Kimi"
+        case .glm: return "GLM"
+        case .other: return other?.name ?? "Removed service"
         }
     }
 
-    public var isAI: Bool { [.openAI, .claude, .gemini, .deepSeek, .grok].contains(self) }
+    public var isAI: Bool {
+        switch self {
+        case .openAI, .claude, .gemini, .deepSeek, .grok, .qwen, .kimi, .glm, .other: true
+        case .google, .bing, .apple, .googleCloud, .deepL, .microsoft: false
+        }
+    }
 
     /// The model asked to translate when the user hasn't named one: each provider's fast, cheap
     /// model without long reasoning, which is plenty for translating.
     public var defaultModel: String? {
         switch self {
-        case .openAI: return "gpt-4.1-nano"
+        case .openAI: return "gpt-6-luna"
         case .claude: return "claude-haiku-5-5"
         case .gemini: return "gemini-flash-lite-latest"
-        case .deepSeek: return "deepseek-chat"
-        case .grok: return "grok-4-fast-non-reasoning"
+        case .deepSeek: return "deepseek-flash"
+        case .grok: return "grok-4.3"
+        case .qwen: return "qwen3.8-flash"
+        case .kimi: return "kimi-k3"
+        case .glm: return "glm-5.3-flash"
         default: return nil
         }
     }
@@ -51,25 +98,47 @@ public enum TranslationService: String, CaseIterable, Identifiable, Codable {
     /// The one for hard questions, when the user hasn't named one.
     public var thoroughModel: String? {
         switch self {
-        case .openAI: return "gpt-5-mini"
-        case .claude: return "claude-sonnet-5-5"
+        case .openAI: return "gpt-6.1-terra"
+        case .claude: return "claude-sonnet-5-6"
         case .gemini: return "gemini-flash-latest"
-        case .deepSeek: return "deepseek-reasoner"
-        case .grok: return "grok-4"
+        case .deepSeek: return "deepseek-v4-pro"
+        case .grok: return "grok-4.7"
+        case .qwen: return "qwen4-max"
+        case .kimi: return "kimi-k3.1-pro"
+        case .glm: return "glm-5.4"
         default: return nil
         }
     }
 
-    public var needsKey: Bool { ![.apple, .google, .bing].contains(self) }
+    /// Whether it's of no use without a key. The user's own may need none, as a model on this Mac.
+    public var needsKey: Bool {
+        switch self {
+        case .apple, .google, .bing, .other: false
+        default: true
+        }
+    }
+
+    /// What takes the place of a model its maker has turned off, for those who had picked it; empty for the default.
+    static func successor(of model: String, from service: String) -> String? {
+        switch (service, model) {
+        case ("openAI", "gpt-4.1-nano"), ("openAI", "gpt-5-nano"), ("deepSeek", "deepseek-chat"): ""
+        case ("openAI", "gpt-5-mini"): "gpt-6.1-terra"
+        case ("deepSeek", "deepseek-reasoner"): "deepseek-v4-pro"
+        default: nil
+        }
+    }
 
     /// Models offered in Settings, the default first. Any other name the provider knows works too.
     public var suggestedModels: [String] {
         switch self {
-        case .openAI: return ["gpt-4.1-nano", "gpt-4.1-mini", "gpt-4o-mini", "gpt-5-nano", "gpt-5-mini"]
-        case .claude: return ["claude-haiku-5-5", "claude-sonnet-5-5", "claude-opus-5-5"]
+        case .openAI: return ["gpt-6-luna", "gpt-6.1-terra", "gpt-6.2-sol"]
+        case .claude: return ["claude-haiku-5-5", "claude-sonnet-5-6", "claude-opus-5-6"]
         case .gemini: return ["gemini-flash-lite-latest", "gemini-flash-latest", "gemini-3.5-flash-lite", "gemini-3.8-flash"]
-        case .deepSeek: return ["deepseek-chat", "deepseek-reasoner"]
-        case .grok: return ["grok-4-fast-non-reasoning", "grok-3-mini", "grok-4"]
+        case .deepSeek: return ["deepseek-flash", "deepseek-v4-pro"]
+        case .grok: return ["grok-4.3", "grok-4.7"]
+        case .qwen: return ["qwen3.8-flash", "qwen3.7-plus", "qwen4-max"]
+        case .kimi: return ["kimi-k3", "kimi-k3.1-pro", "kimi-k3.1-pro-highspeed"]
+        case .glm: return ["glm-5.3-flash", "glm-5.3-flashx", "glm-5.4"]
         default: return []
         }
     }
@@ -85,6 +154,9 @@ public enum TranslationService: String, CaseIterable, Identifiable, Codable {
         case .gemini: return URL(string: "https://aistudio.google.com/apikey")
         case .deepSeek: return URL(string: "https://platform.deepseek.com/api_keys")
         case .grok: return URL(string: "https://console.x.ai")
+        case .qwen: return URL(string: "https://modelstudio.console.alibabacloud.com/?tab=dashboard#/api-key")
+        case .kimi: return URL(string: "https://platform.kimi.ai/console/api-keys")
+        case .glm: return URL(string: "https://z.ai/manage-apikey/apikey-list")
         default: return nil
         }
     }
@@ -103,6 +175,8 @@ public struct TranslationResult: Equatable {
 
 public enum TranslationFailure: LocalizedError, Equatable {
     case badKey, limited, network, unsupported(String), server(String)
+    /// Nothing wrong with what was asked: the service is overloaded, or the key has no requests or money left.
+    case unavailable(String)
 
     public var errorDescription: String? {
         switch self {
@@ -110,7 +184,7 @@ public enum TranslationFailure: LocalizedError, Equatable {
         case .limited: return "The service is limiting requests right now. Try again later, or pick another service."
         case .network: return "Couldn't reach the service. Check the internet connection."
         case .unsupported(let language): return "This service can't translate into \(Translator.name(of: language))."
-        case .server(let message): return message
+        case .server(let message), .unavailable(let message): return message
         }
     }
 }
@@ -199,7 +273,7 @@ public enum Translator {
         case .deepL:
             return ["en": "EN-US", "pt": "PT-BR", "zh-Hans": "ZH-HANS", "zh-Hant": "ZH-HANT"][language]
                 ?? base(of: language).uppercased()
-        case .microsoft, .bing, .apple, .openAI, .claude, .gemini, .deepSeek, .grok:
+        case .microsoft, .bing, .apple, .openAI, .claude, .gemini, .deepSeek, .grok, .qwen, .kimi, .glm, .other:
             return language.hasPrefix("zh") ? language : base(of: language)
         }
     }
@@ -266,6 +340,14 @@ public struct WebTranslator {
     public var model: String
     /// The text is what an image says, a line for each part of it, which an AI service is told.
     var linesOfAnImage = false
+    /// Another AI service, with its own key and model, for when this one can't answer. None or one.
+    var backups: [WebTranslator] = []
+
+    public func backed(by other: WebTranslator?) -> WebTranslator {
+        var copy = self
+        copy.backups = other.map { [$0] } ?? []
+        return copy
+    }
 
     public init(service: TranslationService, key: String = "", region: String = "", model: String = "", linesOfAnImage: Bool = false) {
         self.linesOfAnImage = linesOfAnImage
@@ -325,7 +407,7 @@ public struct WebTranslator {
             _ = try? await bing.credentials(using: session, refresh: false)
             return
         }
-        guard service != .apple, let url = request(for: "", to: "en").url, let host = url.host else { return }
+        guard !service.isLocal, let url = request(for: "", to: "en").url, let host = url.host else { return }
         var request = URLRequest(url: URL(string: "https://\(host)/")!, timeoutInterval: 10)
         request.httpMethod = "HEAD"
         _ = try? await session.data(for: request)
@@ -408,7 +490,7 @@ public struct WebTranslator {
             if !region.isEmpty { request.setValue(region, forHTTPHeaderField: "Ocp-Apim-Subscription-Region") }
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
             request.httpBody = Self.json([["Text": text]])
-        case .openAI, .claude, .gemini, .deepSeek, .grok:
+        case .openAI, .claude, .gemini, .deepSeek, .grok, .qwen, .kimi, .glm, .other:
             return AIClient(service: service, key: key, model: model)
                 .request(instructions: Translator.instructions(for: target, linesOfAnImage: linesOfAnImage),
                          turns: [AITurn(.user, text)], stream: false)
@@ -422,13 +504,21 @@ public struct WebTranslator {
         guard let status = response?.statusCode, !(200..<300).contains(status) else { return }
         let message = Self.errorMessage(in: data)
         switch status {
+        case 403 where service == .qwen && data.range(of: Data("AllocationQuota".utf8)) != nil:
+            // Alibaba Cloud's "Free Quota Only": nothing is wrong with the key.
+            throw TranslationFailure.unavailable("The free quota for \(model) is used up. Pick another model in Settings → AI, or turn off Free Quota Only in Alibaba Cloud, which then bills you.")
+        case 400 where service.isAI && message?.localizedCaseInsensitiveContains("credit") == true,
+             403 where service.isAI && message?.localizedCaseInsensitiveContains("credit") == true, 402, 408, 500...599:
+            throw TranslationFailure.unavailable(message ?? "The service answered with error \(status).")
         case 401, 403:
             // Google Cloud answers 400 for a bad key and 403 when the API isn't turned on for it.
-            throw service.needsKey ? TranslationFailure.badKey : TranslationFailure.limited
+            throw service.needsKey || service.isAI ? TranslationFailure.badKey : TranslationFailure.limited
         case 429, 456:
             // An AI provider says why: rate limit, or no credit left.
-            if service.isAI, let message { throw TranslationFailure.server(Self.quotaMessage(message, model: model) ?? message) }
+            if service.isAI, let message { throw TranslationFailure.unavailable(Self.quotaMessage(message, model: model) ?? message) }
             throw TranslationFailure.limited
+        case 404 where service.other != nil:
+            throw TranslationFailure.server(message ?? "Nothing answers there. Check the address, which often ends in /v1, and the model's name.")
         case 400 where message?.localizedCaseInsensitiveContains("key") == true: throw TranslationFailure.badKey
         case 400 where !service.isAI && (message?.localizedCaseInsensitiveContains("target") == true
             || message?.localizedCaseInsensitiveContains("language") == true):
@@ -462,11 +552,11 @@ public struct WebTranslator {
                   let text = (first["translations"] as? [[String: Any]])?.first?["text"] as? String else { break }
             return TranslationResult(text: text,
                                      source: Translator.normalized((first["detectedLanguage"] as? [String: Any])?["language"] as? String))
-        case .openAI, .deepSeek, .grok:
+        case .openAI, .deepSeek, .grok, .qwen, .kimi, .glm, .other:
             // {"choices": [{"message": {"content": "…"}}]}
             guard let message = (((object as? [String: Any])?["choices"] as? [[String: Any]])?.first?["message"] as? [String: Any]),
                   let text = message["content"] as? String else { break }
-            return TranslationResult(text: Self.trimmed(text), source: nil)
+            return TranslationResult(text: Self.trimmed(AIClient.withoutNotes(text)), source: nil)
         case .claude:
             // {"content": [{"type": "text", "text": "…"}], "stop_reason": "end_turn"}
             guard let root = object as? [String: Any] else { break }
@@ -514,10 +604,8 @@ public struct WebTranslator {
             request.setValue(key, forHTTPHeaderField: "x-api-key")
             request.setValue("2026-10-21", forHTTPHeaderField: "anthropic-version")
         default:
-            let endpoint = ["openAI": "https://api.openai.com/v1/models", "deepSeek": "https://api.deepseek.com/models",
-                            "grok": "https://api.x.ai/v1/models"][service.rawValue] ?? "https://api.openai.com/v1/models"
-            request = URLRequest(url: URL(string: endpoint)!)
-            request.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
+            request = URLRequest(url: URL(string: service.base + "/models")!)
+            if !key.isEmpty { request.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization") }
         }
         request.timeoutInterval = 15
         return request

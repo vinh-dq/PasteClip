@@ -43,7 +43,7 @@ final class ImageTranslator {
     var choices: [TranslationService] { Self.choices(settings, keys) }
 
     static func choices(_ settings: AppSettings, _ keys: APIKeys) -> [TranslationService] {
-        let ai = settings.aiEnabled ? TranslationService.allCases.filter { $0.isAI && keys.hasKey($0) && AIClient.seesPictures($0) } : []
+        let ai = settings.aiEnabled ? TranslationService.allCases.filter { $0.isAI && keys.hasKey($0) && AIClient.seesPictures($0, model: settings.translationModels[$0.rawValue] ?? "") } : []
         let service = settings.translationService
         return ai + [.google] + ([.google, .apple].contains(service) || service.isAI ? [] : [service]) + [.apple]
     }
@@ -57,7 +57,7 @@ final class ImageTranslator {
     private func client(for service: TranslationService) -> AIClient? {
         let key = keys.key(for: service)
         // The small model unless another is named: it answers in a second or two, and the picture makes up for the rest.
-        return key.isEmpty ? nil : AIClient(service: service, key: key, model: settings.translationModels[service.rawValue] ?? "")
+        return key.isEmpty && service.needsKey ? nil : AIClient(service: service, key: key, model: settings.translationModels[service.rawValue] ?? "")
     }
 
     /// Whether this Mac has no network at all, which it knows without asking anyone.

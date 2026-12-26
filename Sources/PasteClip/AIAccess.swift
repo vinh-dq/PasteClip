@@ -55,7 +55,7 @@ final class AIAccess: ObservableObject {
 
     /// Whether the user has to be asked first. Choosing "My key" in Settings already says where clips go.
     var needsConsent: Bool {
-        guard usesKey, settings.aiProvider != .key, let service = keyService else { return false }
+        guard usesKey, settings.aiProvider != .key, let service = keyService, !service.isLocal else { return false }
         return !settings.aiAllowed.contains(service.rawValue)
     }
 
@@ -66,13 +66,38 @@ final class AIAccess: ObservableObject {
     /// Nothing is to leave this Mac, said when asked about the key.
     func keepOnMac() { choose(.onDevice) }
 
-    /// The engine for a new conversation, or why there's none.
-    func engine() -> Result<AIConversation.Engine, TranslationFailure> {
+    /// Who steps in when `service` can't answer (Settings → AI).
+    func backup(for service: TranslationService) -> TranslationService? {
+        settings.backup(for: service, among: TranslationService.allCases.filter(keys.hasKey))
+    }
+
+    /// The user wants the one they chose tried again, though it couldn't answer a moment ago.
+    func wake() { keyService.map(StandIns.shared.wake) }
+
+    private func client(_ service: TranslationService) -> AIClient? {
+        let key = keys.key(for: service)
+        guard !key.isEmpty || !service.needsKey else { return nil }
+        return AIClient(service: service, key: key, model: model(of: service, at: settings.aiSpeed), thorough: settings.aiSpeed == .thorough && service.defaultModel != nil)
+    }
+
+    /// The engine for a new conversation, or why there's none. `tookOver` is told, before each answer, who
+    /// steps in for the service chosen; nil when it's that one's turn.
+    func engine(tookOver: @escaping @MainActor (TranslationService?) -> Void = { _ in }) -> Result<AIConversation.Engine, TranslationFailure> {
         guard usesKey else { return .success(.onDevice) }
         guard let service = keyService else { return .failure(.server("Set up AI in Settings → AI.")) }
-        let key = keys.key(for: service)
-        guard !key.isEmpty else { return .failure(.server("The key for \(service.title) couldn't be read. Add it again in Settings → AI.")) }
-        return .success(.web(AIClient(service: service, key: key, model: model(of: service, at: settings.aiSpeed), thorough: settings.aiSpeed == .thorough)))
+        guard let client = client(service) else { return .failure(.server("The key for \(service.title) couldn't be read. Add it again in Settings → AI.")) }
+        let backup = backup(for: service)
+        return .success(.web(client.backed(by: backup.flatMap(self.client)) { tookOver($0 ? backup : nil) }))
+    }
+
+    /// What an engine made now would go by. A conversation made under anything else is told anew, so that a backup
+    /// turned off, or a key or address changed, counts from the next question on.
+    var terms: String {
+        guard usesKey, let service = keyService else { return "mac" }
+        func said(_ service: TranslationService) -> String {
+            "\(service.rawValue) \(model(of: service, at: settings.aiSpeed)) \(keys.key(for: service).hashValue) \(service.other.map { "\($0.address) \($0.seesPictures)" } ?? "")"
+        }
+        return "\(said(service)) \(settings.aiSpeed == .thorough) | \(backup(for: service).map(said) ?? "none")"
     }
 
     /// The model named with the key, when it isn't the service's small one.
@@ -82,7 +107,9 @@ final class AIAccess: ObservableObject {
 
     /// Which model answers; nil for the one named in Settings.
     func model(of service: TranslationService, at speed: AISpeed?) -> String {
-        switch speed {
+        // One of the user's own has the one model they named.
+        guard service.defaultModel != nil else { return named(service) ?? "" }
+        return switch speed {
         case .fast: service.defaultModel ?? ""
         case .thorough: named(service) ?? service.thoroughModel ?? ""
         case nil: named(service) ?? service.defaultModel ?? ""
@@ -90,7 +117,7 @@ final class AIAccess: ObservableObject {
     }
 
     /// What is picked, or what the model named in Settings comes down to.
-    var speed: AISpeed { settings.aiSpeed ?? (keyService.flatMap(named) == nil ? .fast : .thorough) }
+    var speed: AISpeed { keyService?.defaultModel == nil ? .fast : settings.aiSpeed ?? (keyService.flatMap(named) == nil ? .fast : .thorough) }
 
     /// Who answers, as the menu's label says it.
     func label(_ source: String) -> String { keyService?.title == source && speed == .thorough ? "\(source) · Thorough" : source }
@@ -151,6 +178,7 @@ final class AIAccess: ObservableObject {
     private func choose(_ provider: AIProvider, _ service: TranslationService? = nil) {
         if let service { settings.aiService = service }
         settings.aiProvider = provider
+        wake()
         objectWillChange.send()
     }
 }
@@ -171,13 +199,13 @@ struct AIChooser: View {
                         // Already the one: nothing to ask anew, unless someone else answered this, such as this Mac
                         // for a picture's words, or for a service that was slow.
                         guard !choice.on || title != access.provider else { return }
-                        if !choice.on { choice.choose?() }
+                        if choice.on { access.wake() } else { choice.choose?() }
                         changed()
                     }))
                     .disabled(choice.choose == nil)
                 }
             }
-            if access.usesKey, let service = access.keyService {
+            if access.usesKey, let service = access.keyService, service.defaultModel != nil {
                 Section("Speed") {
                     ForEach(AISpeed.allCases) { speed in
                         Toggle(isOn: Binding(get: { access.speed == speed }, set: { _ in
