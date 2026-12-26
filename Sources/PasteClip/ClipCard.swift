@@ -64,12 +64,13 @@ struct ClipCard: View, Equatable {
         }
         .frame(width: Self.size.width, height: Self.size.height)
         .background(wash)
-        .background(Color(nsColor: .textBackgroundColor))
+        .background(colorScheme == .dark ? LinearGradient(colors: [Color(nsColor: .hex(0x2A2A2F)), Color(nsColor: .hex(0x212125))], startPoint: .top, endPoint: .bottom)
+                                            : LinearGradient(colors: [.white, .white], startPoint: .top, endPoint: .bottom))
         .clipShape(RoundedRectangle(cornerRadius: Self.cornerRadius, style: .continuous))
         .contentShape(RoundedRectangle(cornerRadius: Self.cornerRadius, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: Self.cornerRadius, style: .continuous)
             // A clip on a pinboard is edged in the pinboard's colour, to tell it apart at a glance.
-            .strokeBorder(board?.color ?? Color.primary.opacity(0.07), lineWidth: board == nil ? 0.5 : 2))
+            .strokeBorder(board?.color ?? (colorScheme == .dark ? Color.white.opacity(0.09) : .shade.opacity(0.11)), lineWidth: board == nil ? 0.5 : 1.25).opacity(board == nil ? 1 : 0.8))
         // Flatten the card first so the shadow is drawn once, not for every layer inside it.
         .flattened(!renaming)
         .modifier(CardGlow())
@@ -155,12 +156,12 @@ struct ClipCard: View, Equatable {
     @ViewBuilder
     private var appIcon: some View {
         if let icon = AppTint.icon(for: item) {
-            Image(nsImage: icon).resizable().frame(width: 16, height: 16)
+            Image(nsImage: icon).resizable().frame(width: 19, height: 19)
         } else {
             Image(systemName: symbol)
-                .font(.system(size: 8, weight: .semibold))
+                .font(.system(size: 9, weight: .semibold))
                 .foregroundStyle(.white)
-                .frame(width: 16, height: 16)
+                .frame(width: 18, height: 18)
                 .background(Circle().fill(AppTint.color(for: item)))
         }
     }
@@ -176,8 +177,8 @@ struct ClipCard: View, Equatable {
     @ViewBuilder
     private var wash: some View {
         if onPaper, let tint = board?.color ?? AppTint.wash(for: item) {
-            LinearGradient(stops: [.init(color: tint.opacity(colorScheme == .dark ? 0.16 : 0.1), location: 0),
-                                   .init(color: tint.opacity(0), location: 0.5)], startPoint: .top, endPoint: .bottom)
+            LinearGradient(stops: [.init(color: tint.opacity(colorScheme == .dark ? 0.18 : 0.13), location: 0),
+                                   .init(color: tint.opacity(0), location: 0.62)], startPoint: .top, endPoint: .bottom)
         }
     }
 
@@ -190,7 +191,7 @@ struct ClipCard: View, Equatable {
             // Only the start is ever visible; laying out a whole long text on each redraw is slow.
             Text(String((item.text ?? "").prefix(600)))
                 .font(looksLikeCode ? .system(size: 11.5, design: .monospaced) : .system(size: 13))
-                .lineSpacing(2)
+                .lineSpacing(2.5)
                 .lineLimit(10)
                 .padding(.horizontal, 14)
                 .padding(.top, Self.labelHeight + 4)
@@ -281,7 +282,7 @@ struct ClipCard: View, Equatable {
         VStack(alignment: .leading, spacing: 9) {
             HStack(spacing: 8) {
                 siteIcon(preview?.icon)
-                Text(host).font(.system(size: 11.5)).foregroundStyle(.secondary).lineLimit(1)
+                Text(host).font(.system(size: 12)).foregroundStyle(.quiet).lineLimit(1)
             }
             Text(preview?.title ?? item.text ?? "")
                 .font(.system(size: 13.5, weight: .semibold))
@@ -312,7 +313,7 @@ struct ClipCard: View, Equatable {
             if let icon {
                 Image(nsImage: icon).resizable().interpolation(.high).scaledToFit().padding(4)
             } else {
-                Image(systemName: "globe").font(.system(size: 13)).foregroundStyle(.secondary)
+                Image(systemName: "globe").font(.system(size: 13)).foregroundStyle(.quiet)
             }
         }
         .frame(width: 28, height: 28)
@@ -372,7 +373,7 @@ struct ClipCard: View, Equatable {
                 Text(item.date, format: .relative(presentation: .named, unitsStyle: .abbreviated)).lineLimit(1).fixedSize()
             }
         }
-        .font(.system(size: 10.5, weight: .medium).monospacedDigit())
+        .font(.system(size: 11, weight: .medium).monospacedDigit())
         .foregroundStyle(isColor ? Color.white : .quiet)
         .padding(.leading, 14)
         // Room for the time, or the buttons in the corner.
@@ -718,10 +719,10 @@ private struct CardGlow: ViewModifier {
     func body(content: Content) -> some View {
         if colorScheme == .dark {
             content
-                .shadow(color: .black.opacity(0.34), radius: 5, y: 4)
+                .shadow(color: .black.opacity(0.34), radius: 6, y: 5)
         } else {
             content
-                .shadow(color: Color(red: 0.08, green: 0.08, blue: 0.16).opacity(0.15), radius: 5, y: 4)
+                .shadow(color: Color.shade.opacity(0.17), radius: 6, y: 5)
         }
     }
 }

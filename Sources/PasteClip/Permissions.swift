@@ -430,7 +430,7 @@ struct WelcomeView: View {
         VStack(alignment: .leading, spacing: 0) {
             Text("Welcome to PasteClip").font(.system(size: 21, weight: .semibold)).allowsHitTesting(false)
             Text("Copy as usual. \(settings.shelfHotKey.map { "Press \($0.display)" } ?? "Click its icon in the menu bar") to see everything you copied.")
-                .font(.system(size: 13)).foregroundStyle(.secondary).padding(.top, 3).allowsHitTesting(false)
+                .font(.system(size: 13)).foregroundStyle(.quiet).padding(.top, 3).allowsHitTesting(false)
             VStack(spacing: 0) {
                 ForEach(model.shown) { permission in
                     row(permission.symbol, permission.title, permission.words) { status(permission) }
@@ -455,7 +455,7 @@ struct WelcomeView: View {
             .frame(width: 34, height: 34).background(RaisedFill(shape: RoundedRectangle(cornerRadius: 10, style: .continuous), dark: 0.06))
             VStack(alignment: .leading, spacing: 1) {
                 Text(title).font(.system(size: 13.5, weight: .semibold))
-                Text(words).font(.system(size: 12)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                Text(words).font(.system(size: 12)).foregroundStyle(.quiet).fixedSize(horizontal: false, vertical: true)
             }
             .allowsHitTesting(false)
             Spacer(minLength: 8)
@@ -470,7 +470,7 @@ struct WelcomeView: View {
         case .off: CapsuleButton(title: "Turn On") { model.ask(permission) }
         case .waiting: CapsuleButton(title: "Skip") { model.skip(permission) }
         case .refused: CapsuleButton(title: "Turn On") { model.ask(permission) }
-        case .reopen: Text("On after reopening").font(.system(size: 12, weight: .medium)).foregroundStyle(.secondary)
+        case .reopen: Text("On after reopening").font(.system(size: 12, weight: .medium)).foregroundStyle(.quiet)
         }
     }
 
@@ -488,7 +488,7 @@ struct WelcomeView: View {
         HStack(spacing: 8) {
             if let waiting = model.waiting, waiting.hasList { PermissionDragIcon() }
             Text(model.waiting.map(PermissionWait.words) ?? (model.states[.screen] == .reopen ? "macOS needs PasteClip to open again for the screen." : model.left.isEmpty ? "Everything can be changed in Settings." : "macOS asks for each one, one after the other."))
-                .font(.system(size: 12)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true).allowsHitTesting(false)
+                .font(.system(size: 12)).foregroundStyle(.quiet).fixedSize(horizontal: false, vertical: true).allowsHitTesting(false)
             Spacer(minLength: 8)
             if let waiting = model.waiting {
                 CapsuleButton(title: "Open Settings", prominent: waiting != .screen) { waiting.openSettings() }
@@ -573,7 +573,7 @@ private struct PermissionOn: View {
     let words: String
 
     var body: some View {
-        Label(words, systemImage: "checkmark.circle.fill").font(.system(size: 12.5, weight: .semibold)).foregroundStyle(.green).allowsHitTesting(false)
+        Label(words, systemImage: "checkmark.circle.fill").font(.system(size: 12.5, weight: .semibold)).foregroundStyle(.good).allowsHitTesting(false)
     }
 }
 
@@ -594,7 +594,7 @@ struct PermissionCardView: View {
             Text(title).font(.system(size: 14, weight: .semibold)).allowsHitTesting(false)
             Text(state == .waiting ? PermissionWait.words(permission)
                  : state == .reopen ? "It's on. macOS needs PasteClip to open again before it can see the screen." : words)
-                .font(.system(size: 12.5)).foregroundStyle(.secondary).frame(maxWidth: .infinity, minHeight: 32, alignment: .topLeading).allowsHitTesting(false)
+                .font(.system(size: 12.5)).foregroundStyle(.quiet).frame(maxWidth: .infinity, minHeight: 32, alignment: .topLeading).allowsHitTesting(false)
             HStack(spacing: 6) {
                 if state == .waiting, permission.hasList { PermissionDragIcon() }
                 Spacer(minLength: 0)

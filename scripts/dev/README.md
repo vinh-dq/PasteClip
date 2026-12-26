@@ -13,6 +13,14 @@ $T/key 124                                 # → next card
 $T/key 53                                  # Esc
 ```
 
+To check only the look, without touching the Mac being used (debug build; made-up clips, windows behind the desktop picture):
+
+```sh
+.build/debug/PasteClip --render $TMPDIR/look light     # or dark: the card's panel, shelf, Ask AI, translation as PNGs
+```
+
+`--render <folder> search` instead times the typing in the search field with 1,000 clips (build with `-c release -Xswiftc -DDEBUG`).
+
 Coordinates are in points from the top-left of the main screen. Keep runs short, and never use
 these to click macOS permission prompts.
 

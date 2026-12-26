@@ -18,7 +18,7 @@ struct CardsRow: View {
                 Image(systemName: state.query.pinboardID == nil ? "tray" : "pin").font(.system(size: 32))
                 Text(emptyMessage)
             }
-            .foregroundStyle(.secondary)
+            .foregroundStyle(.quiet)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else {
             let stack = Set(store.stack)
@@ -110,9 +110,12 @@ struct CardsRow: View {
         let history = state.query.pinboardID == nil
         var entries: [RowEntry] = []
         entries.reserveCapacity(items.count + 8)
+        // Newest first: the calendar is asked once for each day, not for each of a thousand clips at every letter searched.
+        var day: DateInterval?
         for (index, item) in items.enumerated() {
-            if history, index == 0 || !Calendar.current.isDate(items[index - 1].date, inSameDayAs: item.date) {
+            if history, day.map({ item.date < $0.start || item.date >= $0.end }) ?? true {
                 entries.append(.day(item.date))
+                day = Calendar.current.dateInterval(of: .day, for: item.date)
             }
             entries.append(.card(index, item))
         }
@@ -145,7 +148,10 @@ private struct SelectionRing: ViewModifier {
             .overlay(
                 // A sliver of the shelf shows between it and the card.
                 RoundedRectangle(cornerRadius: ClipCard.cornerRadius + 4, style: .continuous)
-                    .strokeBorder(Color.accentColor, lineWidth: 2)
+                    .strokeBorder(Color.accentColor, lineWidth: 2.5)
+                    // A breath of the same colour outside it, so that it looks lit rather than drawn.
+                    .background(RoundedRectangle(cornerRadius: ClipCard.cornerRadius + 7, style: .continuous)
+                        .strokeBorder(Color.accentColor.opacity(0.16), lineWidth: 3).padding(-3))
                     .padding(-4)
                     .opacity(selected ? 1 : 0)
                     .animation(.easeOut(duration: 0.12), value: selected)
@@ -182,10 +188,12 @@ private enum RowEntry: Identifiable {
     case day(Date)
     case card(Int, ClipItem)
 
-    var id: String {
+    enum ID: Hashable { case day(Date), card(UUID) }
+
+    var id: ID {
         switch self {
-        case .day(let date): return "day-\(Calendar.current.startOfDay(for: date).timeIntervalSince1970)"
-        case .card(_, let item): return item.id.uuidString
+        case .day(let date): return .day(Calendar.current.startOfDay(for: date))
+        case .card(_, let item): return .card(item.id)
         }
     }
 }
@@ -326,7 +334,7 @@ private struct CardCorner: ViewModifier {
             .overlay(alignment: .bottomTrailing) {
                 if item.kind != .color {
                     Text(item.date, format: .relative(presentation: .named, unitsStyle: .abbreviated)).lineLimit(1).fixedSize()
-                        .font(.system(size: 10.5, weight: .medium).monospacedDigit())
+                        .font(.system(size: 11, weight: .medium).monospacedDigit())
                         .foregroundStyle(.quiet)
                         .padding(.trailing, 14).padding(.bottom, 10)
                         .opacity(shows || keys.quickPaste ? 0 : 1)

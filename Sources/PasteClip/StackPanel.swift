@@ -75,19 +75,19 @@ struct StackView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 6) {
-                Image(systemName: "square.stack.3d.up.fill").foregroundStyle(.secondary)
+                Image(systemName: "square.stack.3d.up.fill").foregroundStyle(.quiet)
                 Text("Paste Stack").font(.system(size: 13, weight: .semibold))
                 Spacer()
                 Text("\(store.stack.count)")
                     .font(.system(size: 12, weight: .semibold).monospacedDigit())
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(.quiet)
             }
 
             let items = store.stackItems
             if items.isEmpty {
                 Text("Copy things one after another. They line up here, then paste them in the same order.")
                     .font(.system(size: 12))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(.quiet)
                     .frame(maxWidth: .infinity, alignment: .topLeading)
                     .fixedSize(horizontal: false, vertical: true)
             } else {
@@ -109,7 +109,7 @@ struct StackView: View {
 
             HStack(spacing: 6) {
                 if let combo = settings.pasteNextHotKey {
-                    Text("\(combo.display) pastes the next one").font(.system(size: 11)).foregroundStyle(.secondary)
+                    Text("\(combo.display) pastes the next one").font(.system(size: 11)).foregroundStyle(.quiet)
                 }
                 Spacer()
                 CapsuleButton(title: "Stop", key: settings.stackHotKey?.display,
@@ -147,8 +147,8 @@ private struct StackRow: View {
     var body: some View {
         HStack(spacing: 7) {
             Text("\(index + 1)").font(.system(size: 11, weight: .medium).monospacedDigit())
-                .foregroundStyle(.secondary).frame(width: 16, alignment: .trailing)
-            Image(systemName: item.kind.symbol).font(.system(size: 11)).foregroundStyle(.secondary).frame(width: 16)
+                .foregroundStyle(.quiet).frame(width: 16, alignment: .trailing)
+            Image(systemName: item.kind.symbol).font(.system(size: 11)).foregroundStyle(.quiet).frame(width: 16)
             Text(text).lineLimit(1)
             Spacer(minLength: 0)
         }
@@ -165,7 +165,7 @@ private struct StackRow: View {
                     .contentShape(Circle())
             }
             .buttonStyle(.plain)
-            .foregroundStyle(.secondary)
+            .foregroundStyle(.quiet)
             .padding(.trailing, 5)
             .opacity(hovering.value ? 1 : 0)
             .help("Remove from the stack")

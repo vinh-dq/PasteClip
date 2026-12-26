@@ -76,21 +76,23 @@ public struct ClipQuery: Equatable {
     public var hasFilters: Bool { type != .all || sourceBundleID != nil || dateRange != .any }
 
     public func matches(_ item: ClipItem, now: Date = Date()) -> Bool {
+        matches(item, now: now, terms: SearchIndex.terms(text), index: SearchIndex())
+    }
+
+    /// Every word must appear somewhere, ignoring case and accents.
+    private func matches(_ item: ClipItem, now: Date, terms: [[UInt8]], index: SearchIndex) -> Bool {
         if let pinboardID, item.pinboardID != pinboardID { return false }
         guard type.matches(item), dateRange.contains(item.date, now: now) else { return false }
         if let sourceBundleID, item.sourceBundleID != sourceBundleID { return false }
-        // Every word must appear somewhere, ignoring case and accents.
-        let terms = text.searchFolded.split(whereSeparator: \.isWhitespace)
         guard !terms.isEmpty else { return true }
-        var haystack = item.searchableText
-        // Only when it matters: long clips are gone through at every letter typed.
-        if terms.contains(where: { $0.contains("d") }) { haystack = haystack.plainD }
-        return terms.allSatisfy { haystack.range(of: $0, options: [.caseInsensitive, .diacriticInsensitive]) != nil }
+        let words = index.words(of: item)
+        return terms.allSatisfy { SearchIndex.contains(words, $0) }
     }
 
-    public func apply(_ items: [ClipItem]) -> [ClipItem] {
-        let now = Date()
-        let found = items.filter { matches($0, now: now) }
+    /// `index` remembers the words of the clips from one search to the next.
+    public func apply(_ items: [ClipItem], index: SearchIndex = SearchIndex()) -> [ClipItem] {
+        let now = Date(), terms = SearchIndex.terms(text)
+        let found = items.filter { matches($0, now: now, terms: terms, index: index) }
         // A pinboard keeps the order the user arranged; history stays newest first.
         guard pinboardID != nil else { return found }
         return found.enumerated()

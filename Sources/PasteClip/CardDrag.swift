@@ -31,6 +31,11 @@ final class CardDragMonitor: NSObject, NSDraggingSource {
     var didEnd: () -> Void = {}
     var didLeaveShelf: () -> Void = {}
 
+    /// Says what a drop does (the shelf knows where the card is).
+    let hint = DragHint()
+    /// The one clip being dragged, which tabs take; nil for several.
+    private(set) var dragged: ClipItem?
+
     private var monitor: Any?
     private var armed: NSPoint?
     private var left = false
@@ -103,6 +108,7 @@ final class CardDragMonitor: NSObject, NSDraggingSource {
             }
         }
         guard !dragItems.isEmpty else { return false }
+        dragged = single ? clips[0] : nil
         didBegin(clips)
         let session = view.beginDraggingSession(with: dragItems, event: event, source: self)
         session.animatesToStartingPositionsOnCancelOrFail = true
@@ -185,6 +191,7 @@ final class CardDragMonitor: NSObject, NSDraggingSource {
     }
 
     func draggingSession(_ session: NSDraggingSession, movedTo screenPoint: NSPoint) {
+        hint.follow(screenPoint)
         guard !left, let window = shelfWindow() else { return }
         if !window.frame.insetBy(dx: -60, dy: -60).contains(screenPoint) {
             left = true
@@ -193,6 +200,8 @@ final class CardDragMonitor: NSObject, NSDraggingSource {
     }
 
     func draggingSession(_ session: NSDraggingSession, endedAt screenPoint: NSPoint, operation: NSDragOperation) {
+        dragged = nil
+        hint.show(nil)
         didEnd()
     }
 }

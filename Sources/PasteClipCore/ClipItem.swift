@@ -126,7 +126,7 @@ public struct ClipItem: Identifiable, Codable, Equatable {
     public var summary: String {
         switch kind {
         case .text:
-            let n = text?.count ?? 0
+            let n = text.map { LongTexts.count($0, of: id) } ?? 0
             return "\(n) character\(n == 1 ? "" : "s")"
         case .link:
             return URL(string: text ?? "")?.host ?? "Link"
@@ -173,4 +173,19 @@ extension ClipItem {
     /// Sort key on a pinboard. Clips never reordered fall back to their date, newest first,
     /// on the same scale, so a clip added later still lands at the front.
     public var boardKey: Double { boardOrder ?? -date.timeIntervalSince1970 }
+}
+
+/// How long the long texts are: counting a megabyte's letters each time its card is drawn held the shelf up.
+private enum LongTexts {
+    private static let lock = NSLock()
+    private nonisolated(unsafe) static var known: [UUID: (bytes: Int, count: Int)] = [:]
+
+    static func count(_ text: String, of id: UUID) -> Int {
+        let bytes = text.utf8.count
+        guard bytes > 10_000 else { return text.count }
+        if let known = lock.withLock({ known[id] }), known.bytes == bytes { return known.count }
+        let count = text.count
+        lock.withLock { known[id] = (bytes, count) }
+        return count
+    }
 }

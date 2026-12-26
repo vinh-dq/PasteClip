@@ -49,11 +49,10 @@ extension View {
         }
     }
 
-    /// The one picked among several (a tab, a language): filled with the colour, white on it, as
-    /// on every surface. Glass tinted with it came out pale, with dark text, unlike the others.
+    /// The one picked among several (a tab, a page of Settings): charcoal, as on every surface.
     @ViewBuilder
-    func pickedCapsule(_ picked: Bool, tint: Color = .accentColor) -> some View {
-        if picked { foregroundStyle(.white).background(CapsuleFill(prominent: true, tint: tint)) } else { self }
+    func pickedCapsule(_ picked: Bool) -> some View {
+        if picked { foregroundStyle(.onInk).background(CapsuleFill(prominent: true)) } else { self }
     }
 
     /// A light edge around a glass panel, for the blurred material before macOS 26. Liquid Glass
@@ -109,7 +108,7 @@ struct CapsuleButton: View {
             .foregroundStyle(prominent ? Color.onInk : Color.primary)
             .padding(.horizontal, title == nil ? 8 : 11)
             .frame(maxWidth: expands ? .infinity : nil, minHeight: 28, maxHeight: 28)
-            .background(CapsuleFill(prominent: prominent, hovering: hovering.value && isEnabled, tint: .ink, glow: .black.opacity(0.18)))
+            .background(CapsuleFill(prominent: prominent, hovering: hovering.value && isEnabled))
             .contentShape(Capsule())
         }
         .buttonStyle(.plain)
@@ -121,31 +120,41 @@ struct CapsuleButton: View {
     }
 }
 
-/// The fill of a capsule button or chip, lit like the panels: on a light screen a frosted white
-/// pill with a faint shadow, on a dark one a soft light fill. A prominent one is `tint` with a glow of it,
-/// like a lit key: the accent for what is picked, `Color.ink` for a button.
+/// The fill of a capsule button or chip, flat: on a light screen a frosted white
+/// pill with a faint shadow, on a dark one a soft light fill. A prominent one is `tint`: the accent for what is picked, `Color.ink` for a button.
 struct CapsuleFill: View {
     var prominent = false
     var hovering = false
     /// The colour of a prominent one, such as a pinboard's.
-    var tint = Color.accentColor
-    /// Its shadow, when not a glow of the same colour.
-    var glow: Color?
+    var tint = Color.ink
     @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
         if prominent {
-            Capsule().fill(tint.opacity(hovering ? 0.88 : 1))
-                .shadow(color: glow ?? tint.opacity(0.35), radius: 4, y: 2)
+            FlatFill(shape: Capsule(), tint: tint, hovering: hovering)
         } else if colorScheme == .dark {
             Capsule().fill(Color.white.opacity(hovering ? 0.14 : 0.08))
-                // A line of light along the top, as on the panels.
-                .overlay(Capsule().strokeBorder(LinearGradient(colors: [.white.opacity(0.12), .clear], startPoint: .top, endPoint: .center), lineWidth: 1))
+                .overlay(Capsule().strokeBorder(Color.white.opacity(0.07), lineWidth: 0.5))
         } else {
             Capsule().fill(Color.white.opacity(hovering ? 0.85 : 0.62))
-                .overlay(Capsule().strokeBorder(LinearGradient(colors: [.white.opacity(0.9), .clear], startPoint: .top, endPoint: .center), lineWidth: 1))
-                .shadow(color: Color(red: 0.08, green: 0.08, blue: 0.16).opacity(0.08), radius: 1, y: 1)
+                .overlay(Capsule().strokeBorder(Color.shade.opacity(0.09), lineWidth: 0.5))
+                .shadow(color: Color.shade.opacity(0.08), radius: 1, y: 1)
         }
+    }
+}
+
+/// A filled button: one flat colour, raised by a soft shadow only. A gradient and a line of light along its top made it
+/// look blown up like a bubble, the buttons of long ago.
+struct FlatFill<S: InsettableShape>: View {
+    let shape: S
+    /// Charcoal, or the colour of what is picked, such as a pinboard's.
+    var tint = Color.ink
+    var hovering = false
+
+    var body: some View {
+        shape.fill(tint)
+            .overlay(shape.fill(.white.opacity(hovering ? 0.12 : 0)))
+            .shadow(color: .black.opacity(0.16), radius: 2, y: 1)
     }
 }
 
@@ -158,9 +167,11 @@ struct BarFill: View {
     var body: some View {
         if colorScheme == .dark {
             Capsule().fill(Color.white.opacity(hovering ? 0.2 : 0.13))
+                .overlay(Capsule().strokeBorder(Color.white.opacity(0.07), lineWidth: 0.5))
         } else {
-            Capsule().fill(Color.white.opacity(hovering ? 1 : 0.84))
-                .shadow(color: Color(red: 0.08, green: 0.08, blue: 0.16).opacity(0.12), radius: 1.25, y: 1)
+            Capsule().fill(Color.white.opacity(hovering ? 1 : 0.92))
+                .shadow(color: Color.shade.opacity(0.12), radius: 1.25, y: 1)
+                .overlay(Capsule().strokeBorder(Color.shade.opacity(0.09), lineWidth: 0.5))
         }
     }
 }
@@ -185,7 +196,11 @@ struct ShelfTint: View {
     @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
-        colorScheme == .dark ? Color(nsColor: .hex(0x1E1E22)).opacity(0.5) : Color(nsColor: .hex(0xF7F7FA)).opacity(0.46)
+        if colorScheme == .dark {
+            Color(nsColor: .hex(0x1E1E22)).opacity(0.5)
+        } else {
+            LinearGradient(colors: [Color(nsColor: .hex(0xFCFCFF)).opacity(0.56), Color(nsColor: .hex(0xF5F4FA)).opacity(0.46)], startPoint: .top, endPoint: .bottom)
+        }
     }
 }
 
@@ -420,10 +435,10 @@ struct PanelBacking: View {
 
     var body: some View {
         if colorScheme == .dark {
-            Color(nsColor: .windowBackgroundColor).opacity(0.9)
+            LinearGradient(colors: [Color(nsColor: .hex(0x323139)), Color(nsColor: .hex(0x232229))], startPoint: .top, endPoint: .bottom).opacity(0.95)
         } else {
-            // A touch under white, so that what is white on it stands out.
-            Color(nsColor: .hex(0xF6F6F8)).opacity(0.96)
+            // A touch under white, so that what is white on it stands out, and lighter at the top, where the light is.
+            LinearGradient(colors: [Color(nsColor: .hex(0xFAFAFC)), Color(nsColor: .hex(0xF3F3F8))], startPoint: .top, endPoint: .bottom).opacity(0.97)
         }
     }
 }
@@ -434,21 +449,49 @@ struct RaisedFill<S: InsettableShape>: View {
     let shape: S
     var hovering = false
     /// How light it is on a dark panel.
-    var dark = 0.07
+    var dark = 0.09
     @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
         if colorScheme == .dark {
-            shape.fill(Color.primary.opacity(hovering ? max(0.13, dark) : dark))
+            shape.fill(Color.white.opacity(light)).overlay(shape.strokeBorder(Color.white.opacity(0.07), lineWidth: 0.5))
         } else {
             shape.fill(Color(white: hovering ? 0.955 : 1))
-                .shadow(color: Color(red: 0.08, green: 0.08, blue: 0.16).opacity(0.1), radius: 1.25, y: 1)
-                .overlay(shape.strokeBorder(Color.black.opacity(0.06), lineWidth: 0.5))
+                // One close and one soft: a single one was either a smudge or a hard line.
+                .shadow(color: Color.shade.opacity(0.06), radius: 0.5, y: 0.5)
+                .shadow(color: Color.shade.opacity(0.07), radius: 2, y: 1)
+                .overlay(shape.strokeBorder(Color.shade.opacity(0.1), lineWidth: 0.5))
         }
+    }
+
+    private var light: Double { hovering ? max(0.15, dark + 0.05) : dark }
+}
+
+/// What gives way a little under a press.
+struct PressedStyle: ButtonStyle {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label.scaleEffect(configuration.isPressed && !reduceMotion ? 0.97 : 1)
+            .animation(.easeOut(duration: 0.1), value: configuration.isPressed)
+    }
+}
+
+extension View {
+    /// What an empty field asks for. The field's own keeps the system's grey, too faint to read (1.6:1), whatever
+    /// colour it's given.
+    func prompt(_ words: String, showing: Bool, alignment: Alignment = .leading) -> some View {
+        overlay(alignment: alignment) {
+            // Over several lines where there's room for them, though the empty field is one line high.
+            if showing { Text(words).lineLimit(alignment == .leading ? 1 : nil).fixedSize(horizontal: false, vertical: true).foregroundStyle(.faint).allowsHitTesting(false).accessibilityHidden(true) }
+        }
+        .accessibilityLabel(words)
     }
 }
 
 extension Color {
+    /// Shadows and hairlines on a light panel: grey with a breath of violet. Pure black looked dirty on it.
+    static let shade = Color(red: 0.12, green: 0.09, blue: 0.27)
     /// Inside a field to type in, on such a panel.
     static let field = Color(nsColor: NSColor(name: nil) { $0.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua ? NSColor(white: 1, alpha: 0.06) : .white })
 }

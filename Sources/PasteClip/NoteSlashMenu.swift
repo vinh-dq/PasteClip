@@ -68,10 +68,10 @@ struct SlashMenuView: View {
         VStack(alignment: .leading, spacing: 1) {
             ForEach(Array(model.items.enumerated()), id: \.element.id) { index, item in
                 HStack(spacing: 9) {
-                    Image(systemName: item.symbol).font(.system(size: 12)).frame(width: 18).foregroundStyle(.secondary)
+                    Image(systemName: item.symbol).font(.system(size: 12)).frame(width: 18).foregroundStyle(.quiet)
                     Text(item.title).font(.system(size: 13))
                     Spacer(minLength: 8)
-                    Text(item.hint).font(.system(size: 10.5, weight: .medium, design: .rounded)).foregroundStyle(.tertiary)
+                    Text(item.hint).font(.system(size: 10.5, weight: .medium, design: .rounded)).foregroundStyle(.quiet)
                 }
                 .padding(.horizontal, 9).frame(height: 28)
                 .background(RoundedRectangle(cornerRadius: 8, style: .continuous)

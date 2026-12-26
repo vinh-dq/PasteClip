@@ -23,7 +23,7 @@ struct AskedMaterial: View {
             VStack(alignment: .leading, spacing: 5) {
                 ForEach(request.items.prefix(5)) { item in
                     HStack(spacing: 7) {
-                        Image(systemName: AttachMenu.symbol(item)).font(.system(size: 11, weight: .medium)).foregroundStyle(.secondary).frame(width: 16)
+                        Image(systemName: AttachMenu.symbol(item)).font(.system(size: 11, weight: .medium)).foregroundStyle(.quiet).frame(width: 16)
                         Text(AttachMenu.name(item, length: 120)).font(.system(size: 12 * scale)).lineLimit(1)
                     }
                 }
@@ -34,7 +34,7 @@ struct AskedMaterial: View {
     }
 
     @ViewBuilder private func more(_ count: Int) -> some View {
-        if count > 0 { Text("+\(count) more").font(.system(size: 11.5)).foregroundStyle(.secondary) }
+        if count > 0 { Text("+\(count) more").font(.system(size: 11.5)).foregroundStyle(.quiet) }
     }
 
     private func page(_ link: URL) -> AnswerAttachment {
@@ -57,7 +57,7 @@ struct AskedMaterial: View {
                 .clipShape(shape).overlay(shape.strokeBorder(Color.primary.opacity(0.1), lineWidth: 0.5))
                 .accessibilityLabel(item.title ?? "Picture")
         } else {
-            Image(systemName: "photo").foregroundStyle(.secondary).frame(width: 84, height: 84).background(shape.fill(Color.primary.opacity(0.07)))
+            Image(systemName: "photo").foregroundStyle(.quiet).frame(width: 84, height: 84).background(shape.fill(Color.primary.opacity(0.07)))
         }
     }
 }
@@ -94,7 +94,7 @@ struct AskedText: View {
             .font(.system(size: size)).lineSpacing(1.5).multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
             HStack(spacing: 5) {
                 if let item, let icon = AppTint.icon(for: item) { Image(nsImage: icon).resizable().frame(width: 13, height: 13) }
-                Text([item?.sourceName, "\(text.count.formatted()) characters"].compactMap { $0 }.joined(separator: " · ")).foregroundStyle(.secondary).lineLimit(1)
+                Text([item?.sourceName, "\(text.count.formatted()) characters"].compactMap { $0 }.joined(separator: " · ")).foregroundStyle(.quiet).lineLimit(1)
                 Spacer(minLength: 8)
                 if isLong {
                     Button { open.value.toggle() } label: {

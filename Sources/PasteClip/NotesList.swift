@@ -30,11 +30,12 @@ struct NotesListView: View {
         VStack(spacing: 10) {
             HStack(spacing: 6) {
                 ForEach([NotesListModel.Scope.all, .archived], id: \.self) { scope in
-                    Button { withAnimation(.easeOut(duration: 0.12)) { model.scope = scope } } label: {
+                    Button { model.scope = scope } label: {
                         Text(scope.rawValue).font(.system(size: 12, weight: .medium))
                             .padding(.horizontal, 12).frame(height: 28)
                             .contentShape(Capsule())
-                            .pickedCapsule(model.scope == scope)
+                            .foregroundStyle(model.scope == scope ? Color.onInk : Color.primary)
+                            .slidesWhenPicked(model.scope == scope)
                     }
                     .buttonStyle(.plain).focusable(false)
                 }
@@ -42,9 +43,10 @@ struct NotesListView: View {
                 if model.scope == .all { CapsuleButton(title: "New", symbol: "plus", key: nil, action: onNew) }
                 CapsuleButton(title: "Close", key: "esc", action: onClose)
             }
+            .slidingFill(model.scope) { CapsuleFill(prominent: true) }
             HStack(spacing: 6) {
-                Image(systemName: "magnifyingglass").font(.system(size: 12)).foregroundStyle(.secondary)
-                TextField("Search notes", text: $model.query).textFieldStyle(.plain).font(.system(size: 13))
+                Image(systemName: "magnifyingglass").font(.system(size: 12)).foregroundStyle(.quiet)
+                TextField("", text: $model.query).textFieldStyle(.plain).prompt("Search notes", showing: model.query.isEmpty).font(.system(size: 13))
             }
             .padding(.horizontal, 12).frame(height: 32)
             .background(Capsule().fill(Color.primary.opacity(0.07)))
@@ -52,7 +54,7 @@ struct NotesListView: View {
             let notes = shown
             if notes.isEmpty {
                 Text(model.query.isEmpty ? (model.scope == .all ? "No notes yet." : "Nothing archived.") : "No match.")
-                    .font(.system(size: 13)).foregroundStyle(.secondary)
+                    .font(.system(size: 13)).foregroundStyle(.quiet)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 ScrollView {
@@ -99,11 +101,11 @@ private struct NoteRow: View {
             Capsule().fill(note.color.color).frame(width: 5, height: 30)
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 4) {
-                    if note.pinned { Image(systemName: "pin.fill").font(.system(size: 9)).foregroundStyle(.secondary) }
+                    if note.pinned { Image(systemName: "pin.fill").font(.system(size: 9)).foregroundStyle(.quiet) }
                     Text(note.title).font(.system(size: 13, weight: .semibold)).lineLimit(1)
                 }
                 Text(note.snippet.isEmpty ? note.modified.formatted(.relative(presentation: .named)) : note.snippet)
-                    .font(.system(size: 11.5)).foregroundStyle(.secondary).lineLimit(1)
+                    .font(.system(size: 11.5)).foregroundStyle(.quiet).lineLimit(1)
             }
             Spacer(minLength: 0)
             if hovering.value {
@@ -111,7 +113,7 @@ private struct NoteRow: View {
                                action: onToggleArchive)
                 NoteIconButton(symbol: "trash", help: "Delete", action: onDelete)
             } else {
-                Text(note.modified.formatted(.relative(presentation: .numeric, unitsStyle: .abbreviated))).font(.system(size: 10.5)).foregroundStyle(.secondary)
+                Text(note.modified.formatted(.relative(presentation: .numeric, unitsStyle: .abbreviated))).font(.system(size: 10.5)).foregroundStyle(.quiet)
             }
         }
         .padding(.horizontal, 10).padding(.vertical, 7)
