@@ -20,7 +20,8 @@ final class SettingsWindowController {
     }
 
     func show(_ initialPage: SettingsPage? = nil) {
-        if let initialPage { page.value = initialPage }
+        // The page of something turned off: where it can be turned on.
+        if let initialPage { page.value = initialPage.isShown(settings) ? initialPage : .features }
         if window == nil {
             let root = SettingsView(settings: settings, store: store, keys: keys, notes: notes, page: page)
             let window = NSWindow(contentViewController: NSHostingController(rootView: root))
@@ -49,15 +50,70 @@ final class SettingsWindowController {
     }
 }
 
+/// The parts of the app that belong together, the same in Settings, the menu and the list of shortcuts.
+enum FeatureGroup: CaseIterable {
+    case clipboard, screen, text, extras
+
+    var title: String {
+        switch self {
+        case .clipboard: "Clipboard"
+        case .screen: "Screen"
+        case .text: "Text & AI"
+        case .extras: "Extras"
+        }
+    }
+
+    var words: String {
+        switch self {
+        case .clipboard: "Everything you copy, ready to use again"
+        case .screen: "Take what you see"
+        case .text: "Understand it, change it"
+        case .extras: "Not about copying, but close at hand"
+        }
+    }
+}
+
 enum SettingsPage: String, CaseIterable, Identifiable {
-    case general, shelf, screenshots, ai, translation, timer, notes, privacy, shortcuts
+    case general, features, shortcuts, privacy, shelf, screenshots, ai, translation, timer, notes
     var id: String { rawValue }
 
-    var title: String { self == .ai ? "AI" : rawValue.capitalized }
+    var title: String {
+        switch self {
+        case .ai: "AI"
+        case .screenshots: "Capture"
+        default: rawValue.capitalized
+        }
+    }
+
+    /// The part of the app it's about; nil for all of it.
+    var group: FeatureGroup? {
+        switch self {
+        case .general, .features, .shortcuts, .privacy: nil
+        case .shelf: .clipboard
+        case .screenshots: .screen
+        case .ai, .translation: .text
+        case .timer, .notes: .extras
+        }
+    }
+
+    /// What is turned off has no page.
+    func isShown(_ settings: AppSettings) -> Bool {
+        switch self {
+        case .screenshots: settings.captureEnabled
+        case .ai: settings.aiEnabled
+        case .translation: settings.translationEnabled
+        case .timer: settings.timerEnabled
+        case .notes: settings.notesEnabled
+        default: true
+        }
+    }
+
+    static func shown(_ settings: AppSettings) -> [SettingsPage] { allCases.filter { $0.isShown(settings) } }
 
     var subtitle: String {
         switch self {
         case .general: return "The basics, and how long clips are kept."
+        case .features: return "Use what you need. The rest stays out of sight."
         case .shelf: return "Everything you copy, one key away."
         case .screenshots: return "Capture anything on the screen, or just its text."
         case .ai: return "Summarize, rewrite and ask about anything you copy."
@@ -72,6 +128,7 @@ enum SettingsPage: String, CaseIterable, Identifiable {
     var symbol: String {
         switch self {
         case .general: return "gearshape"
+        case .features: return "square.grid.2x2"
         case .shelf: return "rectangle.bottomthird.inset.filled"
         case .screenshots: return "camera.viewfinder"
         case .ai: return "sparkles"
@@ -111,8 +168,15 @@ struct SettingsView: View {
 
     private var sidebar: some View {
         VStack(alignment: .leading, spacing: 2) {
-            ForEach(SettingsPage.allCases) { p in
-                SidebarItem(page: p, picked: page.value == p) { page.value = p }
+            let shown = SettingsPage.shown(settings)
+            ForEach(shown.filter { $0.group == nil }) { item($0) }
+            ForEach(FeatureGroup.allCases, id: \.self) { group in
+                let pages = shown.filter { $0.group == group }
+                if !pages.isEmpty {
+                    Text(group.title).font(.system(size: 11, weight: .semibold)).foregroundStyle(.quiet)
+                        .padding(.leading, 12).padding(.top, 10).padding(.bottom, 1).accessibilityAddTraits(.isHeader)
+                    ForEach(pages) { item($0) }
+                }
             }
             Spacer(minLength: 0)
             Button {
@@ -143,17 +207,20 @@ struct SettingsView: View {
         .focusable()
         .focusEffectDisabled()
         .onMoveCommand { direction in
-            let all = SettingsPage.allCases
+            let all = SettingsPage.shown(settings)
             guard let i = all.firstIndex(of: page.value) else { return }
             if direction == .up, i > 0 { page.value = all[i - 1] }
             if direction == .down, i < all.count - 1 { page.value = all[i + 1] }
         }
     }
 
+    private func item(_ p: SettingsPage) -> some View { SidebarItem(page: p, picked: page.value == p) { page.value = p } }
+
     private var detail: some View {
         SettingsPageView(title: page.value.title, subtitle: page.value.subtitle) {
             switch page.value {
             case .general: GeneralPage(settings: settings, store: store)
+            case .features: FeaturesPage(settings: settings)
             case .shelf: ShelfPage(settings: settings)
             case .screenshots: ScreenshotsPage(settings: settings)
             case .ai: AIPage(settings: settings, keys: keys)
@@ -199,6 +266,61 @@ private struct SidebarItem: View {
         .focusable(false)
         .onHover { hovering.value = $0 }
         .accessibilityAddTraits(picked ? .isSelected : [])
+    }
+}
+
+// MARK: - Features
+
+/// Every part of the app with a switch, in the groups the menu and the other pages have.
+private struct FeaturesPage: View {
+    @ObservedObject var settings: AppSettings
+
+    var body: some View {
+        group(.clipboard) {
+            row("doc.on.clipboard", "Clipboard history", "The shelf, search and pinboards", settings.shelfHotKey, isOn: nil)
+            row("square.stack.3d.up", "Paste stack", "Copy several things, paste them in order", settings.stackHotKey, isOn: $settings.stackEnabled)
+        }
+        group(.screen) {
+            row("camera.viewfinder", "Capture", "A picture, or just the text in it", settings.screenshotHotKey, isOn: $settings.captureEnabled)
+            row("pip", "Floating images", "Keep a picture above every window", settings.floatImageKey, isOn: $settings.floatEnabled)
+        }
+        group(.text) {
+            row(AIColors.symbol, "Ask and edit with AI", "Ask about a clip or selected text, or rewrite it. Off, nothing is sent", settings.aiHotKey, isOn: $settings.aiEnabled)
+            row("character.bubble", "Translate", "Selected text, pictures and the screen", settings.translateHotKey, isOn: $settings.translationEnabled)
+        }
+        group(.extras, footer: "Off, its buttons, menu items and shortcuts go away. Nothing you made is deleted.") {
+            row("timer", "Timers", "Small rings beside the Dock", settings.newTimerHotKey, isOn: $settings.timerEnabled)
+            row("note.text", "Notes", "Tucked into the edge of the screen", settings.newNoteHotKey, isOn: $settings.notesEnabled)
+        }
+    }
+
+    private func group<Rows: View>(_ group: FeatureGroup, footer: String? = nil, @ViewBuilder rows: () -> Rows) -> some View {
+        VStack(alignment: .leading, spacing: 7) {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Text(group.title).font(.system(size: 13, weight: .semibold)).accessibilityAddTraits(.isHeader)
+                Text(group.words).font(.system(size: 11.5)).foregroundStyle(.secondary)
+            }
+            .padding(.horizontal, 4)
+            SettingsGroup(footer: footer) { rows() }
+        }
+    }
+
+    /// `isOn` is nil for what the app is made for.
+    private func row(_ symbol: String, _ title: String, _ words: String, _ key: KeyCombo?, isOn: Binding<Bool>?) -> some View {
+        HStack(spacing: 12) {
+            Group { if symbol == AIColors.symbol { AISymbol(size: 14) } else { Image(systemName: symbol).font(.system(size: 14, weight: .medium)).foregroundStyle(.quiet) } }
+                .frame(width: 20)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(title).font(.system(size: 13))
+                Text(words).font(.system(size: 11.5)).foregroundStyle(.secondary).lineLimit(1)
+            }
+            Spacer(minLength: 8)
+            if let key, isOn?.wrappedValue != false { Text(key.display).font(.system(size: 12)).foregroundStyle(.faint) }
+            if let isOn { Toggle(title, isOn: isOn).toggleStyle(.switch).labelsHidden().accessibilityHint(words) } else {
+                Text("Always on").font(.system(size: 12)).foregroundStyle(.faint)
+            }
+        }
+        .settingsRow()
     }
 }
 
@@ -274,6 +396,11 @@ private struct ShelfPage: View {
             }
             SettingToggle("Always paste as plain text", "Bold, colour and links are removed from what you paste.", isOn: $settings.alwaysPlainText)
         }
+        // On the page of Capture, but clips are searched by it without that too.
+        if !settings.captureEnabled {
+            SettingsGroup("Text in pictures") { FindTextToggle(settings: settings) }
+            ReadingLanguages(settings: settings)
+        }
     }
 }
 
@@ -320,18 +447,15 @@ private struct RetentionSlider: View {
 private struct ScreenshotsPage: View {
     @ObservedObject var settings: AppSettings
     @StateObject private var hasAccess = ViewState(ScreenTextCapture.hasAccess)
-    /// English, Vietnamese, Japanese and Chinese first, then the rest by name.
-    private let languages = TextRecognizer.defaultLanguages + TextRecognizer.supportedLanguages
-        .filter { !TextRecognizer.defaultLanguages.contains($0) }
-        .sorted { TextRecognizer.name(of: $0).localizedStandardCompare(TextRecognizer.name(of: $1)) == .orderedAscending }
 
     var body: some View {
-        ScreenshotPreview(action: settings.screenshotAction)
+        ScreenshotPreview(action: settings.activeScreenshotAction)
         SettingsGroup(footer: "Drag an area; Space switches to a scrolling capture or a window, Esc cancels. "
                       + "The screenshot is always copied and kept as a clip.") {
             SettingRow("Capture the screen") { ShortcutField(combo: $settings.screenshotHotKey, settings: settings) }
             SettingRow("Afterwards") {
-                PillPicker(label: "Afterwards", values: ScreenshotAction.allCases, selection: $settings.screenshotAction) {
+                PillPicker(label: "Afterwards", values: ScreenshotAction.allCases.filter { $0 != .float || settings.floatEnabled },
+                           selection: Binding(get: { settings.activeScreenshotAction }, set: { settings.screenshotAction = $0 })) {
                     switch $0 {
                     case .offer: "Offer choices"
                     case .copy: "Only copy"
@@ -349,13 +473,36 @@ private struct ScreenshotsPage: View {
                 }
             }
         }
-        SettingsGroup("Text in pictures", footer: "Press the shortcut, then drag over the text, or press Space and click a window.") {
-            SettingRow("Copy text from the screen") { ShortcutField(combo: $settings.captureTextHotKey, settings: settings) }
+        SettingsGroup("Text in pictures", footer: "Capture, then Copy Text (C) on the card. With a shortcut of its own, it's copied in one step.") {
+            SettingRow("Copy text in one step") { ShortcutField(combo: $settings.captureTextHotKey, settings: settings) }
             SettingToggle("Keep line breaks", "Turn off to join wrapped lines into paragraphs.", isOn: $settings.keepLineBreaks)
-            SettingToggle("Find text in copied images",
-                          "Copied images can be searched, and pasted as text with \(settings.plainTextModifier.symbol) Return.",
-                          isOn: $settings.findTextInImages)
+            FindTextToggle(settings: settings)
         }
+        ReadingLanguages(settings: settings)
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            hasAccess.value = ScreenTextCapture.hasAccess
+        }
+    }
+}
+
+private struct FindTextToggle: View {
+    @ObservedObject var settings: AppSettings
+
+    var body: some View {
+        SettingToggle("Find text in copied images",
+                      "Copied images can be searched, and pasted as text with \(settings.plainTextModifier.symbol) Return.",
+                      isOn: $settings.findTextInImages)
+    }
+}
+
+private struct ReadingLanguages: View {
+    @ObservedObject var settings: AppSettings
+    /// English, Vietnamese, Japanese and Chinese first, then the rest by name.
+    private let languages = TextRecognizer.defaultLanguages + TextRecognizer.supportedLanguages
+        .filter { !TextRecognizer.defaultLanguages.contains($0) }
+        .sorted { TextRecognizer.name(of: $0).localizedStandardCompare(TextRecognizer.name(of: $1)) == .orderedAscending }
+
+    var body: some View {
         SettingsGroup("Languages to read", note: "Turn on only the languages you read, for the most accurate text.") {
             resetButton
         } content: {
@@ -363,9 +510,6 @@ private struct ScreenshotsPage: View {
                 SettingToggle(TextRecognizer.name(of: language), isOn: binding(for: language))
                     .disabled(settings.textLanguages == [language])
             }
-        }
-        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
-            hasAccess.value = ScreenTextCapture.hasAccess
         }
     }
 
@@ -397,92 +541,92 @@ private struct AIPage: View {
     }
 
     var body: some View {
-        if settings.aiEnabled {
-            AIPreview(provider: settings.aiProvider == .key || (settings.aiProvider == .automatic && state.value != .ready && service != nil)
-                      ? service?.title ?? "My key" : "On this Mac")
-        }
+        AIPreview(provider: settings.aiProvider.usesKey(hasKey: service != nil, macIsReady: state.value == .ready)
+                  ? service?.title ?? "My key" : "On this Mac")
         SettingsGroup(footer: "In the shelf, click ✦ on a card, press A, or right-click a card.") {
-            SettingToggle("Use AI", "Off, nothing about AI is shown and nothing is sent.", isOn: $settings.aiEnabled)
-            if settings.aiEnabled {
-                SettingRow("Ask AI", "In any app: about the selected text, or a new chat when none is.") {
-                    ShortcutField(combo: $settings.aiHotKey, settings: settings)
+            SettingRow("Ask AI", "In any app: about the selected text, or a new chat when none is. Press it again to change the text instead.") {
+                ShortcutField(combo: $settings.aiHotKey, settings: settings)
+            }
+            SettingRow("Edit selected text", "Optional: straight to changing it. Pressed again, it does the last change once more.") {
+                ShortcutField(combo: $settings.editHotKey, settings: settings)
+            }
+        }
+        SettingsGroup("Who answers", footer: "With This Mac only, nothing leaves it. With a key, only the clips you ask about are sent, to that service. "
+                      + "A free Gemini key lets Google use what's sent to improve its products.") {
+            SettingRow("Runs with", settings.aiProvider == .automatic ? service.map { "\($0.title), with your key. It asks before sending anything the first time." } ?? "This Mac, until you add a key. A key gives better answers." : nil) {
+                PillPicker(label: "Runs with", values: AIProvider.allCases, selection: $settings.aiProvider, title: \.title)
+            }
+            if settings.aiProvider != .key {
+                SettingRow("Apple Intelligence", stateDetail) {
+                    switch state.value {
+                    case .ready: Label("Ready", systemImage: "checkmark.circle.fill").font(.system(size: 12.5, weight: .medium)).foregroundStyle(.green)
+                    case .turnedOff:
+                        Button("Open System Settings…") {
+                            NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.Siri-Settings.extension")!)
+                        }
+                    case .downloading:
+                        Button("Open System Settings…") {
+                            NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.Siri-Settings.extension")!)
+                        }
+                    case .unsupported: Text("Not available").font(.system(size: 12.5)).foregroundStyle(.secondary)
+                    }
+                }
+            }
+            if settings.aiProvider != .onDevice {
+                ForEach(services) { AIKeyRow(service: $0, picked: service == $0, settings: settings, keys: keys) }
+            }
+        }
+        SettingsGroup("Answers") {
+            SettingRow("Language", "Of summaries, descriptions and explanations. A rewrite keeps the clip's own.") {
+                Picker("Language", selection: $settings.aiLanguage) {
+                    Text("Same as the clip").tag(String?.none)
+                    ForEach(Translator.languages, id: \.self) { Text(Translator.name(of: $0)).tag(String?.some($0)) }
+                }
+                .labelsHidden().fixedSize()
+            }
+            SettingToggle("Keep chats", "On this Mac only. Off, they're gone when PasteClip quits, pinned ones too.", isOn: $settings.aiKeepsChats)
+            if settings.aiKeepsChats {
+                SettingRow("Keep chats for", "Since you last used them, up to \(AnswerHistory.limit). Pinned chats are always kept.") {
+                    RetentionSlider(name: "Keep chats for", steps: [.week, .month, .quarter, .year], days: $settings.aiChatDays)
                 }
             }
         }
-        if settings.aiEnabled {
-            SettingsGroup("Who answers", footer: "On this Mac nothing leaves it. With a key, only the clips you ask about are sent, to that service. "
-                          + "A free Gemini key lets Google use what's sent to improve its products.") {
-                SettingRow("Runs with", settings.aiProvider == .automatic ? "This Mac when it can. It asks before using your key the first time." : nil) {
-                    PillPicker(label: "Runs with", values: AIProvider.allCases, selection: $settings.aiProvider, title: \.title)
-                }
-                if settings.aiProvider != .key {
-                    SettingRow("Apple Intelligence", stateDetail) {
-                        switch state.value {
-                        case .ready: Label("Ready", systemImage: "checkmark.circle.fill").font(.system(size: 12.5, weight: .medium)).foregroundStyle(.green)
-                        case .turnedOff:
-                            Button("Open System Settings…") {
-                                NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.Siri-Settings.extension")!)
-                            }
-                        case .downloading:
-                            Button("Open System Settings…") {
-                                NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.Siri-Settings.extension")!)
-                            }
-                        case .unsupported: Text("Not available").font(.system(size: 12.5)).foregroundStyle(.secondary)
-                        }
-                    }
-                }
-                if settings.aiProvider != .onDevice {
-                    ForEach(services) { AIKeyRow(service: $0, picked: service == $0, settings: settings, keys: keys) }
-                }
-            }
-            SettingsGroup("Answers") {
-                SettingRow("Language", "Of summaries, descriptions and explanations. A rewrite keeps the clip's own.") {
-                    Picker("Language", selection: $settings.aiLanguage) {
-                        Text("Same as the clip").tag(String?.none)
-                        ForEach(Translator.languages, id: \.self) { Text(Translator.name(of: $0)).tag(String?.some($0)) }
-                    }
-                    .labelsHidden().fixedSize()
-                }
-                SettingToggle("Keep chats", "On this Mac only. Off, they're gone when PasteClip quits, pinned ones too.", isOn: $settings.aiKeepsChats)
-                if settings.aiKeepsChats {
-                    SettingRow("Keep chats for", "Since you last used them, up to \(AnswerHistory.limit). Pinned chats are always kept.") {
-                        RetentionSlider(name: "Keep chats for", steps: [.week, .month, .quarter, .year], days: $settings.aiChatDays)
-                    }
-                }
-            }
-            SettingsGroup("My prompts", note: "Prompts you use often, one click away in the panel's More.") {
-                Button("Add Prompt…") { editing.value = AIPrompt(name: "", text: "") }
-            } content: {
-                if settings.aiPrompts.isEmpty {
-                    Text("None yet. For example: “Write a friendly reply in Japanese, under 5 sentences.”")
-                        .font(.system(size: 12.5)).foregroundStyle(.secondary).settingsRow()
-                }
-                ForEach(Array(settings.aiPrompts.enumerated()), id: \.element.id) { i, prompt in
-                    HStack(spacing: 12) {
-                        if i < 9 { KeyCap("\(i + 1)", size: 22) }
-                        VStack(alignment: .leading, spacing: 1) {
-                            Text(prompt.name).font(.system(size: 13)).lineLimit(1)
-                            Text(prompt.text).font(.system(size: 11.5)).foregroundStyle(.secondary).lineLimit(2)
-                        }
-                        Spacer(minLength: 8)
-                        Button("Edit…") { editing.value = prompt }
-                        Button { settings.aiPrompts.removeAll { $0.id == prompt.id } } label: { Image(systemName: "minus.circle") }
-                            .buttonStyle(.borderless).help("Remove").accessibilityLabel("Remove \(prompt.name)")
-                    }
-                    .settingsRow()
-                }
-            }
-            .sheet(item: $editing.value) { prompt in
-                AIPromptEditor(prompt: prompt) { saved in
-                    if let saved {
-                        if let i = settings.aiPrompts.firstIndex(where: { $0.id == saved.id }) { settings.aiPrompts[i] = saved } else { settings.aiPrompts.append(saved) }
-                    }
-                    editing.value = nil
-                }
-                .buttonStyle(.automatic)
-            }
-            .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in state.value = OnDeviceAI.state }
+        SettingsGroup("My writing style", footer: "Used by My style, when you change selected text, and when AI writes a reply. Nothing else changes because of it.") {
+            TextField("Describe it, such as “Short sentences. No emoji.”, or paste two or three messages you wrote.", text: $settings.writingStyle, axis: .vertical)
+                .textFieldStyle(.plain).font(.system(size: 13)).lineLimit(2...6).settingsRow()
+                .accessibilityLabel("My writing style")
         }
+        SettingsGroup("My prompts", note: "Prompts you use often, one click away wherever you ask AI.") {
+            Button("Add Prompt…") { editing.value = AIPrompt(name: "", text: "") }
+        } content: {
+            if settings.aiPrompts.isEmpty {
+                Text("None yet. For example: “Write a friendly reply in Japanese, under 5 sentences.”")
+                    .font(.system(size: 12.5)).foregroundStyle(.secondary).settingsRow()
+            }
+            ForEach(settings.aiPrompts) { prompt in
+                HStack(spacing: 12) {
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(prompt.name).font(.system(size: 13)).lineLimit(1)
+                        Text(prompt.text).font(.system(size: 11.5)).foregroundStyle(.secondary).lineLimit(2)
+                    }
+                    Spacer(minLength: 8)
+                    Button("Edit…") { editing.value = prompt }
+                    Button { settings.aiPrompts.removeAll { $0.id == prompt.id } } label: { Image(systemName: "minus.circle") }
+                        .buttonStyle(.borderless).help("Remove").accessibilityLabel("Remove \(prompt.name)")
+                }
+                .settingsRow()
+            }
+        }
+        .sheet(item: $editing.value) { prompt in
+            AIPromptEditor(prompt: prompt) { saved in
+                if let saved {
+                    if let i = settings.aiPrompts.firstIndex(where: { $0.id == saved.id }) { settings.aiPrompts[i] = saved } else { settings.aiPrompts.append(saved) }
+                }
+                editing.value = nil
+            }
+            .buttonStyle(.automatic)
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in state.value = OnDeviceAI.state }
     }
 
     private var stateDetail: String {
@@ -587,15 +731,21 @@ private struct TranslationPage: View {
         SettingsGroup(footer: "In a translation, 1–\(min(settings.translationTargets.count, 9)) picks the language, ↑ ↓ the service, Return copies, "
                       + "⌘Return pastes into the app, Esc closes. With the shelf open, the shortcut translates the selected clips.") {
             SettingRow("Translate") { ShortcutField(combo: $settings.translateHotKey, settings: settings) }
-            SettingRow("Translate a screen area") { ShortcutField(combo: $settings.translateScreenHotKey, settings: settings) }
+            if settings.captureEnabled {
+                SettingRow("Translate a screen area in one step", "Or capture it, then Translate (T) on the card.") { ShortcutField(combo: $settings.translateScreenHotKey, settings: settings) }
+            }
             SettingToggle("Switch when a free service is busy", "Google and Bing stand in for each other, then Apple if the languages are downloaded. The panel says who translated.",
                           isOn: $settings.translationStandIn)
             SettingToggle("Translate the selected text",
                           "What's selected in the app you're using, or the clipboard if nothing is. The clipboard is left as it was.",
                           isOn: $settings.translateSelection)
-            SettingToggle("Translate text copied from the screen",
-                          "Show a translation after \(settings.captureTextHotKey?.display ?? "Copy Text from Screen").",
-                          isOn: $settings.translateScreenText)
+            if let key = settings.activeCaptureTextKey {
+                SettingToggle("Translate text copied from the screen", "Show a translation after \(key.display).", isOn: $settings.translateScreenText)
+            }
+            SettingRow("Translate pictures with", pictureHint) {
+                PillPicker(label: "Translate pictures with", values: [nil] + ImageTranslator.choices(settings, keys),
+                           selection: Binding(get: { settings.pictureService }, set: { ImageTranslator.choose($0, in: settings) })) { $0?.shortTitle ?? "Automatic" }
+            }
             SettingToggle("Save translated images to history",
                           "Off, a translated image is only shown; editing it saves it then.",
                           isOn: $settings.saveImageTranslations)
@@ -647,6 +797,15 @@ private struct TranslationPage: View {
             ForEach(TranslationService.allCases.filter(\.isAI)) { service in
                 ServiceRow(service: service, settings: settings, keys: keys)
             }
+        }
+    }
+
+    private var pictureHint: String {
+        switch settings.pictureService {
+        case .apple?: "Private: nothing leaves this Mac. Languages have to be downloaded, below."
+        case let service? where service.isAI: "\(service.title) sees the picture itself, so short labels and misread letters come out right."
+        case let service?: "\(service.title) gets the text only, line by line."
+        case nil: settings.translationService == .apple ? "On this Mac, as your text is. Pick another to send pictures there." : "Your AI key first, then \(settings.translationService.isAI ? "Google" : settings.translationService.shortTitle), and this Mac when you're offline."
         }
     }
 
@@ -1094,45 +1253,40 @@ private struct TimerPage: View {
                      look: settings.timerAppearance)
         SettingsGroup(footer: "Drag the + or a ring to put the widget anywhere, on any screen. Drag a task's time to set it, up to 24 hours. "
                       + "Finished timers are listed in the Timer tab of the notes bar.") {
-            SettingToggle("Show timers on the screen", isOn: $settings.timerEnabled)
-            if settings.timerEnabled {
-                SettingRow("New timer") { ShortcutField(combo: $settings.newTimerHotKey, settings: settings) }
-                SettingToggle("Play a sound when a timer ends", isOn: $settings.timerSound)
+            SettingRow("New timer") { ShortcutField(combo: $settings.newTimerHotKey, settings: settings) }
+            SettingToggle("Play a sound when a timer ends", isOn: $settings.timerSound)
+        }
+        SettingsGroup("Look") {
+            SettingRow("Layout") {
+                PillPicker(label: "Layout", values: [false, true], selection: $settings.timerVertical) { $0 ? "Column" : "Row" }
+            }
+            SettingRow("Appearance") {
+                PillPicker(label: "Appearance", values: AppAppearance.allCases, selection: $settings.timerAppearance, title: \.shortTitle)
+            }
+            SettingRow("Size") {
+                SettingSlider(label: "Size", value: $settings.timerScale, range: 0.6...1.2, step: 0.05,
+                              shown: "\(Int((settings.timerScale * 100).rounded()))%")
+            }
+            SettingRow("Position", "At the bottom left unless you drag it.") {
+                Button("Reset") { settings.timerPosition = [] }.disabled(settings.timerPosition.isEmpty)
             }
         }
-        if settings.timerEnabled {
-            SettingsGroup("Look") {
-                SettingRow("Layout") {
-                    PillPicker(label: "Layout", values: [false, true], selection: $settings.timerVertical) { $0 ? "Column" : "Row" }
-                }
-                SettingRow("Appearance") {
-                    PillPicker(label: "Appearance", values: AppAppearance.allCases, selection: $settings.timerAppearance, title: \.shortTitle)
-                }
-                SettingRow("Size") {
-                    SettingSlider(label: "Size", value: $settings.timerScale, range: 0.6...1.2, step: 0.05,
-                                  shown: "\(Int((settings.timerScale * 100).rounded()))%")
-                }
-                SettingRow("Position", "At the bottom left unless you drag it.") {
-                    Button("Reset") { settings.timerPosition = [] }.disabled(settings.timerPosition.isEmpty)
-                }
+        SettingsGroup("Tasks") {
+            SettingRow("Order") {
+                PillPicker(label: "Order", values: [false, true], selection: $settings.timerSortByRemaining) { $0 ? "Soonest first" : "As added" }
             }
-            SettingsGroup("Tasks") {
-                SettingRow("Order") {
-                    PillPicker(label: "Order", values: [false, true], selection: $settings.timerSortByRemaining) { $0 ? "Soonest first" : "As added" }
+            SettingRow("Show at most", "The others are counted beside the rings.") {
+                SettingSlider(label: "Show at most",
+                              value: Binding(get: { Double(settings.timerMaxVisible) }, set: { settings.timerMaxVisible = Int($0) }),
+                              range: Double(TimerLayout.minLimit)...Double(TimerLayout.maxLimit), step: 1,
+                              shown: "\(settings.timerMaxVisible) timers")
+            }
+            SettingRow("Colour of the Timer tab", "On the notes bar.") {
+                Picker("Colour of the Timer tab", selection: $settings.timerTabColor) {
+                    Text("Automatic").tag(NoteColor?.none)
+                    ForEach(NoteColor.allCases) { Text($0.label).tag(NoteColor?.some($0)) }
                 }
-                SettingRow("Show at most", "The others are counted beside the rings.") {
-                    SettingSlider(label: "Show at most",
-                                  value: Binding(get: { Double(settings.timerMaxVisible) }, set: { settings.timerMaxVisible = Int($0) }),
-                                  range: Double(TimerLayout.minLimit)...Double(TimerLayout.maxLimit), step: 1,
-                                  shown: "\(settings.timerMaxVisible) timers")
-                }
-                SettingRow("Colour of the Timer tab", "On the notes bar.") {
-                    Picker("Colour of the Timer tab", selection: $settings.timerTabColor) {
-                        Text("Automatic").tag(NoteColor?.none)
-                        ForEach(NoteColor.allCases) { Text($0.label).tag(NoteColor?.some($0)) }
-                    }
-                    .labelsHidden().fixedSize()
-                }
+                .labelsHidden().fixedSize()
             }
         }
     }
@@ -1149,44 +1303,39 @@ private struct NotesPage: View {
         NotesPreview(edge: settings.notesEdge, placement: settings.notesPlacement,
                      timerTab: settings.timerTabColor?.color ?? .accentColor)
         SettingsGroup(footer: "Point at a note to peek, click to write.") {
-            SettingToggle("Show notes on the screen edge", isOn: $settings.notesEnabled)
-            if settings.notesEnabled {
-                SettingRow("Edge") {
-                    PillPicker(label: "Edge", values: [NotesEdge.left, .right], selection: $settings.notesEdge) { $0.rawValue.capitalized }
-                }
-                SettingRow("Place") {
-                    PillPicker(label: "Place", values: NotesPlacement.allCases, selection: $settings.notesPlacement, title: \.title)
-                }
-                SettingRow("Screens") {
-                    PillPicker(label: "Screens", values: [true, false], selection: $settings.notesOnAllScreens) { $0 ? "All" : "Main only" }
-                }
-                SettingRow("Wait before opening") {
-                    SettingSlider(label: "Wait before opening",
-                                  value: Binding(get: { Double(settings.notesHoverDelay) }, set: { settings.notesHoverDelay = Int($0) }),
-                                  range: 0...600, step: 50, shown: "\(settings.notesHoverDelay) ms")
-                }
-                SettingToggle("Show in full-screen apps", isOn: $settings.notesShowInFullScreen)
+            SettingRow("Edge") {
+                PillPicker(label: "Edge", values: [NotesEdge.left, .right], selection: $settings.notesEdge) { $0.rawValue.capitalized }
             }
+            SettingRow("Place") {
+                PillPicker(label: "Place", values: NotesPlacement.allCases, selection: $settings.notesPlacement, title: \.title)
+            }
+            SettingRow("Screens") {
+                PillPicker(label: "Screens", values: [true, false], selection: $settings.notesOnAllScreens) { $0 ? "All" : "Main only" }
+            }
+            SettingRow("Wait before opening") {
+                SettingSlider(label: "Wait before opening",
+                              value: Binding(get: { Double(settings.notesHoverDelay) }, set: { settings.notesHoverDelay = Int($0) }),
+                              range: 0...600, step: 50, shown: "\(settings.notesHoverDelay) ms")
+            }
+            SettingToggle("Show in full-screen apps", isOn: $settings.notesShowInFullScreen)
         }
-        if settings.notesEnabled {
-            SettingsGroup("Writing", footer: "Markdown and tasks stay plain text, so a note reads the same in any app.") {
-                SettingRow("Font") {
-                    PillPicker(label: "Font", values: NotesFont.allCases, selection: $settings.notesFont, title: \.title)
-                }
-                SettingRow("Size") {
-                    SettingSlider(label: "Size", value: $settings.notesFontSize, range: AppSettings.notesFontSizes, step: 0.5,
-                                  shown: String(format: "%.1f pt", settings.notesFontSize))
-                }
-                SettingToggle("Format Markdown as you type", isOn: $settings.notesMarkdown)
+        SettingsGroup("Writing", footer: "Markdown and tasks stay plain text, so a note reads the same in any app.") {
+            SettingRow("Font") {
+                PillPicker(label: "Font", values: NotesFont.allCases, selection: $settings.notesFont, title: \.title)
             }
-            SettingsGroup("Shortcuts") {
-                SettingRow("New note") { ShortcutField(combo: $settings.newNoteHotKey, settings: settings) }
-                SettingRow("All notes") { ShortcutField(combo: $settings.allNotesHotKey, settings: settings) }
-                SettingRow("Archived notes") { ShortcutField(combo: $settings.archivedNotesHotKey, settings: settings) }
+            SettingRow("Size") {
+                SettingSlider(label: "Size", value: $settings.notesFontSize, range: AppSettings.notesFontSizes, step: 0.5,
+                              shown: String(format: "%.1f pt", settings.notesFontSize))
             }
-            SettingsGroup("In a note") {
-                NotesKeyList().padding(.vertical, 6).settingsRow()
-            }
+            SettingToggle("Format Markdown as you type", isOn: $settings.notesMarkdown)
+        }
+        SettingsGroup("Shortcuts") {
+            SettingRow("New note") { ShortcutField(combo: $settings.newNoteHotKey, settings: settings) }
+            SettingRow("All notes") { ShortcutField(combo: $settings.allNotesHotKey, settings: settings) }
+            SettingRow("Archived notes") { ShortcutField(combo: $settings.archivedNotesHotKey, settings: settings) }
+        }
+        SettingsGroup("In a note") {
+            NotesKeyList().padding(.vertical, 6).settingsRow()
         }
         SettingsGroup("Your notes", footer: (message.value.map { $0 + " " } ?? "")
                       + "Notes are kept in a file on this Mac, not encrypted; exported files aren't either.") {
@@ -1245,20 +1394,41 @@ private struct ShortcutsPage: View {
     @ObservedObject var settings: AppSettings
 
     var body: some View {
-        SettingsGroup("Anywhere", footer: "These come before the front app's own shortcuts. Change or clear any that get in the way.") {
+        SettingsGroup(FeatureGroup.clipboard.title, footer: "All but the last group work in any app, and come before its own shortcuts. Change or clear any that get in the way.") {
             row("Open the shelf", $settings.shelfHotKey)
-            row("Start or stop paste stack", $settings.stackHotKey)
-            row("Paste next from stack", $settings.pasteNextHotKey)
-            row("Capture the screen", $settings.screenshotHotKey)
-            row("Copy text from the screen", $settings.captureTextHotKey)
-            row("Translate a screen area", $settings.translateScreenHotKey)
-            row("Translate selection or clipboard", $settings.translateHotKey)
-            if settings.aiEnabled { row("Ask AI", $settings.aiHotKey) }
-            row("Float latest image", $settings.floatImageKey)
-            row("New timer", $settings.newTimerHotKey)
-            row("New note", $settings.newNoteHotKey)
-            row("All notes", $settings.allNotesHotKey)
-            row("Archived notes", $settings.archivedNotesHotKey)
+            if settings.stackEnabled {
+                row("Start or stop paste stack", $settings.stackHotKey)
+                row("Paste next from stack", $settings.pasteNextHotKey)
+            }
+        }
+        if settings.captureEnabled || settings.floatEnabled {
+            SettingsGroup(FeatureGroup.screen.title) {
+                if settings.captureEnabled {
+                    row("Capture the screen", $settings.screenshotHotKey)
+                    row("Copy text in one step", $settings.captureTextHotKey)
+                    if settings.translationEnabled { row("Translate a screen area in one step", $settings.translateScreenHotKey) }
+                }
+                if settings.floatEnabled { row("Float latest image", $settings.floatImageKey) }
+            }
+        }
+        if settings.aiEnabled || settings.translationEnabled {
+            SettingsGroup(FeatureGroup.text.title) {
+                if settings.aiEnabled {
+                    row("Ask AI", $settings.aiHotKey)
+                    row("Edit selected text", $settings.editHotKey)
+                }
+                if settings.translationEnabled { row("Translate selection or clipboard", $settings.translateHotKey) }
+            }
+        }
+        if settings.timerEnabled || settings.notesEnabled {
+            SettingsGroup(FeatureGroup.extras.title) {
+                if settings.timerEnabled { row("New timer", $settings.newTimerHotKey) }
+                if settings.notesEnabled {
+                    row("New note", $settings.newNoteHotKey)
+                    row("All notes", $settings.allNotesHotKey)
+                    row("Archived notes", $settings.archivedNotesHotKey)
+                }
+            }
         }
         SettingsGroup("In the shelf") {
             row("Next pinboard", $settings.nextPinboardKey)

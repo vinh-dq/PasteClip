@@ -13,6 +13,14 @@ struct PanelButton: Identifiable {
     var key: String?
     var color: Color?
     var on = false
+    /// Its key is always there to see, rather than while ⌘ is held.
+    var showsKey = false
+    /// What Return does while nothing is typed.
+    var takesReturn = false
+    /// A few words beside its name, where there's room for them.
+    var detail: String?
+    /// More than its name, in the tooltip.
+    var explained: String?
     let perform: () -> Void
 }
 
@@ -33,6 +41,8 @@ struct CardPanelActions {
     var translateImage: (ClipItem, String) -> Void = { _, _ in }
     /// Opens the answer window; the panel's work is done.
     var answer: (AnswerRequest) -> Void = { _ in }
+    /// Changes the selected text where it is, with what the user typed to go along with that.
+    var change: (TextEdit, String, String?) -> Void = { _, _, _ in }
     var openSettings: () -> Void = {}
     /// The AI window, for something else than this.
     var openChats: () -> Void = {}
@@ -48,7 +58,9 @@ final class PanelFocus: ObservableObject {
 
 /// The one panel for a card: what can be done with the clip, and what AI can do with it. Answers open in a window of their own.
 final class CardPanelModel: ObservableObject {
-    enum Screen: Equatable { case home, more, newPrompt, newBoard }
+    /// `more` is all there is to ask, and for selected text the Ask side; `edit` is the side that changes that text,
+    /// `style` where the user says how they write.
+    enum Screen: Equatable { case home, more, edit, style, newPrompt, newBoard }
 
     let settings: AppSettings
     let store: ClipStore
@@ -62,6 +74,10 @@ final class CardPanelModel: ObservableObject {
     @Published private(set) var items: [ClipItem] = []
     /// Text selected in another app, when it's not about clips.
     @Published private(set) var selectedText: String?
+    /// Whether the selected text can be replaced where it is; nil when the app doesn't tell.
+    @Published var canReplace: Bool?
+    /// The selection when it's a link: asked about, it's the page that counts.
+    private var selectedPage: ClipItem?
     @Published var field = ""
     @Published var secondField = ""
     /// Bumped to put the cursor in the field.
@@ -79,15 +95,18 @@ final class CardPanelModel: ObservableObject {
 
     // MARK: - Opening
 
-    func open(_ items: [ClipItem], text: String?, typing: Bool) {
+    func open(_ items: [ClipItem], text: String?, typing: Bool, editing: Bool = false, canReplace: Bool? = nil) {
+        self.canReplace = canReplace
+        keepDraft()
         focusPending = false
         self.items = items
         selectedText = text
+        selectedPage = text.flatMap(PageText.link).map { ClipItem(kind: .link, text: $0.absoluteString) }
         access.refresh()
         field = ""
         focus.highlighted = nil
         focus.showsKeys = false
-        screen = text == nil ? .home : .more
+        screen = text == nil ? .home : editing && hasSides ? .edit : .more
         if typing, showsAI, canAsk { focusField() }
         if canAsk { settings.aiHintSeen = true }
         if showsAI { access.prepare(for: items) }
@@ -114,21 +133,37 @@ final class CardPanelModel: ObservableObject {
     private var focusPending = false
     func leaveField() { blurRequest += 1 }
 
+    // MARK: - Ask and Edit
+
+    /// Selected text can be asked about or changed. A link is only asked about.
+    var hasSides: Bool { selectedText != nil && selectedPage == nil }
+
+    /// One of the two is showing, rather than a form over them.
+    var showsSides: Bool { hasSides && (screen == .more || screen == .edit) }
+
+    /// The other side of the panel. What is typed stays, in case it was typed on the wrong one.
+    func switchSide() {
+        guard showsSides else { return }
+        show(screen == .more ? .edit : .more, leaving: false)
+        if canAsk { focusField() }
+    }
+
     // MARK: - What it's about
 
     var several: Bool { items.count > 1 }
 
-    /// Whether AI has anything to go on: a link or a file is only an address or a name.
+    /// Whether AI has anything to go on: a file is only a name.
     var showsAI: Bool { settings.aiEnabled && (selectedText != nil || AIAccess.canAsk(about: items)) }
 
     private var subject: AIAction.Subject {
         if several { return .several }
-        return items.first?.isImage == true ? .image : .text
+        if hasSides { return .selection }
+        return items.first?.isImage == true ? .image : selectedPage != nil || selectedText == nil && items.first?.page != nil ? .page : .text
     }
 
     var noun: String {
-        if selectedText != nil { return "this text" }
-        return several ? "these clips" : subject == .image ? "this picture" : "this clip"
+        if selectedText != nil, selectedPage == nil { return "this text" }
+        return several ? "these clips" : subject == .image ? "this picture" : subject == .page ? "this page" : "this clip"
     }
 
     private var translatable: Bool {
@@ -156,32 +191,77 @@ final class CardPanelModel: ObservableObject {
         return tiles
     }
 
-    /// Every ready-made action and saved prompt.
+    /// Every ready-made action, numbered.
     var asks: [PanelButton] {
-        AIAction.all(for: subject).map { action in
-            PanelButton(id: "ai-" + action.rawValue, title: action.title, symbol: action.symbol, key: action.key) { [weak self] in self?.ask(action) }
-        } + settings.aiPrompts.enumerated().map { i, prompt in
-            PanelButton(id: "prompt-\(prompt.id)", title: prompt.name, symbol: "star", key: i < 9 ? "\(i + 1)" : nil) { [weak self] in
-                self?.ask(prompt.name, prompt.text)
+        AIAction.all(for: subject).enumerated().map { i, action in
+            PanelButton(id: "ai-" + action.rawValue, title: action.title,
+                        symbol: action.symbol, key: "\(i + 1)", showsKey: true, explained: action.explained) { [weak self] in self?.ask(action) }
+        }
+    }
+
+    /// The saved prompts, whose numbers go on from the actions'.
+    var prompts: [PanelButton] {
+        let first = asks.count + 1
+        return settings.aiPrompts.enumerated().map { i, prompt in
+            PanelButton(id: "prompt-\(prompt.id)", title: prompt.name, key: first + i <= 9 ? "\(first + i)" : nil, showsKey: true, explained: String(prompt.text.prefix(200))) { [weak self] in
+                guard let self else { return }
+                self.ask(self.titled(prompt.name), prompt.request(note: self.note))
             }
         }
     }
 
+    /// Without a prompt yet, the way to the first one is in their place; else it's a small + over them.
+    var promptPills: [PanelButton] { prompts.isEmpty ? [newPrompt] : prompts }
+
+    /// Buttons in two columns, one under the other to be read down. Of an odd number the first has a row to itself.
+    static func paired(_ buttons: [PanelButton]) -> [[PanelButton]] {
+        let odd = buttons.count % 2
+        return (odd == 1 ? [[buttons[0]]] : []) + stride(from: odd, to: buttons.count, by: 2).map { Array(buttons[$0..<$0 + 2]) }
+    }
+
+    /// What can be done to the selected text, numbered, then the languages.
+    var edits: [PanelButton] { TextEdit.readyMade.enumerated().map { edit($1, number: $0 + 1) } }
+    var editLanguages: [PanelButton] {
+        settings.translationTargets.enumerated().map { edit(.translate($1), number: TextEdit.readyMade.count + $0 + 1) }
+    }
+
+    private func edit(_ edit: TextEdit, number: Int) -> PanelButton {
+        PanelButton(id: "edit-" + (edit.id ?? ""), title: edit.title, symbol: TextEdit.readyMade.contains(edit) ? edit.symbol : nil, key: number <= 9 ? "\(number)" : nil,
+                    showsKey: true, takesReturn: edit == usualEdit, detail: edit == .fix ? "spelling and grammar" : nil, explained: edit.explained) { [weak self] in self?.change(edit) }
+    }
+
+    /// What Return does: the change made last, unless that was into a language taken out of the list since.
+    var usualEdit: TextEdit {
+        if case .translate(let language) = settings.lastEdit, !settings.translationTargets.contains(language) { return .fix }
+        return settings.lastEdit
+    }
+
+    /// What the number key `key` stands for on this screen.
+    func numbered(_ key: String) -> PanelButton? {
+        guard canAsk, !key.isEmpty else { return nil }
+        switch screen {
+        case .home where showsAI, .more: return (asks + prompts).first { $0.key == key }
+        case .edit: return (edits + editLanguages).first { $0.key == key }
+        default: return nil
+        }
+    }
+
     var chips: [PanelButton] {
-        Array(asks.prefix(3)) + [PanelButton(id: "more", title: "More to ask AI", symbol: "ellipsis") { [weak self] in self?.show(.more) }]
+        asks.prefix(3).map { ask in
+            var chip = ask
+            chip.showsKey = false
+            return chip
+        } + [PanelButton(id: "more", title: "More to ask AI", symbol: "ellipsis") { [weak self] in self?.show(.more) }]
     }
 
     var newPrompt: PanelButton {
-        PanelButton(id: "new-prompt", title: "New prompt…", symbol: "plus") { [weak self] in
-            self?.field = ""
-            self?.secondField = ""
-            self?.show(.newPrompt)
-            self?.focusField()
+        PanelButton(id: "new-prompt", title: "New prompt", symbol: "plus", explained: "Save something you ask often") { [weak self] in
+            self?.openForm(.newPrompt)
         }
     }
 
     var languages: [PanelButton] {
-        guard translatable else { return [] }
+        guard settings.translationEnabled, translatable else { return [] }
         return settings.translationTargets.map { language in
             PanelButton(id: "to-" + language, title: Translator.shortName(of: language)) { [weak self] in self?.translate(into: language) }
         }
@@ -196,9 +276,7 @@ final class CardPanelModel: ObservableObject {
                 self.items.forEach { self.store.setPinboard($0, on ? nil : board) }
             }
         } + [PanelButton(id: "new-board", title: "", symbol: "plus") { [weak self] in
-            self?.field = ""
-            self?.show(.newBoard)
-            self?.focusField()
+            self?.openForm(.newBoard)
         }]
     }
 
@@ -212,18 +290,18 @@ final class CardPanelModel: ObservableObject {
             tools.append(PanelButton(id: "rename", title: "Rename", symbol: "character.cursor.ibeam", key: "⌘R") { [weak self] in self?.actions.rename(item) })
         }
         let images = items.filter(\.isImage)
-        if !images.isEmpty {
+        if settings.floatEnabled, !images.isEmpty {
             tools.append(PanelButton(id: "float", title: "Float", symbol: "pip", key: settings.floatImageKey?.display) { [weak self] in self?.actions.float(images) })
         }
         if settings.notesEnabled, items.contains(where: \.isTextual) {
             tools.append(PanelButton(id: "note", title: "Note", symbol: "note.text") { [weak self] in self.map { $0.actions.note($0.items) } })
         }
         let stacked = items.allSatisfy { store.stack.contains($0.id) }
-        tools.append(PanelButton(id: "stack", title: stacked ? "Unstack" : "Stack", symbol: "square.stack.3d.up", on: stacked) { [weak self] in
+        if settings.stackEnabled { tools.append(PanelButton(id: "stack", title: stacked ? "Unstack" : "Stack", symbol: "square.stack.3d.up", on: stacked) { [weak self] in
             guard let self else { return }
             self.items.forEach { stacked ? self.store.removeFromStack($0) : self.store.addToStack($0) }
             self.actions.close()
-        })
+        }) }
         tools.append(PanelButton(id: "delete", title: "Delete", symbol: "trash", key: "⌘⌫", color: TimerWidget.alert) { [weak self] in
             self.map { $0.actions.delete($0.items) }
         })
@@ -250,34 +328,62 @@ final class CardPanelModel: ObservableObject {
         switch screen {
         case .home: rows = [tiles, showsAI ? (canAsk ? chips : setupButtons) : [], languages, boards, tools]
         case .more:
-            let all = canAsk ? asks + [newPrompt] : setupButtons
-            rows = stride(from: 0, to: all.count, by: 2).map { Array(all[$0..<min($0 + 2, all.count)]) }
-        case .newPrompt, .newBoard: rows = []
+            rows = canAsk ? Self.paired(asks) + [prompts + [newPrompt]] : [setupButtons]
+        case .edit: rows = canAsk ? Self.paired(edits) + [editLanguages] : [setupButtons]
+        case .newPrompt, .newBoard, .style: rows = []
         }
         return rows.filter { !$0.isEmpty }
     }
 
     // MARK: - Moving about
 
-    func show(_ screen: Screen) {
+    func show(_ screen: Screen, leaving: Bool = true) {
         self.screen = screen
         focus.highlighted = nil
-        leaveField()
+        if leaving { leaveField() }
     }
 
     /// One step back; false if there's nowhere to go back to, and the panel should close.
     @discardableResult
     func back() -> Bool {
-        field = ""
+        // What was typed in a form is there when it's opened again, and what was typed before it is back.
+        keepDraft()
+        field = isForm ? before : ""
+        before = ""
         switch screen {
         case .home: return false
         case .more:
             guard selectedText == nil else { return false }
             show(.home)
+        case .edit: return false
+        case .style: show(.edit)
         case .newPrompt: show(.more)
         case .newBoard: show(.home)
         }
         return true
+    }
+
+    private var isForm: Bool { [.style, .newPrompt, .newBoard].contains(screen) }
+    /// What was typed in the forms that were left without saving.
+    private var drafts: [Screen: [String]] = [:]
+    /// What was in the field when a form took its place.
+    private var before = ""
+
+    private func openForm(_ form: Screen) {
+        before = field
+        let draft = drafts[form] ?? ["", ""]
+        (field, secondField) = (draft[0], draft[1])
+        show(form)
+        focusField()
+    }
+
+    private func keepDraft() { if isForm { drafts[screen] = [field, secondField] } }
+
+    /// Saved: the form is empty the next time, and what was typed before it is back.
+    private func closeForm() {
+        drafts[screen] = nil
+        field = before
+        before = ""
     }
 
     func moveHighlight(x: Int, y: Int) {
@@ -293,8 +399,7 @@ final class CardPanelModel: ObservableObject {
             let next = rows[min(max(row + y, 0), rows.count - 1)]
             // Rows differ in length: the button nearest in place, not in number.
             let place = Double(column) / Double(max(rows[row].count - 1, 1))
-            let two = screen == .more
-            focus.highlighted = next[two ? min(column, next.count - 1) : Int((place * Double(next.count - 1)).rounded())].id
+            focus.highlighted = next[Int((place * Double(next.count - 1)).rounded())].id
         }
     }
 
@@ -312,32 +417,69 @@ final class CardPanelModel: ObservableObject {
         case .home, .more:
             guard !text.isEmpty else { return }
             ask(text, text)
+        case .edit: change(text.isEmpty ? usualEdit : .custom(text))
+        case .style:
+            guard !text.isEmpty else { return }
+            settings.writingStyle = text
+            closeForm()
+            show(.edit, leaving: false)
+            change(.style)
         case .newPrompt:
             let prompt = secondField.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !text.isEmpty, !prompt.isEmpty else { return }
             settings.aiPrompts.append(AIPrompt(name: text, text: prompt))
-            field = ""
+            closeForm()
             show(.more)
         case .newBoard:
             guard !text.isEmpty else { return }
             let board = store.createPinboard(name: text, colorIndex: store.pinboards.count)
             items.forEach { store.setPinboard($0, board) }
-            field = ""
+            closeForm()
             show(.home)
         }
     }
 
     // MARK: - Asking
 
+    /// What was typed before something ready-made was picked: it goes along with that, and used to be lost.
+    private var note: String? {
+        let words = field.trimmingCharacters(in: .whitespacesAndNewlines)
+        return words.isEmpty ? nil : words
+    }
+
+    /// The name of what was picked, as the question that is shown.
+    private func titled(_ name: String) -> String { note.map { "\(name): \($0)" } ?? name }
+
     func ask(_ action: AIAction) {
         guard canAsk else { return }
+        if action == .translate, subject == .page || note != nil || !settings.translationEnabled {
+            // In the AI window: the panel for translations takes only text it's given, and no wishes, and is off with translating. A page is read first.
+            let language = subject == .page ? settings.translationTargets.first ?? "en" : guessTarget()
+            return actions.answer(AnswerRequest(items: selectedPage.map { [$0] } ?? items, text: selectedPage == nil ? selectedText : nil, title: titled(action.title),
+                                                request: action.request(language: language, subject: subject, note: note), action: action, note: note, language: language))
+        }
         if action == .translate { return actions.translate(items, selectedText, guessTarget(), true) }
-        actions.answer(AnswerRequest(items: items, text: selectedText, title: action.title, request: action.request(language: nil, subject: subject), action: action))
+        // A picture's words aren't counted before it's read.
+        let length = selectedPage != nil ? nil : selectedText?.count ?? (items.contains { $0.isImage || $0.page != nil } ? nil : items.reduce(0) { $0 + ($1.text?.count ?? 0) })
+        actions.answer(AnswerRequest(items: selectedPage.map { [$0] } ?? items, text: selectedPage == nil ? selectedText : nil, title: titled(action.title),
+                                     request: action.request(language: nil, subject: subject, length: length, note: note), action: action, note: note))
+    }
+
+    /// Changes the selected text. The first time in the user's own style, they say what that is.
+    func change(_ edit: TextEdit) {
+        guard canAsk, let selectedText else { return }
+        if edit == .style, settings.writingStyle.isEmpty {
+            return openForm(.style)
+        }
+        if edit.id != nil { settings.lastEdit = edit }
+        var isOwn = false
+        if case .custom = edit { isOwn = true }
+        actions.change(edit, selectedText, isOwn ? nil : note)
     }
 
     func ask(_ title: String, _ request: String) {
         guard canAsk else { return }
-        actions.answer(AnswerRequest(items: items, text: selectedText, title: title, request: request))
+        actions.answer(AnswerRequest(items: selectedPage.map { [$0] } ?? items, text: selectedPage == nil ? selectedText : nil, title: title, request: request))
     }
 
     func translate(into language: String) {

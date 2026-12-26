@@ -33,7 +33,7 @@ struct CardsRow: View {
                             }
                         }
                     }
-                    // Room for the selected card's lift and ring.
+                    // Room for the selected card's ring and the cards' shadow.
                     .padding(.vertical, 12)
                     // Room for the reorder bar beside the first and last cards, in line with the bar above.
                     .padding(.horizontal, 12 + ShelfView.inset)
@@ -127,7 +127,7 @@ struct CardsRow: View {
 
 }
 
-/// The ring and slight lift on the selected card. Each card watches the selection on its own,
+/// The ring on the selected card, which stays in line with the others: grown and raised, it looked out of place and its text soft. Each card watches the selection on its own,
 /// so a move redraws this small view on each card rather than the whole row.
 private struct SelectionRing: ViewModifier {
     @ObservedObject var selection: SelectionModel
@@ -142,19 +142,13 @@ private struct SelectionRing: ViewModifier {
         let focused = index == selection.index
         let several = selected && selection.picked.count > 1
         content
-            .background {
-                if selected {
-                    RoundedRectangle(cornerRadius: ClipCard.cornerRadius, style: .continuous)
-                        .fill(Color.accentColor.opacity(0.3))
-                        .blur(radius: 12)
-                        .offset(y: 5)
-                }
-            }
             .overlay(
-                RoundedRectangle(cornerRadius: ClipCard.cornerRadius + 3, style: .continuous)
+                // A sliver of the shelf shows between it and the card.
+                RoundedRectangle(cornerRadius: ClipCard.cornerRadius + 4, style: .continuous)
                     .strokeBorder(Color.accentColor, lineWidth: 2)
-                    .padding(-3)
+                    .padding(-4)
                     .opacity(selected ? 1 : 0)
+                    .animation(.easeOut(duration: 0.12), value: selected)
             )
             // Several selected: a tick on each, as in Photos.
             .overlay(alignment: .topTrailing) {
@@ -169,10 +163,6 @@ private struct SelectionRing: ViewModifier {
                         .transition(.scale(scale: 0.5).combined(with: .opacity))
                 }
             }
-            // With Reduce Motion on, the ring alone marks the selection: nothing grows or springs.
-            .scaleEffect(selected && !reduceMotion ? 1.03 : 1)
-            .offset(y: selected && !reduceMotion ? -3 : 0)
-            .animation(reduceMotion ? nil : .spring(response: 0.3, dampingFraction: 0.72), value: selected)
             .animation(reduceMotion ? nil : .spring(response: 0.25, dampingFraction: 0.7), value: several)
             .background { if focused, let cardFrame { frameReporter(cardFrame) } }
     }
@@ -211,7 +201,6 @@ private struct HoverLift: ViewModifier {
             content
         } else {
             content
-                .scaleEffect(hovering.value ? 1.015 : 1)
                 .offset(y: hovering.value ? -2 : 0)
                 .animation(.spring(response: 0.28, dampingFraction: 0.75), value: hovering.value)
                 .onRestingHover { hovering.value = $0 }
@@ -271,11 +260,11 @@ extension View {
     func onRestingHover(_ changed: @escaping (Bool) -> Void) -> some View { modifier(RestingHover(changed: changed)) }
 }
 
-/// A small round button on a card: a glyph on glass that takes the accent colour and grows a
+/// A small round button on a card: a glyph that is filled (charcoal, orange for AI) and grows a
 /// little under the pointer, so it reads as a button.
 private struct CardGlyph: View {
     let symbol: String
-    var tint = Color.secondary
+    var tint = Color.primary
     /// Said beside the glyph, for a button nobody has met yet.
     var words: String?
     let action: () -> Void
@@ -289,22 +278,21 @@ private struct CardGlyph: View {
                 if isAI, !hovering.value { AISymbol() } else { Image(systemName: symbol).font(.system(size: 12, weight: .semibold)) }
                 if let words { Text(words).font(.system(size: 11.5, weight: .semibold)).fixedSize() }
             }
-            .foregroundStyle(hovering.value ? Color.white : tint)
+            .foregroundStyle(!hovering.value ? tint : isAI ? .white : .onInk)
             .padding(.horizontal, words == nil ? 0 : 9)
             .frame(minWidth: 26, minHeight: 26, maxHeight: 26)
             // Drawn rather than real glass, which is worked out again for every frame the row moves.
-            .background(Capsule().fill(hovering.value ? isAI ? .brandFill : .accentColor : Color(nsColor: .controlBackgroundColor))
+            .background(Capsule().fill(hovering.value ? isAI ? .brandFill : .ink : Color(nsColor: .controlBackgroundColor))
                 .shadow(color: .black.opacity(0.1), radius: 2, y: 1))
             .overlay {
                 if isAI {
-                    Capsule().strokeBorder(AIColors.edge, lineWidth: 1.25)
+                    Capsule().strokeBorder(AIColors.edge, lineWidth: 1)
                 } else {
                     Capsule().strokeBorder(Color.primary.opacity(hovering.value ? 0 : 0.1), lineWidth: 0.5)
                 }
             }
             .contentShape(Capsule())
             .scaleEffect(hovering.value && !reduceMotion ? 1.1 : 1)
-            .shadow(color: (isAI ? Color.brand : .accentColor).opacity(hovering.value ? 0.35 : 0), radius: 6, y: 2)
         }
         .buttonStyle(.plain)
         .onHover { hovering.value = $0 }
@@ -328,7 +316,7 @@ private struct CardCorner: ViewModifier {
     @ObservedObject var settings: AppSettings
     @StateObject private var hovering = ViewState(false)
 
-    private var translatable: Bool { item.isImage || item.translatableText?.isEmpty == false }
+    private var translatable: Bool { settings.translationEnabled && (item.isImage || item.translatableText?.isEmpty == false) }
     private var asks: Bool { settings.aiEnabled && AIAccess.canAsk(about: [item]) }
 
     func body(content: Content) -> some View {
@@ -336,10 +324,10 @@ private struct CardCorner: ViewModifier {
         let shows = (hovering.value || selected) && !keys.quickPaste && !renaming && (translatable || asks)
         content
             .overlay(alignment: .bottomTrailing) {
-                if item.kind == .text || item.kind == .link {
+                if item.kind != .color {
                     Text(item.date, format: .relative(presentation: .named, unitsStyle: .abbreviated)).lineLimit(1).fixedSize()
                         .font(.system(size: 10.5, weight: .medium).monospacedDigit())
-                        .foregroundStyle(Color.secondary.opacity(0.8))
+                        .foregroundStyle(.quiet)
                         .padding(.trailing, 14).padding(.bottom, 10)
                         .opacity(shows || keys.quickPaste ? 0 : 1)
                         .allowsHitTesting(false)
@@ -365,7 +353,8 @@ private struct CardCorner: ViewModifier {
                 .transition(.opacity)
                 }
             }
-            .animation(.easeOut(duration: 0.15), value: shows)
+            // At once when the number takes their place: fading, they showed through beside it.
+            .animation(keys.quickPaste ? nil : .easeOut(duration: 0.15), value: shows)
             .onRestingHover { hovering.value = $0 }
     }
 }
@@ -382,11 +371,11 @@ private struct QuickPasteNumber: ViewModifier {
         content.overlay(alignment: .bottomTrailing) {
             if index < 9, keys.quickPaste {
                 Text("\(symbol)\(index + 1)")
-                    .font(.system(size: 11, weight: .bold).monospacedDigit())
-                    .foregroundStyle(.white)
-                    .padding(.horizontal, 7)
+                    .font(.system(size: 11, weight: .semibold, design: .rounded).monospacedDigit())
+                    .foregroundStyle(.onInk)
+                    .padding(.horizontal, 8)
                     .frame(height: 22)
-                    .background(Capsule().fill(Color.black.opacity(0.68)))
+                    .background(Capsule().fill(.ink))
                     .padding(9)
                     .transition(reduceMotion ? .opacity : .scale(scale: 0.7).combined(with: .opacity))
             }
@@ -401,10 +390,10 @@ private struct DayLabel: View {
 
     var body: some View {
         Text(title)
-            .font(.system(size: 10, weight: .semibold))
-            .tracking(1.2)
+            .font(.system(size: 10.5, weight: .semibold))
+            .tracking(1)
             .textCase(.uppercase)
-            .foregroundStyle(.secondary)
+            .foregroundStyle(.onGlass)
             .lineLimit(1)
             .fixedSize()
             .rotationEffect(.degrees(-90))
@@ -433,10 +422,10 @@ private struct SelectionHint: View {
         if count > 1 {
             HStack(spacing: 14) {
                 Text("\(count) clips selected").fontWeight(.semibold)
-                Text("Return  Paste").foregroundStyle(.secondary)
-                Text("⌘C  Copy").foregroundStyle(.secondary)
-                Text("⌘⌫  Delete").foregroundStyle(.secondary)
-                Text("Esc  Clear").foregroundStyle(.secondary)
+                Text("Return  Paste").foregroundStyle(.quiet)
+                Text("⌘C  Copy").foregroundStyle(.quiet)
+                Text("⌘⌫  Delete").foregroundStyle(.quiet)
+                Text("Esc  Clear").foregroundStyle(.quiet)
             }
             .font(.system(size: 11.5))
             .padding(.horizontal, 14)
@@ -446,6 +435,31 @@ private struct SelectionHint: View {
             .allowsHitTesting(false)
             .transition(.opacity)
         }
+    }
+}
+
+/// "Clip deleted" with Undo, for some seconds, where the hint for several selected clips is.
+struct DeletedHint: View {
+    @ObservedObject var count: ViewState<Int>
+    @ObservedObject var selection: SelectionModel
+    let undo: () -> Void
+
+    var body: some View {
+        ZStack {
+            if count.value > 0, selection.picked.count <= 1 {
+                HStack(spacing: 10) {
+                    Text(count.value == 1 ? "Clip deleted" : "\(count.value) clips deleted").font(.system(size: 12.5, weight: .medium))
+                    CapsuleButton(title: "Undo", key: "⌘Z", help: "Bring back what was deleted (⌘Z)", action: undo)
+                }
+                .padding(.leading, 16)
+                .padding(.trailing, 6)
+                .frame(height: 40)
+                .glassCapsule()
+                .padding(.bottom, 2)
+                .transition(.opacity)
+            }
+        }
+        .animation(.easeOut(duration: 0.18), value: count.value > 0)
     }
 }
 
@@ -481,8 +495,8 @@ struct ShelfKeysHint: View {
 
     private func hint(_ key: String, _ title: String) -> some View {
         HStack(spacing: 5) {
-            KeyHint(keys: key)
-            Text(title).foregroundStyle(.secondary)
+            KeyHint(keys: key, color: .primary)
+            Text(title).foregroundStyle(.quiet)
         }
     }
 }

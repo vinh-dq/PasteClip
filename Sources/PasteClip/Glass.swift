@@ -149,21 +149,57 @@ struct CapsuleFill: View {
     }
 }
 
-/// A shortcut shown small next to what it does.
+/// The fill of the shelf's controls: plain, nearly solid white (a light fill on dark) with a hair of shadow.
+/// Glass on glass came out grey with a dark outline, and the words on it faint.
+struct BarFill: View {
+    var hovering = false
+    @Environment(\.colorScheme) private var colorScheme
+
+    var body: some View {
+        if colorScheme == .dark {
+            Capsule().fill(Color.white.opacity(hovering ? 0.2 : 0.13))
+        } else {
+            Capsule().fill(Color.white.opacity(hovering ? 1 : 0.84))
+                .shadow(color: Color(red: 0.08, green: 0.08, blue: 0.16).opacity(0.12), radius: 1.25, y: 1)
+        }
+    }
+}
+
+/// `BarFill` that brightens under the pointer; `plain` shows nothing until then, for symbols used now and then.
+struct BarControl: ViewModifier {
+    var plain = false
+    @StateObject private var hovering = ViewState(false)
+
+    func body(content: Content) -> some View {
+        content
+            .background { BarFill(hovering: hovering.value && !plain).opacity(plain && !hovering.value ? 0 : 1) }
+            .contentShape(Capsule())
+            .onHover { hovering.value = $0 }
+            .animation(.easeOut(duration: 0.14), value: hovering.value)
+    }
+}
+
+/// Over the shelf's glass, under what's on it: lighter, so that a dark window behind doesn't turn it
+/// grey, and still a little see-through.
+struct ShelfTint: View {
+    @Environment(\.colorScheme) private var colorScheme
+
+    var body: some View {
+        colorScheme == .dark ? Color(nsColor: .hex(0x1E1E22)).opacity(0.5) : Color(nsColor: .hex(0xF7F7FA)).opacity(0.46)
+    }
+}
+
+/// A shortcut shown small next to what it does. Words only: in a box it looked like a button in a button.
 struct KeyHint: View {
     let keys: String
-    var onAccent = false
+    var color = Color.quiet
 
     var body: some View {
         Text(keys)
-            .font(.system(size: 10, weight: .medium, design: .rounded))
+            .font(.system(size: 11, weight: .medium, design: .rounded))
             .lineLimit(1)
             .fixedSize()
-            .foregroundStyle(onAccent ? Color.white.opacity(0.8) : Color.secondary)
-            .padding(.horizontal, 4)
-            .padding(.vertical, 1)
-            .background(RoundedRectangle(cornerRadius: 4)
-                .strokeBorder(onAccent ? Color.white.opacity(0.4) : Color.secondary.opacity(0.35), lineWidth: 0.5))
+            .foregroundStyle(color)
     }
 }
 

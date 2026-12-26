@@ -23,7 +23,7 @@ struct NotesListView: View {
     private var shown: [Note] {
         let list = model.scope == .all ? store.active : store.archived
         let q = model.query.trimmingCharacters(in: .whitespaces)
-        return q.isEmpty ? list : list.filter { $0.text.localizedCaseInsensitiveContains(q) }
+        return q.isEmpty ? list : list.filter { $0.text.searchFolded.contains(q.searchFolded) }
     }
 
     var body: some View {

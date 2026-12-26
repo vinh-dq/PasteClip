@@ -223,12 +223,12 @@ private final class CannedResponses: URLProtocol {
     #expect(image.translatableText == "会議")
 }
 
-@Test func translationSettingsDefaultToVietnameseFirstAndControlSpace() {
+@Test func translationSettingsDefaultToVietnameseFirstAndOptionSpace() {
     let defaults = Scratch.defaults()
     let settings = AppSettings(defaults: defaults)
     #expect(settings.translationTargets == ["vi", "en", "ja", "zh-Hans"])
     #expect(settings.translationService == .google)
-    #expect(settings.translateHotKey?.display == "⌃Space")
+    #expect(settings.translateHotKey?.display == "⌥Space")
     #expect(settings.translateSelection && settings.translateScreenText)
     #expect(settings.translationShowsOriginal)
     settings.translationService = .apple
@@ -243,10 +243,10 @@ private final class CannedResponses: URLProtocol {
         "60": ["enabled": true, "value": ["parameters": [32, 49, 262144], "type": "standard"]],
         "61": ["enabled": false, "value": ["parameters": [32, 49, 786432], "type": "standard"]],
     ]
-    #expect(KeyCombo.translate.isUsedBySystem(inputSources))
+    #expect(KeyCombo.askAI.isUsedBySystem(inputSources))
     #expect(!KeyCombo(keyCode: 49, modifiers: KeyCombo.control | KeyCombo.option, keyName: "Space").isUsedBySystem(inputSources))
     #expect(!KeyCombo.openShelf.isUsedBySystem(inputSources))
-    #expect(!KeyCombo.translate.isUsedBySystem([:]))
+    #expect(!KeyCombo.askAI.isUsedBySystem([:]))
 }
 
 @Test func borrowedClipboardChangesAreNotSaved() {

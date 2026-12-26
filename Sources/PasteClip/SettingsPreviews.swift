@@ -2,7 +2,7 @@ import PasteClipCore
 import SwiftUI
 
 // The looping pictures at the top of Settings pages. Each shows the app as it looks now (washed
-// cards, the accent tab, numbered rings) and changes with the settings below it.
+// cards, the charcoal tab, numbered rings) and changes with the settings below it.
 
 /// A small screen that plays `content` on a loop, with a one-line caption under it.
 /// `content` gets the loop position (0...1) and draws everything as a pure function of it, on a
@@ -165,12 +165,14 @@ private struct DemoChip: View {
     let text: String
     var on = false
     var size: CGFloat = 8.5
+    /// Behind the one that's on.
+    var tint = Color.accentColor
 
     var body: some View {
         Text(text).font(.system(size: size, weight: .semibold)).lineLimit(1).fixedSize()
-            .foregroundStyle(on ? Color.white : Color.primary)
+            .foregroundStyle(!on ? Color.primary : tint == .ink ? .onInk : .white)
             .padding(.horizontal, size * 0.95).padding(.vertical, size * 0.32)
-            .background(Capsule().fill(on ? Color.accentColor : Color.primary.opacity(0.08)))
+            .background(Capsule().fill(on ? tint : Color.primary.opacity(0.08)))
     }
 }
 
@@ -211,11 +213,14 @@ private struct DemoCard: View {
             HStack(spacing: 3) {
                 RoundedRectangle(cornerRadius: 1.5).fill(clip.color).frame(width: 5, height: 5)
                 Text(clip.app).font(.system(size: 6.5, weight: .semibold))
-                    .foregroundStyle(clip.isImage ? Color.black.opacity(0.7) : Color.secondary)
             }
-            .padding(.horizontal, 5).frame(height: 11)
-            .background(Capsule().fill(clip.isImage ? Color.white.opacity(0.8) : Color.primary.opacity(0.07)))
-            if !clip.isImage {
+            .padding(.horizontal, 2).frame(height: 11)
+            if clip.isImage {
+                RoundedRectangle(cornerRadius: 3.5, style: .continuous)
+                    .fill(LinearGradient(colors: [Color(red: 0.65, green: 0.18, blue: 0.83), Color(red: 1, green: 0.23, blue: 0.37), Color(red: 1, green: 0.6, blue: 0.18)],
+                                         startPoint: .top, endPoint: .bottom))
+                    .frame(height: 42)
+            } else {
                 Text(clip.text).font(.system(size: 7)).lineLimit(3).padding(.horizontal, 2)
                 Spacer(minLength: 0)
                 HStack {
@@ -223,23 +228,21 @@ private struct DemoCard: View {
                     Spacer(minLength: 0)
                     Text("\(clip.id + 1)m")
                 }
-                .font(.system(size: 5.5)).foregroundStyle(.secondary).padding(.horizontal, 2)
+                .font(.system(size: 5.5)).foregroundStyle(.quiet).padding(.horizontal, 2)
             }
         }
         .padding(5)
         .frame(width: 85, height: 76, alignment: .topLeading)
         .background {
             if clip.isImage {
-                shape.fill(LinearGradient(colors: [Color(red: 0.65, green: 0.18, blue: 0.83), Color(red: 1, green: 0.23, blue: 0.37), Color(red: 1, green: 0.6, blue: 0.18)],
-                                          startPoint: .top, endPoint: .bottom))
+                shape.fill(Color(nsColor: .windowBackgroundColor))
             } else {
                 shape.fill(Color(nsColor: .textBackgroundColor))
-                    .overlay(shape.fill(LinearGradient(colors: [clip.color.opacity(0.22), clip.color.opacity(0)], startPoint: .top, endPoint: .center)))
+                    .overlay(shape.fill(LinearGradient(colors: [clip.color.opacity(0.14), clip.color.opacity(0)], startPoint: .top, endPoint: .center)))
             }
         }
-        .overlay(shape.strokeBorder(Color.accentColor, lineWidth: picked ? 2 : 0))
         .shadow(color: .black.opacity(0.1), radius: 2, y: 1)
-        .scaleEffect(picked ? 1.03 : 1)
+        .overlay(RoundedRectangle(cornerRadius: 11, style: .continuous).strokeBorder(Color.accentColor, lineWidth: picked ? 1.4 : 0).padding(-2.4))
     }
 }
 
@@ -249,10 +252,10 @@ private struct DemoShelf: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 7) {
-                Text("Search").font(.system(size: 8, weight: .medium)).foregroundStyle(.secondary)
+                Text("Search").font(.system(size: 8, weight: .medium)).foregroundStyle(.quiet)
                     .padding(.leading, 8).frame(width: 62, height: 16, alignment: .leading)
-                    .background(Capsule().fill(Color.primary.opacity(0.07)))
-                DemoChip(text: "History", on: true, size: 8)
+                    .background(BarFill())
+                DemoChip(text: "History", on: true, size: 8, tint: .ink)
                 board("Work", NoteColor.red.color)
                 board("Snippets", NoteColor.green.color)
             }
@@ -337,11 +340,13 @@ struct ScreenshotPreview: View {
             case .offer:
                 VStack(spacing: 6) {
                     picture.frame(height: 70)
-                    HStack(spacing: 4) {
-                        ForEach(["Edit", "Float", "Translate", "Ask AI"], id: \.self) { title in
-                            Text(title).font(.system(size: 8.5, weight: .semibold)).lineLimit(1)
-                                .frame(maxWidth: .infinity).frame(height: 20)
-                                .background(Capsule().fill(Color.primary.opacity(0.08)))
+                    HStack(spacing: 0) {
+                        ForEach(ScreenshotOffer.Choice.allCases, id: \.self) { choice in
+                            VStack(spacing: 3) {
+                                if choice == .ask { AISymbol(size: 9) } else { Image(systemName: choice.symbol).font(.system(size: 9, weight: .medium)) }
+                                Text(choice.title).font(.system(size: 7, weight: .medium)).lineLimit(1).fixedSize()
+                            }
+                            .frame(maxWidth: .infinity).frame(height: 26, alignment: .bottom)
                         }
                     }
                 }
@@ -540,7 +545,7 @@ struct AIPreview: View {
                 Text(String(Self.answer.prefix(typed))).font(.system(size: 12)).lineSpacing(2).padding(.top, 8)
                 Spacer(minLength: 0)
                 HStack(spacing: 4) {
-                    ForEach(["Shorter", "Longer", "More formal", "Friendlier"], id: \.self) { DemoCode(text: $0, outlined: true) }
+                    ForEach(["Shorter", "Longer", "More natural", "Friendlier"], id: \.self) { DemoCode(text: $0, outlined: true) }
                 }
                 .padding(.bottom, 7)
                 DemoAnswerBar(hint: "Ask anything…", pressed: pressed)

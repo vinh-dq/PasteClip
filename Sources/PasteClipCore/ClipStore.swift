@@ -46,6 +46,19 @@ public final class ClipStore: ObservableObject {
     private var timer: Timer?
     private let imageDir: URL
     private let richDir: URL
+    /// Files of clips deleted a moment ago, for Undo. Emptied at launch, should the app have crashed.
+    private let deletedDir: URL
+    /// What was deleted in the last minutes, the latest last.
+    private var deletions: [Deletion] = []
+    /// How long a deleted clip can be brought back; its files are really gone after that.
+    static let undoTime: TimeInterval = 300
+
+    private struct Deletion {
+        let id = UUID()
+        let items: [ClipItem]
+        /// Where they were in the stack.
+        let stacked: [(Int, UUID)]
+    }
     /// Whole pictures: a 5K screenshot is 59 MB decoded, so only the last few stay.
     private let imageCache: NSCache<NSString, NSImage> = {
         let cache = NSCache<NSString, NSImage>()
@@ -65,6 +78,8 @@ public final class ClipStore: ObservableObject {
         self.directory = directory ?? support.appendingPathComponent("PasteClip", isDirectory: true)
         imageDir = self.directory.appendingPathComponent("images", isDirectory: true)
         richDir = self.directory.appendingPathComponent("rich", isDirectory: true)
+        deletedDir = self.directory.appendingPathComponent("deleted", isDirectory: true)
+        try? FileManager.default.removeItem(at: deletedDir)
         try? FileManager.default.createDirectory(at: imageDir, withIntermediateDirectories: true)
         try? FileManager.default.createDirectory(at: richDir, withIntermediateDirectories: true)
         lastChangeCount = pasteboard.changeCount
@@ -487,17 +502,15 @@ public final class ClipStore: ObservableObject {
         lastChangeCount = pasteboard.changeCount
     }
 
-    /// Several clips as pasted one after another, for apps that take one picture at a time: each
-    /// picture by itself, and what stands between them (texts, files) together as usual. A single
-    /// step when they go in one.
+    /// Several clips as pasted into an app: pictures and files that follow each other go together, in one
+    /// ⌘V, and so do texts; only a mix of both takes several, each part in its place.
     public static func pasteSteps(_ items: [ClipItem], plainText: Bool = false) -> [[ClipItem]] {
-        var steps: [[ClipItem]] = [], last: ClipKind?
+        var steps: [[ClipItem]] = [], wasWords: Bool?
         for item in items {
             // Plain text turns a picture into the text in it, and a file into its path.
             let words = item.isTextual || (plainText && (item.kind == .file || item.ocrText != nil))
-            let kind: ClipKind = words ? .text : item.isImage ? .image : .file
-            if kind != .image, kind == last { steps[steps.count - 1].append(item) } else { steps.append([item]) }
-            last = kind
+            if words == wasWords { steps[steps.count - 1].append(item) } else { steps.append([item]) }
+            wasWords = words
         }
         return steps
     }
@@ -508,8 +521,8 @@ public final class ClipStore: ObservableObject {
     }
 
     /// Puts several clips on the pasteboard to paste together, in the order given. Text goes as
-    /// one text, a line apart (plain: their formatting doesn't join up); files go together; a mix
-    /// with images goes as one pasteboard item per clip. Plain text also turns images into the text
+    /// one text, a line apart (plain: their formatting doesn't join up); pictures and files go together
+    /// as files, the way Finder copies them; a mix with text goes as one pasteboard item per clip. Plain text also turns images into the text
     /// found in them and files into their paths. The clips move to the top, keeping their order.
     public func copyToPasteboard(_ items: [ClipItem], plainText: Bool = false) {
         guard items.count > 1 else {
@@ -541,8 +554,11 @@ public final class ClipStore: ObservableObject {
         }
         // The same file copied again and again sits in several clips; it is pasted once.
         var seenFiles = Set<String>()
-        if !plainText, items.allSatisfy({ $0.kind == .file }) {
-            pasteboard.writeObjects(items.flatMap { $0.filePaths ?? [] }.filter { seenFiles.insert($0).inserted }.map { URL(fileURLWithPath: $0) as NSURL })
+        if texts.allSatisfy({ $0 == nil }) {
+            // Nothing but the files: chats then take them all from one ⌘V, while with a picture beside
+            // its file some (Orca) take that one and leave the rest.
+            let paths = items.flatMap { $0.kind == .image ? [pictureURL(for: $0)?.path].compactMap { $0 } : $0.filePaths ?? [] }
+            pasteboard.writeObjects(paths.filter { seenFiles.insert($0).inserted }.map { URL(fileURLWithPath: $0) as NSURL })
         } else if texts.allSatisfy({ $0 != nil }) {
             pasteboard.setString(texts.compactMap { $0 }.joined(separator: "\n"), forType: .string)
         } else {
@@ -591,19 +607,24 @@ public final class ClipStore: ObservableObject {
     }
 
     /// Puts text on the clipboard without adding it to history.
-    public func copyWithoutSaving(_ text: String) {
+    public func copyWithoutSaving(_ text: String, html: String? = nil) {
         pasteboard.clearContents()
         pasteboard.setString(text, forType: .string)
+        if let html { pasteboard.setString(html, forType: .html) }
         lastChangeCount = pasteboard.changeCount
     }
 
     /// Adds a text clip typed by the user, or read from the screen.
     @discardableResult
-    public func addText(_ text: String, title: String? = nil, source: String = "PasteClip") -> ClipItem? {
+    public func addText(_ text: String, title: String? = nil, source: String = "PasteClip", html: String? = nil) -> ClipItem? {
         guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
         var item = ClipItem(kind: ClipKind.detect(text), text: text, sourceBundleID: Bundle.main.bundleIdentifier,
                             sourceName: source)
         item.title = title
+        if let html, item.kind == .text {
+            let name = "\(item.id.uuidString).html"
+            if (try? Data(html.utf8).write(to: richDir.appendingPathComponent(name))) != nil { (item.richFile, item.richType) = (name, "html") }
+        }
         return insert(item)
     }
 
@@ -684,7 +705,79 @@ public final class ClipStore: ObservableObject {
         save()
     }
 
+    /// Deletes clips the user chose, which `undoDelete` brings back for a few minutes.
+    public func deleteForNow(_ items: [ClipItem]) {
+        let ids = Set(items.map(\.id))
+        let current = self.items.filter { ids.contains($0.id) }
+        guard !current.isEmpty else { return }
+        try? FileManager.default.createDirectory(at: deletedDir, withIntermediateDirectories: true)
+        for url in current.flatMap(files(of:)) {
+            try? FileManager.default.moveItem(at: url, to: deletedDir.appendingPathComponent(url.lastPathComponent))
+        }
+        let deletion = Deletion(items: current, stacked: stack.enumerated().filter { ids.contains($0.element) }.map { ($0.offset, $0.element) })
+        deletions.append(deletion)
+        delete(current)
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.undoTime) { [weak self] in
+            guard let self, let i = self.deletions.firstIndex(where: { $0.id == deletion.id }) else { return }
+            self.forget(self.deletions.remove(at: i))
+        }
+    }
+
+    public var canUndoDelete: Bool { !deletions.isEmpty }
+
+    /// Brings back what was deleted last, where it was, with its title, pinboard and formatting.
+    @discardableResult
+    public func undoDelete() -> [ClipItem] {
+        guard let deletion = deletions.popLast() else { return [] }
+        var changed = items
+        var stack = stack
+        for (index, id) in deletion.stacked where stackMode { stack.insert(id, at: min(index, stack.count)) }
+        var restored: [ClipItem] = []
+        for var item in deletion.items {
+            // Copied again meanwhile: one clip, in its new place, with what the old one had.
+            let again = item.kind == .image ? nil : changed.firstIndex { $0.kind == item.kind && $0.contentKey == item.contentKey }
+            if let again, changed[again].isKept || changed[again].title != nil {
+                stack.removeAll { $0 == item.id }
+                restored.append(changed[again])
+                continue
+            }
+            for url in files(of: item) {
+                try? FileManager.default.moveItem(at: deletedDir.appendingPathComponent(url.lastPathComponent), to: url)
+            }
+            if let board = item.pinboardID, pinboard(withID: board) == nil { item.pinboardID = nil }
+            if let again {
+                let newer = changed[again]
+                item.date = newer.date
+                deleteFiles(of: newer)
+                changed[again] = item
+                stack = stack.contains(item.id) ? stack.filter { $0 != newer.id } : stack.map { $0 == newer.id ? item.id : $0 }
+            } else {
+                changed.insert(item, at: changed.firstIndex { $0.date <= item.date } ?? changed.count)
+            }
+            restored.append(item)
+        }
+        forget(deletion)
+        items = changed
+        self.stack = stack
+        save()
+        for item in restored where item.kind == .image && item.ocrText == nil { recognizeText(in: item) }
+        return restored
+    }
+
+    /// Its files that weren't put back go for good.
+    private func forget(_ deletion: Deletion) {
+        for url in deletion.items.flatMap(files(of:)) {
+            try? FileManager.default.removeItem(at: deletedDir.appendingPathComponent(url.lastPathComponent))
+        }
+    }
+
+    private func forgetDeletions() {
+        deletions.removeAll()
+        try? FileManager.default.removeItem(at: deletedDir)
+    }
+
     public func clearHistory() {
+        forgetDeletions()
         let removed = items.filter { !$0.isKept }
         removed.forEach(deleteFiles)
         items.removeAll { !$0.isKept }
@@ -834,6 +927,12 @@ public final class ClipStore: ObservableObject {
         return [.rtf: data, .html: html].compactMapValues { $0 }
     }
 
+    /// Every file kept for a clip.
+    private func files(of item: ClipItem) -> [URL] {
+        [item.imageFile, item.spotlightBase].compactMap { $0 }.map(imageDir.appendingPathComponent(_:))
+            + [richURL(for: item), item.pasteboardFile.map(richDir.appendingPathComponent(_:))].compactMap { $0 }
+    }
+
     private func deleteFiles(of item: ClipItem) {
         if let name = item.imageFile {
             try? FileManager.default.removeItem(at: imageDir.appendingPathComponent(name))
@@ -893,8 +992,9 @@ public final class ClipStore: ObservableObject {
         ioQueue.asyncAfter(deadline: .now() + 0.4) { self.writeUnsaved() }
     }
 
-    /// Writes any pending changes now. Call before quitting.
+    /// Writes any pending changes now. Call before quitting: what was deleted can't be brought back after it.
     public func flush() {
+        forgetDeletions()
         ioQueue.sync { writeUnsaved() }
     }
 

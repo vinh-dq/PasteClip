@@ -185,6 +185,9 @@ final class ShelfState: ObservableObject {
     /// ✦ on the selected card says what it is. Settled when the shelf opens: the words going while
     /// it's open would slide the button beside it under the pointer.
     @Published var showsAIHint = false
+    /// How many clips were just deleted, while Undo is offered. Of its own, so only the hint redraws.
+    let deletedHint = ViewState(0)
+    var onUndoDelete: () -> Void = {}
     /// The card panel is up, about the selected clips.
     var panelOpen = false
     /// The card's translate button: an image is translated where its text is, anything else in the translation panel.
@@ -345,6 +348,7 @@ struct ShelfView: View {
     @StateObject private var editingBoard = ViewState<Pinboard?>(nil)
     /// The pinboard asked to be deleted, waiting for its confirmation.
     @StateObject private var deletingBoard = ViewState<Pinboard?>(nil)
+    @StateObject private var askHovering = ViewState(false)
     /// Tab a card is being dragged over: "history" or a pinboard id.
     @StateObject private var dropTarget = ViewState<String?>(nil)
 
@@ -354,13 +358,16 @@ struct ShelfView: View {
                 // Over the bar's end (its actions and the last tabs) rather than over the cards.
                 .overlay(alignment: .trailing) {
                     ShelfKeysHint(keys: state.heldKeys, selection: state.selectionModel,
-                                  translateKey: settings.translateHotKey?.display)
+                                  translateKey: settings.activeTranslateKey?.display)
                 }
             Group {
                 if state.composing {
                     ComposeView(state: state, store: store)
                 } else {
                     CardsRow(state: state, selection: state.selectionModel, store: store, settings: settings)
+                        .overlay(alignment: .bottom) {
+                            DeletedHint(count: state.deletedHint, selection: state.selectionModel, undo: { state.onUndoDelete() })
+                        }
                 }
             }
             .transition(.opacity)
@@ -369,6 +376,7 @@ struct ShelfView: View {
         .padding(.top, 12)
         .padding(.bottom, 14)
         .lightRim(cornerRadius: 26, tone: tone)
+        .background(ShelfTint())
         .background(GlassBackground(cornerRadius: 26).ignoresSafeArea())
         .clipShape(RoundedRectangle(cornerRadius: 26, style: .continuous))
         .glassEdge(cornerRadius: 26)
@@ -381,8 +389,8 @@ struct ShelfView: View {
 
     // MARK: - Top bar
 
-    /// Ask AI, images and search (with its filters) first, then the pinboard tabs, then actions, faint
-    /// until the pointer is over them.
+    /// Ask AI, images and search (with its filters) first, then the pinboard tabs, then actions, bare
+    /// symbols until the pointer is over them.
     private var topBar: some View {
         HStack(spacing: 8) {
             if settings.aiEnabled { chatsButton }
@@ -398,10 +406,12 @@ struct ShelfView: View {
                     .foregroundStyle(Color.accentColor)
                     .help("Paste stack")
             }
-            newBoardButton
-            shortcutsButton
-            appearanceButton
-            moreMenu
+            HStack(spacing: 2) {
+                newBoardButton
+                shortcutsButton
+                appearanceButton
+                moreMenu
+            }
         }
         .font(.system(size: 13))
         .frame(height: 32)
@@ -409,10 +419,15 @@ struct ShelfView: View {
 
     private var searchField: some View {
         HStack(spacing: 5) {
-            Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
-            TextField("Search", text: $state.query.text)
+            Image(systemName: "magnifyingglass").foregroundStyle(.quiet)
+            TextField("", text: $state.query.text)
                 .textFieldStyle(.plain)
                 .focused($searchFocused)
+                .accessibilityLabel("Search")
+                // The field's own prompt keeps the system's grey, too faint here, whatever colour it's given.
+                .overlay(alignment: .leading) {
+                    if state.query.text.isEmpty { Text("Search").foregroundStyle(.quiet).allowsHitTesting(false).accessibilityHidden(true) }
+                }
             if !state.query.text.isEmpty {
                 Button { state.query.text = "" } label: { Image(systemName: "xmark.circle.fill") }
                     .buttonStyle(.plain)
@@ -424,13 +439,13 @@ struct ShelfView: View {
         .padding(.trailing, 6)
         // Wider only once there's something to show, not on focus, so the tabs beside it stay put.
         .frame(width: !state.query.text.isEmpty || state.query.hasFilters ? 280 : 220, height: 32)
-        .glassCapsule()
+        .modifier(BarControl())
         .animation(.easeOut(duration: 0.15), value: state.query.text.isEmpty)
     }
 
     private var boardTabs: some View {
         ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 4) {
+            HStack(spacing: 2) {
                 tab(title: "History", icon: "clock.arrow.circlepath", color: nil, tint: .accentColor,
                     selected: state.query.pinboardID == nil, dropOnto: nil) {
                     state.select(board: nil)
@@ -461,6 +476,9 @@ struct ShelfView: View {
                     }
                 }
             }
+            // One track for all of them, which holds the picked one.
+            .padding(2)
+            .background(Capsule().fill(Color.white.opacity(colorScheme == .dark ? 0.07 : 0.3)))
         }
     }
 
@@ -497,18 +515,19 @@ struct ShelfView: View {
     private var chatsButton: some View {
         Button { state.onOpenChats(state.chosenItems) } label: {
             HStack(spacing: 6) {
-                AISymbol(size: 12.5)
+                AITwinkle(size: 12.5, hovering: askHovering.value, opened: state.opened)
                 Text("Ask AI").font(.system(size: 12.5, weight: .semibold))
                 if let key = settings.aiHotKey { KeyHint(keys: key.display) }
             }
             .padding(.horizontal, 12)
             .frame(height: 32)
             .contentShape(Capsule())
-            .aiRim(Capsule(), width: dropTarget.value == "ai" ? 2.5 : 0, glow: 0.38, tint: dropTarget.value == "ai" ? 0.3 : 0.14)
-            .glassCapsule()
+            .background(Capsule().fill(Color.brand.opacity(dropTarget.value == "ai" ? 0.24 : 0)))
+            .modifier(BarControl())
             .aiFlow(opened: state.opened)
         }
         .buttonStyle(.plain)
+        .onHover { askHovering.value = $0 }
         .scaleEffect(dropTarget.value == "ai" ? 1.08 : 1)
         .animation(.spring(response: 0.2, dampingFraction: 0.7), value: dropTarget.value == "ai")
         .help("Ask AI about the cards you chose, or anything\(settings.aiHotKey.map { " (\($0.display))" } ?? ""). Cards can be dropped here")
@@ -527,13 +546,11 @@ struct ShelfView: View {
             Image(systemName: "questionmark")
                 .font(.system(size: 12, weight: .semibold))
                 .frame(width: 30, height: 30)
-                .contentShape(Circle())
-                .glassCircle()
+                .modifier(BarControl(plain: true))
         }
         .buttonStyle(.plain)
-        .foregroundStyle(.secondary)
+        .foregroundStyle(.onGlass)
         .help("Shortcuts (?)")
-        .modifier(Faint())
     }
 
     /// Light ↔ dark for all of PasteClip, the other way from how it looks now.
@@ -542,24 +559,21 @@ struct ShelfView: View {
         return Button { settings.appearance = dark ? .light : .dark } label: {
             Image(systemName: dark ? "sun.max" : "moon")
                 .frame(width: 30, height: 30)
-                .contentShape(Circle())
-                .glassCircle()
+                .modifier(BarControl(plain: true))
         }
         .buttonStyle(.plain)
-        .foregroundStyle(.secondary)
+        .foregroundStyle(.onGlass)
         .help(dark ? "Light appearance" : "Dark appearance")
-        .modifier(Faint())
     }
 
     private var newBoardButton: some View {
         Button { newBoardShown.value = true } label: {
             Image(systemName: "plus")
                 .frame(width: 30, height: 30)
-                .contentShape(Circle())
-                .glassCircle()
+                .modifier(BarControl(plain: true))
         }
         .buttonStyle(.plain)
-        .foregroundStyle(.secondary)
+        .foregroundStyle(.onGlass)
         .help("New Pinboard")
         .popover(isPresented: $newBoardShown.value) {
             PinboardEditor(board: nil) { name, color in
@@ -568,7 +582,6 @@ struct ShelfView: View {
                 newBoardShown.value = false
             }
         }
-        .modifier(Faint())
     }
 
     /// A tab. Dropping a card on a pinboard tab moves the clip there; dropping it on History
@@ -581,16 +594,17 @@ struct ShelfView: View {
         return HStack(spacing: 6) {
             if let icon { Image(systemName: icon) }
             if let color {
-                // White on the tab's own fill, which is this colour.
-                Circle().fill(selected || targeted ? Color.white : color).frame(width: 10, height: 10)
-                    .overlay(Circle().strokeBorder(Color.primary.opacity(selected ? 0 : 0.12), lineWidth: 0.5))
+                // White while a card is over the tab, whose fill is this colour then.
+                Circle().fill(targeted ? Color.white : color).frame(width: 9, height: 9)
             }
             Text(title).lineLimit(1)
         }
         .padding(.horizontal, 13)
-        .frame(height: 30)
+        .frame(height: 28)
         .contentShape(Capsule())
-        .pickedCapsule(selected || targeted, tint: tint)
+        // Charcoal, as the filled buttons: a blue one drew the eye from the selected card, blue too.
+        .foregroundStyle(targeted ? .white : selected ? .onInk : .onGlass)
+        .background { if selected || targeted { Capsule().fill(targeted ? tint : .ink) } }
         .onTapGesture(perform: action)
         .fontWeight(selected ? .semibold : .regular)
         .scaleEffect(targeted ? 1.1 : 1)
@@ -635,20 +649,21 @@ struct ShelfView: View {
             if state.query.hasFilters {
                 Text(filterSummary)
                     .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(.white)
-                    .padding(.horizontal, 8)
-                    .frame(height: 22)
-                    .background(Capsule().fill(Color.accentColor))
+                    .foregroundStyle(.onInk)
             } else {
                 Image(systemName: "line.3.horizontal.decrease")
                     .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(.quiet)
                     .frame(width: 22, height: 22)
             }
         }
         .menuStyle(.borderlessButton)
         .menuIndicator(.hidden)
         .fixedSize()
+        // Outside: a menu's label is drawn without its padding and background, which left white words on white.
+        .padding(.horizontal, state.query.hasFilters ? 9 : 0)
+        .frame(height: 22)
+        .background { if state.query.hasFilters { Capsule().fill(.ink) } }
         .help("Filter by type, app or date")
     }
 
@@ -659,14 +674,13 @@ struct ShelfView: View {
             HStack(spacing: 6) {
                 Image(systemName: on ? "photo.fill" : "photo")
                 Text("Images").font(.system(size: 12.5, weight: .medium))
-                KeyHint(keys: "⌘I", onAccent: on)
+                KeyHint(keys: "⌘I", color: on ? .onInk.opacity(0.75) : .quiet)
             }
             .padding(.horizontal, 12)
             .frame(height: 32)
-            .foregroundStyle(on ? Color.white : Color.primary)
-            .contentShape(Capsule())
-            .background { if on { Capsule().fill(Color.accentColor).shadow(color: .accentColor.opacity(0.4), radius: 6, y: 2) } }
-            .modifier(GlassUnless(on: on))
+            .foregroundStyle(on ? Color.onInk : Color.primary)
+            .background { if on { Capsule().fill(.ink) } }
+            .modifier(BarControl(plain: on))
         }
         .buttonStyle(.plain)
         .animation(.easeOut(duration: 0.15), value: on)
@@ -685,7 +699,7 @@ struct ShelfView: View {
         Menu {
             Button("New Text Item") { state.startComposing() }
                 .keyboardShortcut("n")
-            Button(store.stackMode ? "Stop Paste Stack" : "Start Paste Stack") { store.stackMode.toggle() }
+            if settings.stackEnabled { Button(store.stackMode ? "Stop Paste Stack" : "Start Paste Stack") { store.stackMode.toggle() } }
             Divider()
             Button(store.paused ? "Resume Capturing" : "Pause Capturing") { store.paused.toggle() }
             Button("Settings…") { state.onOpenSettings() }
@@ -696,38 +710,15 @@ struct ShelfView: View {
         } label: {
             Image(systemName: "ellipsis").font(.system(size: 14, weight: .semibold))
                 .frame(width: 30, height: 30)
-                .glassCircle()
         }
         .menuStyle(.borderlessButton)
         .menuIndicator(.hidden)
         .fixedSize()
-        .foregroundStyle(.secondary)
-        .modifier(Faint())
+        .foregroundStyle(.onGlass)
+        // Outside: a menu's own label isn't told of the pointer.
+        .modifier(BarControl(plain: true))
     }
 
-}
-
-/// Quiet until the pointer is over it, for controls used now and then.
-private struct Faint: ViewModifier {
-    @StateObject private var hovering = ViewState(false)
-    @Environment(\.colorScheme) private var colorScheme
-
-    func body(content: Content) -> some View {
-        content
-            // On dark glass the same share all but vanished.
-            .opacity(hovering.value ? 1 : colorScheme == .dark ? 0.85 : 0.65)
-            .animation(.easeOut(duration: 0.15), value: hovering.value)
-            .onHover { hovering.value = $0 }
-    }
-}
-
-/// Glass behind a control unless it's on, when it has a fill of its own.
-private struct GlassUnless: ViewModifier {
-    let on: Bool
-
-    func body(content: Content) -> some View {
-        if on { content } else { content.glassCapsule() }
-    }
 }
 
 /// Writes a new text clip. It lands in the current pinboard when one is selected. Looks like the

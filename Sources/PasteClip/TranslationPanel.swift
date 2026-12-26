@@ -610,7 +610,7 @@ final class TranslationModel: ObservableObject {
     /// AI as another way to go when a service fails; nil when it's what failed, or there's none.
     var aiInstead: String? {
         guard settings.aiEnabled, access.canAsk, !usesAI else { return nil }
-        return access.usesKey() ? access.provider() : "Apple Intelligence"
+        return access.usesKey ? access.provider : "Apple Intelligence"
     }
 
     var service: TranslationService { settings.translationService }
@@ -626,7 +626,7 @@ final class TranslationModel: ObservableObject {
     /// Who translates, for the menu's label.
     var serviceName: String {
         if let maker = tuner.maker { return maker }
-        if usesAI { return access.usesKey() ? access.provider() : "Apple Intelligence" }
+        if usesAI { return access.usesKey ? access.provider : "Apple Intelligence" }
         let service = standIn ?? service
         return service == .apple ? "Apple" : service.title
     }
@@ -634,10 +634,10 @@ final class TranslationModel: ObservableObject {
     var aiName: String? { settings.aiEnabled && access.onDevice == .ready ? "Apple Intelligence" : nil }
     /// Whether `service` made the translation, picked in Settings or as the AI with the user's key.
     func isUsing(_ service: TranslationService) -> Bool {
-        usesAI ? access.usesKey() && access.keyService == service : self.service == service
+        usesAI ? access.usesKey && access.keyService == service : self.service == service
     }
     var asksConsent: Bool { phase == .needsConsent }
-    var consentService: String { access.provider() }
+    var consentService: String { access.provider }
 
     func agree() {
         access.allow()
@@ -645,7 +645,7 @@ final class TranslationModel: ObservableObject {
     }
 
     func useAppleAI() {
-        if access.usesKey() { access.choices.first { $0.id == "mac" }?.choose?() }
+        if access.usesKey { access.choices.first { $0.id == "mac" }?.choose?() }
         useAI()
     }
 
@@ -800,7 +800,7 @@ final class TranslationModel: ObservableObject {
         InterfaceTerms.language(of: text) ?? Translator.detectLanguage(text)
     }
 
-    private var cacheKey: String { "\(usesAI ? "ai " + access.provider() : service.rawValue)|\(target)|\(text)" }
+    private var cacheKey: String { "\(usesAI ? "ai " + access.provider : service.rawValue)|\(target)|\(text)" }
 
     private func run() {
         if let shown { previous = shown }
@@ -853,7 +853,7 @@ final class TranslationModel: ObservableObject {
 
     private func runAI() {
         appleConfiguration = nil
-        guard !access.needsConsent(prefersKey: false) else {
+        guard !access.needsConsent else {
             consentShown = Date()
             return phase = .needsConsent
         }
@@ -1476,7 +1476,7 @@ struct TranslationView: View {
                         Toggle(service.title, isOn: Binding(get: { model.isUsing(service) }, set: { _ in model.use(service) }))
                     }
                     if let ai = model.aiName {
-                        Toggle(ai, isOn: Binding(get: { model.usesAI && !tuner.access.usesKey() }, set: { _ in model.useAppleAI() }))
+                        Toggle(ai, isOn: Binding(get: { model.usesAI && !tuner.access.usesKey }, set: { _ in model.useAppleAI() }))
                     }
                 }
                 if settings.aiEnabled {

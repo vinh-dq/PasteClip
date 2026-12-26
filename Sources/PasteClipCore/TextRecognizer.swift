@@ -52,7 +52,7 @@ public enum TextRecognizer {
                 // preparing it took 44 s the first time after an install.
                 let done = DispatchSemaphore(value: 0)
                 Task.detached(priority: .utility) {
-                    _ = await layout(in: image)
+                    _ = await layout(in: image, languages: languages)
                     done.signal()
                 }
                 done.wait()
@@ -122,13 +122,13 @@ public enum TextRecognizer {
             } catch {
                 lock.withLock { failed = true }
             }
-            let lines = (observations ?? []).compactMap { observation -> Line? in
-                guard let candidate = observation.topCandidates(1).first else { return nil }
+            let lines = (observations ?? []).flatMap { observation -> [Line] in
+                guard let candidate = observation.topCandidates(1).first else { return [] }
                 var line = Line(text: candidate.string, box: observation.boundingBox, script: script,
                                 quad: [observation.topLeft, observation.topRight, observation.bottomRight, observation.bottomLeft],
                                 confidence: candidate.confidence, words: words(of: candidate, script: script))
                 if script == .latin { line.tidyLatin() }
-                return line
+                return script == .hanAndKana ? columns(of: line, candidate, in: image) : [line]
             }
             lock.withLock { passes[i] = lines }
         }
@@ -147,10 +147,14 @@ public enum TextRecognizer {
     /// at the bottom left), as macOS 26's document reader lays the page out: lines in different
     /// ones are never one paragraph, which keeps columns and cells apart. Empty before macOS 26
     /// or when it can't tell.
-    public static func layout(in image: CGImage) async -> [CGRect] {
-        guard #available(macOS 26, *),
-              let document = try? await RecognizeDocumentsRequest().perform(on: image).first?.document
-        else { return [] }
+    /// Told which `languages` to look for: left to find out by itself, it loads its models for other writing as soon as a pattern in
+    /// a photo looks like some, which took 48 s the first time after each install and held up all reading meanwhile.
+    public static func layout(in image: CGImage, languages: [String]) async -> [CGRect] {
+        guard #available(macOS 26, *) else { return [] }
+        var request = RecognizeDocumentsRequest()
+        request.textRecognitionOptions.automaticallyDetectLanguage = false
+        request.textRecognitionOptions.recognitionLanguages = (languages.isEmpty ? defaultLanguages : languages).map { Locale.Language(identifier: $0) }
+        guard let document = try? await request.perform(on: image).first?.document else { return [] }
         // Vision works out these parts on reading them, recursing deeply on a busy page, more
         // than a task's small stack holds (it crashed there): they're read on a thread with a
         // large one. A list item or a table cell counts as one region, without looking inside.
@@ -178,10 +182,10 @@ public enum TextRecognizer {
 
     /// `layout`, or nothing when it takes longer than `limit` (macOS preparing its model): the
     /// paragraphs are then told from the lines alone, rather than the image waiting for it.
-    public static func layout(in image: CGImage, within limit: Duration) async -> [CGRect] {
+    public static func layout(in image: CGImage, languages: [String], within limit: Duration) async -> [CGRect] {
         await withCheckedContinuation { done in
             let once = Once(done)
-            Task.detached(priority: .userInitiated) { once.resume(await layout(in: image)) }
+            Task.detached(priority: .userInitiated) { once.resume(await layout(in: image, languages: languages)) }
             Task.detached {
                 try? await Task.sleep(for: limit)
                 once.resume([])
@@ -242,6 +246,179 @@ public enum TextRecognizer {
         return context.makeImage() ?? image
     }
 
+    /// The lines of a picture and the parts it's laid out in, read at the size each reads best at.
+    public static func page(_ image: CGImage, languages: [String]) async -> (lines: [Line], regions: [CGRect]) {
+        async let layout = layout(in: image, languages: languages, within: .seconds(3))
+        let isSmall = max(image.width, image.height) < 1200
+        let lines = lines(in: isSmall ? upscaled(image, by: 2) : image, languages: languages)
+        let regions = await layout
+        return (lines.map { withoutButton(withoutBadge($0, in: image), in: image) } + columns(in: image, regions: regions, besides: lines, languages: languages), regions)
+    }
+
+    /// A line without the badge or icon in front of it: a letter in a filled box (P for parking) or a magnifying glass, read as the
+    /// first letter of what follows ("Pガスト", "Qブランド"). It isn't part of the words, and stays on the picture as it is.
+    static func withoutBadge(_ line: Line, in image: CGImage) -> Line {
+        let text = Array(line.text), width = CGFloat(image.width), height = CGFloat(image.height)
+        guard line.isHanOrKana, text.count >= 3, text[0].isASCII, text[0].isLetter || text[0].isNumber else { return line }
+        let rest = String(text[1...]).drop { $0 == " " }
+        guard rest.first?.unicodeScalars.allSatisfy({ (0x3040...0x30FF).contains($0.value) || (0x3400...0x9FFF).contains($0.value) }) == true else { return line }
+        let box = CGRect(x: line.box.minX * width, y: (1 - line.box.maxY) * height, width: line.box.width * width, height: line.box.height * height)
+            .insetBy(dx: -4, dy: 0).intersection(CGRect(x: 0, y: 0, width: width, height: height)).integral
+        let part = CGRect(x: box.minX, y: box.minY, width: min(box.width, box.height * 3), height: box.height)
+        guard box.height >= 10, let cut = image.cropping(to: part), let ink = ink(of: cut) else { return line }
+        let w = cut.width, h = cut.height
+        let filled = (0..<w).map { x in (0..<h).reduce(0) { $0 + (ink[$1 * w + x] ? 1 : 0) } }
+        guard let start = filled.firstIndex(where: { $0 > 0 }), let end = filled[start...].firstIndex(where: { $0 == 0 }),
+              let next = filled[end...].firstIndex(where: { $0 > 0 }) else { return line }
+        let size = CGFloat(end - start), tall = CGFloat(h), gap = CGFloat(next - end)
+        guard size > tall * 0.4, size < tall * 1.7 else { return line }
+        // Three quarters of a box are filled, the letter in it being another colour; an icon stands further off than letters do.
+        let share = CGFloat(filled[start..<end].reduce(0, +)) / (size * CGFloat(max(filled[start..<end].max() ?? 1, 1)))
+        guard share > 0.72 && gap > tall * 0.1 || gap > tall * 0.35 && "QOCo0".contains(text[0]) else { return line }
+        var line = line
+        let left = (part.minX + CGFloat(next) - 1) / width
+        line.text = String(rest)
+        line.lead = (part.minX + CGFloat(start)) / width
+        line.box = CGRect(x: left, y: line.box.minY, width: line.box.maxX - left, height: line.box.height)
+        if line.quad.count == 4 { line.quad[0].x = left; line.quad[3].x = left }
+        line.words = []
+        return line
+    }
+
+    /// A line without the button after it: “−” in a circle beside a number of articles (数量：), read as a dash or the character for one.
+    static func withoutButton(_ line: Line, in image: CGImage) -> Line {
+        let text = Array(line.text), width = CGFloat(image.width), height = CGFloat(image.height)
+        guard line.isHanOrKana, text.count >= 3, "一ー-−–—+＋".contains(text[text.count - 1]), let before = text.dropLast().last(where: { $0 != " " }), "：:".contains(before) else { return line }
+        let box = CGRect(x: line.box.minX * width, y: (1 - line.box.maxY) * height, width: line.box.width * width, height: line.box.height * height)
+            .intersection(CGRect(x: 0, y: 0, width: width, height: height)).integral
+        guard box.height >= 10, let cut = image.cropping(to: box), let ink = ink(of: cut) else { return line }
+        let w = cut.width, h = cut.height
+        let filled = (0..<w).map { x in (0..<h).contains { ink[$0 * w + x] } }
+        // The last thing on the line, and where the text before it ends.
+        guard let end = filled.lastIndex(of: true), let gap = filled[..<end].lastIndex(of: false), let last = filled[..<gap].lastIndex(of: true), end - gap > h / 3 else { return line }
+        var line = line
+        let right = (box.minX + CGFloat(last) + 1) / width
+        line.text = String(text.dropLast()).trimmingCharacters(in: .whitespaces)
+        line.box.size.width = right - line.box.minX
+        if line.quad.count == 4 { line.quad[1].x = right; line.quad[2].x = right }
+        line.words = []
+        return line
+    }
+
+    private static func shrunk(_ image: CGImage, by factor: CGFloat) -> CGImage {
+        let width = Int(CGFloat(image.width) * factor), height = Int(CGFloat(image.height) * factor)
+        guard factor < 1, width > 0, height > 0,
+              let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
+                                      space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+        else { return image }
+        context.interpolationQuality = .high
+        context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+        return context.makeImage() ?? image
+    }
+
+    /// Columns of Japanese and Chinese set downwards that the first reading missed: the layout shows a part with no text read in
+    /// it, whose ink stands in columns. Vision loses them in an enlarged picture, or among others, and finds them one at a time.
+    static func columns(in image: CGImage, regions: [CGRect], besides lines: [Line], languages: [String]) -> [Line] {
+        let asian = languages.filter { $0.hasPrefix("ja") || $0.hasPrefix("zh") }
+        let width = CGFloat(image.width), height = CGFloat(image.height)
+        guard !asian.isEmpty else { return [] }
+        var boxes: [CGRect] = []
+        for region in regions where region.height * height > 60 && !lines.contains(where: { region.contains(CGPoint(x: $0.box.midX, y: $0.box.midY)) }) {
+            let box = CGRect(x: region.minX * width, y: (1 - region.maxY) * height, width: region.width * width, height: region.height * height)
+                .insetBy(dx: -4, dy: -4).intersection(CGRect(x: 0, y: 0, width: width, height: height)).integral
+            guard let part = image.cropping(to: box) else { continue }
+            // Side by side regions can overlap by a column.
+            for column in standing(in: part).map({ $0.offsetBy(dx: box.minX, dy: box.minY) }) where !boxes.contains(where: { $0.minX < column.midX && $0.maxX > column.midX && $0.intersects(column) }) {
+                boxes.append(column)
+            }
+        }
+        boxes = Array(boxes.prefix(40))
+        // A column longer than about 200 pixels is often not seen at all, whatever its size: it's read in pieces of about nine
+        // characters, with each character about 16 pixels wide, where Vision is at its best (measured).
+        let pieces = boxes.indices.flatMap { i in Self.pieces(of: boxes[i], in: image).map { (i, $0) } }
+        var texts = [Line?](repeating: nil, count: pieces.count)
+        let lock = NSLock()
+        DispatchQueue.concurrentPerform(iterations: pieces.count) { k in
+            let piece = pieces[k].1
+            guard let part = image.cropping(to: piece.insetBy(dx: -4, dy: -2).intersection(CGRect(x: 0, y: 0, width: width, height: height)).integral) else { return }
+            var best: Line?
+            for size in [16, 13, 20, 10] as [CGFloat] {
+                let read = Self.lines(in: shrunk(part, by: size / piece.width), languages: asian).filter(\.isHanOrKana)
+                    .max { $0.text.count < $1.text.count }
+                if let read, read.text.count > best?.text.count ?? 0 { best = read }
+                // About as many characters as there's room for: else another size may see more.
+                if CGFloat(best?.text.count ?? 0) >= (piece.height / piece.width * 0.8).rounded(.down) { break }
+            }
+            lock.withLock { texts[k] = best }
+        }
+        return boxes.indices.compactMap { i in
+            let read = pieces.indices.filter { pieces[$0].0 == i }.compactMap { texts[$0] }
+            guard var line = read.first else { return nil }
+            line.text = read.map(\.downwards).joined()
+            guard line.text.count >= 2 else { return nil }
+            line.box = CGRect(x: boxes[i].minX / width, y: 1 - boxes[i].maxY / height, width: boxes[i].width / width, height: boxes[i].height / height)
+            (line.quad, line.words) = ([], [])
+            line.confidence = read.map(\.confidence).min() ?? 0
+            return line
+        }
+    }
+
+    /// A column cut between characters into pieces of about nine.
+    static func pieces(of column: CGRect, in image: CGImage) -> [CGRect] {
+        let count = Int((column.height / (column.width * 9.5)).rounded(.up))
+        guard count > 1, let part = image.cropping(to: column) else { return [column] }
+        let inked = inkedRows(in: part)
+        var cuts = [0]
+        for k in 1..<count {
+            let aim = inked.count * k / count, reach = Int(column.width * 1.2)
+            // The middle of the widest gap near where it should be.
+            var gaps: [ClosedRange<Int>] = []
+            for y in max(cuts.last! + 1, aim - reach)...min(inked.count - 1, aim + reach) where !inked[y] {
+                if let last = gaps.last, last.upperBound == y - 1 { gaps[gaps.count - 1] = last.lowerBound...y } else { gaps.append(y...y) }
+            }
+            guard let gap = gaps.max(by: { $0.count < $1.count }) else { continue }
+            cuts.append((gap.lowerBound + gap.upperBound) / 2)
+        }
+        cuts.append(inked.count)
+        return zip(cuts, cuts.dropFirst()).map { CGRect(x: column.minX, y: column.minY + CGFloat($0), width: column.width, height: CGFloat($1 - $0)) }
+    }
+
+    /// The columns of writing in a part of a picture, from its ink: runs of inked pixel columns, tall and about equally wide.
+    static func standing(in image: CGImage) -> [CGRect] {
+        let width = image.width, height = image.height
+        guard let ink = ink(of: image) else { return [] }
+        func isInk(_ x: Int, _ y: Int) -> Bool { ink[y * width + x] }
+        var runs: [ClosedRange<Int>] = []
+        for x in 0..<width where (0..<height).contains(where: { isInk(x, $0) }) {
+            if let last = runs.last, x - last.upperBound <= 2 { runs[runs.count - 1] = last.lowerBound...x } else { runs.append(x...x) }
+        }
+        let widths = runs.map(\.count).filter { $0 >= 6 }.sorted()
+        guard let usual = widths.last.map({ _ in widths[widths.count / 2] }), height > usual * 3 else { return [] }
+        return runs.filter { CGFloat($0.count) > CGFloat(usual) * 0.6 && CGFloat($0.count) < CGFloat(usual) * 1.8 }.compactMap { run in
+            let rows = (0..<height).filter { y in run.contains { isInk($0, y) } }
+            guard let top = rows.first, let bottom = rows.last, bottom - top > run.count * 3 / 2 else { return nil }
+            return CGRect(x: run.lowerBound, y: top, width: run.count, height: bottom - top + 1)
+        }
+    }
+
+    private static func inkedRows(in image: CGImage) -> [Bool] {
+        guard let ink = ink(of: image) else { return [] }
+        return (0..<image.height).map { y in ink[y * image.width..<(y + 1) * image.width].contains(true) }
+    }
+
+    /// Which pixels of a part of a picture differ from the shade most of it has, row by row from the top.
+    private static func ink(of image: CGImage) -> [Bool]? {
+        let width = image.width, height = image.height
+        guard width > 4, height > 4, let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width, space: CGColorSpaceCreateDeviceGray(),
+                                                             bitmapInfo: CGImageAlphaInfo.none.rawValue), let data = context.data else { return nil }
+        context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+        let pixels = UnsafeBufferPointer(start: data.assumingMemoryBound(to: UInt8.self), count: width * height)
+        var counts = [Int](repeating: 0, count: 256)
+        for p in pixels { counts[Int(p)] += 1 }
+        let ground = counts.indices.max { counts[$0] < counts[$1] }!
+        return pixels.map { abs(Int($0) - ground) > 70 }
+    }
+
     // MARK: - Merging passes
 
     /// A line of text and where it is, in Vision's coordinates (0…1, origin at the bottom left).
@@ -254,6 +431,9 @@ public enum TextRecognizer {
         public var quad: [CGPoint] = []
         /// How sure Vision is of the reading, 0–1.
         public var confidence: Float = 1
+
+        /// Where a badge in front of it begins, across the picture (0…1): the lines after it start there.
+        public var lead: CGFloat?
 
         /// Where the line's pieces sit along it: words for Latin writing, runs of the pass's own
         /// writing for the others. Lets a mixed line be put together piece by piece.
@@ -292,6 +472,9 @@ public enum TextRecognizer {
 
         /// Chinese or Japanese, which is written without spaces between words.
         public var isHanOrKana: Bool { script == .hanAndKana }
+
+        /// A column's text from the top: Vision reads one as a line turned a quarter to the left, from the bottom up.
+        var downwards: String { quad.count == 4 && quad[1].y > quad[0].y && box.height > box.width ? String(text.reversed()) : text }
     }
 
     struct Word: Equatable, Codable {
@@ -299,6 +482,82 @@ public enum TextRecognizer {
         var minX: CGFloat
         var maxX: CGFloat
         var midX: CGFloat { (minX + maxX) / 2 }
+    }
+
+    /// A line cut where there are wide gaps in it: the tabs of a page or the cells of a table, which Vision reads as one line when
+    /// Japanese or Chinese, written without spaces. A character beside a gap is given all of it as its width, whether the gap is before
+    /// or after it, which the ink tells.
+    private static func columns(of line: Line, _ candidate: VNRecognizedText, in image: CGImage) -> [Line] {
+        let text = candidate.string
+        guard text.count >= 4, line.box.width > line.box.height else { return [line] }
+        // Of a long line Vision doesn't know where every character is: it gives those an empty box in the corner.
+        let boxes = text.indices.map { i in (try? candidate.boundingBox(for: i..<text.index(after: i))?.boundingBox).flatMap { $0.width > 0 ? $0 : nil } }
+        let width = CGFloat(image.width), height = CGFloat(image.height)
+        func inked(_ from: CGFloat, _ to: CGFloat) -> [CGFloat] {
+            let strip = CGRect(x: from * width, y: (1 - line.box.maxY) * height, width: (to - from) * width, height: line.box.height * height).integral
+            guard strip.width > 0, let cut = image.cropping(to: strip), let ink = ink(of: cut) else { return [] }
+            let rows = cut.height / 5..<max(cut.height * 4 / 5, cut.height / 5 + 1)
+            return (0..<cut.width).filter { x in rows.contains { ink[$0 * cut.width + x] } }.map { (strip.minX + CGFloat($0)) / width }
+        }
+        let cuts = gaps(in: Array(text), at: boxes.map { $0.map { ($0.minX, $0.maxX) } }, inked: inked)
+        guard !cuts.isEmpty else { return [line] }
+        let places = Array(text.indices)
+        var parts: [Line] = [], start = 0
+        for end in cuts.map(\.after) + [text.count - 1] {
+            let range = places[start]..<text.index(after: places[end])
+            let known = (start...end).compactMap { boxes[$0] }
+            let right = cuts.first { $0.after == end }?.right, last = parts.last?.box.maxX ?? line.box.minX
+            start = end + 1
+            var pieces = [(range: range, left: known.map(\.minX).min() ?? 0, right: right ?? known.map(\.maxX).max() ?? 0)]
+            if known.isEmpty {
+                // Then it's what is written between the parts before and after it.
+                let next = boxes[start...].compactMap { $0 }.first?.minX ?? line.box.maxX, margin = line.box.height * height / width * 0.3
+                let ink = inked(last + margin, next - margin)
+                guard let first = ink.first, let end = ink.last, end > first else { continue }
+                pieces = [(range, first, end)]
+                // Several labels, when as many pieces of ink stand well apart as there are words.
+                let words = text[range].split(separator: " "), apart = zip(ink, ink.dropFirst()).filter { $1 - $0 > line.box.height * height / width }
+                if words.count > 1, apart.count == words.count - 1 {
+                    pieces = words.indices.map { (words[$0].startIndex..<words[$0].endIndex, $0 == 0 ? first : apart[$0 - 1].1, $0 == words.count - 1 ? end : apart[$0].0) }
+                }
+            }
+            for (range, left, far) in pieces {
+                var part = line
+                part.text = String(text[range]).trimmingCharacters(in: .whitespaces)
+                part.box = CGRect(x: left, y: line.box.minY, width: max(far - left, 0.0001), height: line.box.height)
+                if line.quad.count == 4 {
+                    // Along the line's own slope.
+                    func along(_ a: CGPoint, _ b: CGPoint, _ x: CGFloat) -> CGPoint { CGPoint(x: x, y: a.y + (b.y - a.y) * (b.x > a.x ? (x - a.x) / (b.x - a.x) : 0)) }
+                    part.quad = [along(line.quad[0], line.quad[1], part.box.minX), along(line.quad[0], line.quad[1], part.box.maxX), along(line.quad[3], line.quad[2], part.box.maxX), along(line.quad[3], line.quad[2], part.box.minX)]
+                }
+                part.words = runs(of: line.script, in: String(text[range])).compactMap { run in
+                    let sub = String(text[range]), from = text.index(range.lowerBound, offsetBy: sub.distance(from: sub.startIndex, to: run.lowerBound)), to = text.index(from, offsetBy: sub.distance(from: run.lowerBound, to: run.upperBound))
+                    guard let box = try? candidate.boundingBox(for: from..<to)?.boundingBox else { return nil }
+                    return Word(text: String(sub[run]), minX: box.minX, maxX: min(box.maxX, part.box.maxX))
+                }
+                if !part.text.isEmpty { parts.append(part) }
+            }
+        }
+        // Single characters far apart are a logo's lettering, not a row of labels.
+        return parts.filter { $0.text.count == 1 }.count > 1 ? [line] : parts
+    }
+
+    /// After which characters a line has a gap of more than a character and a half, and where the character itself ends. `inked`
+    /// says where between two places there is ink.
+    static func gaps(in text: [Character], at places: [(CGFloat, CGFloat)?], inked: (CGFloat, CGFloat) -> [CGFloat]) -> [(after: Int, right: CGFloat)] {
+        func isWide(_ i: Int) -> Bool { text[i].unicodeScalars.allSatisfy(Script.hanAndKana.contains) }
+        let wide = text.indices.compactMap { i in isWide(i) ? places[i].map { $0.1 - $0.0 } : nil }.sorted()
+        guard wide.count >= 3 else { return [] }
+        let usual = wide[(wide.count - 1) / 2]
+        var found: [(after: Int, right: CGFloat)] = []
+        for i in text.indices {
+            guard let place = places[i], !text[i].isWhitespace, place.1 - place.0 > usual * 1.9 else { continue }
+            let ink = inked(place.0, place.1)
+            guard let first = ink.first, let last = ink.last else { continue }
+            if place.1 - last > usual * 1.2, i < text.count - 1 { found.append((i, last)) }
+            if first - place.0 > usual * 1.2, i > 0, let before = places[..<i].last(where: { $0 != nil }) ?? nil, found.last?.after != i - 1 { found.append((i - 1, before.1)) }
+        }
+        return found.sorted { $0.after < $1.after }
     }
 
     /// The pieces of `candidate` with their horizontal extent: space-separated words for Latin
@@ -420,10 +679,11 @@ public enum TextRecognizer {
         else { return [] }
         var result = passes[baseIndex]
         for (i, pass) in passes.enumerated() where i != baseIndex {
+            result = result.flatMap { parted($0, beside: pass) }
             for line in pass where line.script != .latin {
                 let share = line.script.share(of: line.text)
                 guard share > 0 else { continue }
-                let overlapping = result.indices.filter { overlaps(result[$0].box, line.box) }
+                let overlapping = result.indices.filter { overlaps(result[$0].box, line.box) && (isTurned(result[$0]) == isTurned(line) || result[$0].script != .latin) }
                 // A line another pass read in its own writing stays unless this pass reads more of it.
                 if overlapping.contains(where: { result[$0].script != .latin && result[$0].script.share(of: result[$0].text) >= share }) {
                     continue
@@ -442,7 +702,13 @@ public enum TextRecognizer {
                     merged.words = []
                     merged.text = restoringAccents(in: line.text, from: latinLines.map(\.text).joined(separator: " "))
                 }
-                merged.box = overlapping.reduce(line.box) { $0.union(result[$1].box) }
+                // As far as both see it, but not over what this pass read beside it: the next tab of a menu.
+                if needsLatinPass(line, latinLines) || line.script != .hanAndKana {
+                    let whole = overlapping.reduce(line.box) { $0.union(result[$1].box) }
+                    let beside = pass.filter { $0.box != line.box && overlaps($0.box, whole) && !overlaps($0.box, line.box) }
+                    let left = beside.map(\.box.maxX).filter { $0 <= line.box.minX }.max() ?? whole.minX, right = beside.map(\.box.minX).filter { $0 >= line.box.maxX }.min() ?? whole.maxX
+                    merged.box = CGRect(x: max(left, whole.minX), y: whole.minY, width: min(right, whole.maxX) - max(left, whole.minX), height: whole.height)
+                }
                 // The corners stay this pass's own: which way the line runs (bottom up for a
                 // column of vertical writing) is what they tell.
                 for j in overlapping.reversed() { result.remove(at: j) }
@@ -450,6 +716,36 @@ public enum TextRecognizer {
             }
         }
         return result
+    }
+
+    /// Whether a line runs at a slant, such as a ribbon across the corner of a page: its box covers much that isn't its own.
+    private static func isTurned(_ line: Line) -> Bool {
+        guard line.quad.count == 4, line.quad[1].x > line.quad[0].x else { return false }
+        return abs(line.quad[1].y - line.quad[0].y) > line.box.height * 0.35
+    }
+
+    /// A line of the Latin pass that runs over several lines of another one, a part for each of them.
+    private static func parted(_ line: Line, beside others: [Line]) -> [Line] {
+        guard line.script == .latin, !line.words.isEmpty, !isTurned(line) else { return [line] }
+        let beside = others.filter { $0.script != .latin && overlaps($0.box, line.box) && !isTurned($0) }
+        guard beside.count > 1 else { return [line] }
+        func distance(_ word: Word, _ other: Line) -> CGFloat { max(other.box.minX - word.midX, word.midX - other.box.maxX, 0) }
+        return beside.indices.compactMap { i in
+            let words = line.words.filter { word in beside.indices.min { distance(word, beside[$0]) < distance(word, beside[$1]) } == i }
+            guard let left = words.map(\.minX).min(), let right = words.map(\.maxX).max() else { return nil }
+            var part = line
+            (part.words, part.text, part.quad) = (words, words.map(\.text).joined(separator: " "), [])
+            part.box = CGRect(x: left, y: line.box.minY, width: right - left, height: line.box.height)
+            return part
+        }
+    }
+
+    /// What the Latin pass makes of characters it doesn't know: digits and letters in one ("3999F7" for 3999円), letters of other
+    /// writing ("4,03ЗГІ"), odd signs ("Áù฿}").
+    private static func isGarbled(_ word: String) -> Bool {
+        word.contains { c in
+            c.isLetter && !c.unicodeScalars.allSatisfy(Script.latin.contains) || !c.isLetter && !c.isNumber && !".,-–—/()[]'’\"“”&:;%!?+#@*_=|°$€£¥•·~<>".contains(c)
+        } || word.range(of: #"\d[\p{Lu}\]}]+\d?|[)\]}]\p{L}|\p{L}[\]}]\)"#, options: .regularExpression) != nil && word.filter(\.isNumber).count > word.filter(\.isLetter).count
     }
 
     /// Whether the Latin pass has something `line` (read by a Chinese or Japanese pass) lacks: a
@@ -460,7 +756,7 @@ public enum TextRecognizer {
         return latin.flatMap(\.words).contains { word in
             guard !line.words.contains(where: { word.midX > $0.minX - 0.001 && word.midX < $0.maxX + 0.001 }) else { return false }
             let letters = word.text.filter(\.isLetter)
-            guard letters.count >= 2 else { return false }
+            guard letters.count >= 2, !isGarbled(word.text) else { return false }
             return letters.contains { !$0.isASCII } || !own.contains(folded(letters))
         }
     }

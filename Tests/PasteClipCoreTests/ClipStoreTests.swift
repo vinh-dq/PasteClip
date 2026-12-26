@@ -539,6 +539,17 @@ private func ops(in contents: [[String: Data]]?) throws -> [[String: Any]] {
     #expect(q.matches(item))
 }
 
+@Test func searchTakesDForTheVietnameseLetterToo() {
+    let item = ClipItem(kind: .text, text: "Đang kiểm tra đơn hàng ở Đà Nẵng, deadline thứ Hai")
+    var q = ClipQuery()
+    for words in ["dang", "don hang", "da nang", "Đà Nẵng", "đơn", "DON", "kiem", "deadline", "đeadline"] {
+        q.text = words
+        #expect(q.matches(item), "\(words)")
+    }
+    q.text = "dong"
+    #expect(!q.matches(item))
+}
+
 @Test func queryFiltersByTypeAppDateAndBoard() {
     let board = UUID()
     var a = ClipItem(kind: .link, text: "https://a.com", sourceBundleID: "com.apple.Safari")
@@ -682,14 +693,14 @@ private func ops(in contents: [[String: Data]]?) throws -> [[String: Any]] {
     #expect(pb.string(forType: .string) == "one\ntext in image")
 }
 
-/// Chats take one picture from a ⌘V, so each goes by itself, and what's between them in its place.
-@Test func picturesArePastedOneAfterAnother() throws {
+/// Pictures next to each other go in one ⌘V, and the texts around them in their place.
+@Test func aMixOfTextsAndPicturesIsPastedInParts() throws {
     let (store, pb, _) = makeStore()
     let png = try #require(Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="))
     let first = try #require(store.addImage(png)), second = try #require(store.addImage(png))
     let one = ClipItem(kind: .text, text: "one"), two = ClipItem(kind: .text, text: "two")
     let steps = ClipStore.pasteSteps([one, two, first, second, one])
-    #expect(steps.map { $0.map(\.id) } == [[one.id, two.id], [first.id], [second.id], [one.id]])
+    #expect(steps.map { $0.map(\.id) } == [[one.id, two.id], [first.id, second.id], [one.id]])
     // Texts alone, or files alone, still go in one.
     #expect(ClipStore.pasteSteps([one, two]).count == 1)
     #expect(ClipStore.pasteSteps([ClipItem(kind: .file, filePaths: ["/a.pdf"]), ClipItem(kind: .file, filePaths: ["/b.pdf"])]).count == 1)
@@ -699,7 +710,7 @@ private func ops(in contents: [[String: Data]]?) throws -> [[String: Any]] {
 
     // As a picture pasted alone: no file beside it, and the history stays in its order.
     let order = store.items.map(\.id)
-    store.putOnPasteboard(steps[1])
+    store.putOnPasteboard([first])
     #expect(pb.pasteboardItems?.count == 1)
     #expect(pb.data(forType: .png) == png)
     #expect(pb.string(forType: .fileURL) == nil)
@@ -721,6 +732,51 @@ private func ops(in contents: [[String: Data]]?) throws -> [[String: Any]] {
     store.delete([store.items[0], store.items[2]])
     #expect(store.items.map(\.text) == ["c", "a"])
     #expect(store.stack.isEmpty)
+}
+
+@Test func aDeletedClipComesBackWhereItWas() throws {
+    let (store, _, dir) = makeStore()
+    let board = store.createPinboard(name: "Work", colorIndex: 0)
+    store.insert(ClipItem(kind: .text, text: "a"))
+    let png = try #require(NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 4, pixelsHigh: 4, bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true,
+                                            isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)?.representation(using: .png, properties: [:]))
+    let picture = try #require(store.addImage(png, title: "Chart"))
+    store.setPinboard(picture, board)
+    store.insert(ClipItem(kind: .text, text: "b"))
+    store.stackMode = true
+    store.addToStack(store.items[2])
+    store.addToStack(store.items[1])
+    let before = store.items, stack = store.stack, file = try #require(store.imageURL(for: picture))
+
+    store.deleteForNow([before[0]])
+    store.deleteForNow([before[1], before[2]])
+    #expect(store.items.isEmpty && store.stack.isEmpty && !FileManager.default.fileExists(atPath: file.path))
+    // The last deleted come back first.
+    #expect(store.undoDelete().map(\.id) == [before[1].id, before[2].id])
+    #expect(store.canUndoDelete)
+    store.undoDelete()
+    #expect(store.items == before && store.stack == stack && FileManager.default.fileExists(atPath: file.path))
+    #expect(!store.canUndoDelete && store.undoDelete().isEmpty)
+
+    // Quitting ends it, and leaves no file behind.
+    store.deleteForNow([before[1]])
+    store.flush()
+    #expect(!store.canUndoDelete && !FileManager.default.fileExists(atPath: dir.appendingPathComponent("deleted").path))
+}
+
+@Test func undoingADeletionOfAClipCopiedAgainKeepsOne() {
+    let (store, _, _) = makeStore()
+    store.insert(ClipItem(kind: .text, text: "a"))
+    store.setTitle(store.items[0], "Mine")
+    let old = store.items[0].id
+    store.deleteForNow([store.items[0]])
+    store.insert(ClipItem(kind: .text, text: "a"))
+    store.undoDelete()
+    #expect(store.items.map(\.id) == [old] && store.items[0].title == "Mine")
+    // Cleared history doesn't come back.
+    store.deleteForNow([store.items[0]])
+    store.clearHistory()
+    #expect(!store.canUndoDelete)
 }
 
 @Test func anUnreadableClipDoesNotLoseTheHistory() throws {
@@ -880,4 +936,75 @@ private func copyFiles(_ names: [String], to pb: NSPasteboard, store: ClipStore)
     watching.cancel()
     #expect(missing == 0)
     #expect(store.items.map(\.text) == ["first", "second"])
+}
+
+@Test @MainActor func anAnswerKeepsItsLookOnTheWayToAnotherApp() throws {
+    let (store, pb, _) = makeStore()
+    let copy = AnswerCopy("The gist.\n- **Rent:** four\n\n| A | B |\n|---|---|\n| 1 | 2 |", markdown: true)
+    let clip = try #require(store.addText(copy.plain, source: "AI", html: copy.html))
+    store.copyToPasteboard(clip)
+    let html = try #require(pb.data(forType: .html))
+    #expect(pb.string(forType: .string) == copy.plain && html == Data((copy.html ?? "").utf8) && clip.hasFormatting)
+    // As TextEdit, Mail or Pages read it.
+    let read = try #require(NSAttributedString(html: html, documentAttributes: nil))
+    let rent = (read.string as NSString).range(of: "Rent:")
+    let font = try #require(read.attribute(.font, at: rent.location, effectiveRange: nil) as? NSFont)
+    let cell = (read.string as NSString).range(of: "2")
+    let style = try #require(read.attribute(.paragraphStyle, at: cell.location, effectiveRange: nil) as? NSParagraphStyle)
+    #expect(font.fontDescriptor.symbolicTraits.contains(.bold) && style.textBlocks.first is NSTextTableBlock)
+    // Pasted as plain text, only its words.
+    store.copyToPasteboard(clip, plainText: true)
+    #expect(pb.data(forType: .html) == nil)
+    store.copyWithoutSaving("words")
+    #expect(pb.data(forType: .html) == nil && pb.string(forType: .string) == "words")
+}
+
+@Test func severalPicturesGoTogetherAsFiles() throws {
+    let (store, pb, _) = makeStore()
+    let png = try #require(NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 4, pixelsHigh: 4, bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true,
+                                            isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)?.representation(using: .png, properties: [:]))
+    let a = try #require(store.addImage(png)), b = try #require(store.addImage(png)), words = try #require(store.addText("between"))
+    #expect(ClipStore.pasteSteps([a, b, a]).map(\.count) == [3])
+    #expect(ClipStore.pasteSteps([a, b, words, a]).map(\.count) == [2, 1, 1])
+    // The same whether pasted (Return) or copied (⌘C), also when plain text finds no words in them.
+    store.copyToPasteboard([a, b], plainText: true)
+    #expect(pb.pasteboardItems?.count == 2 && pb.types?.contains(.png) == false)
+    store.copyToPasteboard([a, b])
+    let urls = pb.readObjects(forClasses: [NSURL.self]) as? [URL]
+    #expect(urls?.map(\.lastPathComponent) == [a.imageFile, b.imageFile].compactMap { $0 } && pb.types?.contains(.png) == false && pb.types?.contains(.tiff) == false)
+    // One alone stays a picture.
+    store.putOnPasteboard([a])
+    #expect(pb.types?.contains(.png) == true)
+    // None of it is captured as a new clip.
+    let count = store.items.count
+    store.poll()
+    #expect(store.items.count == count)
+}
+
+/// Everything is on to start with; what is turned off has no shortcut, and has it back when it's turned on again.
+@Test func featuresCanBeTurnedOff() {
+    let defaults = Scratch.defaults(), settings = AppSettings(defaults: defaults)
+    #expect(settings.stackEnabled && settings.captureEnabled && settings.floatEnabled && settings.translationEnabled && settings.aiEnabled && settings.timerEnabled && settings.notesEnabled)
+    #expect(settings.activeTranslateScreenKey == .translateScreen && settings.activeFloatKey == .floatImage)
+    settings.screenshotAction = .float
+    settings.translationEnabled = false
+    settings.floatEnabled = false
+    #expect(settings.activeTranslateKey == nil && settings.activeTranslateScreenKey == nil && settings.activeFloatKey == nil && settings.activeCaptureKey == .captureArea)
+    #expect(settings.activeScreenshotAction == .offer && settings.screenshotAction == .float)
+    let again = AppSettings(defaults: defaults)
+    #expect(!again.translationEnabled && !again.floatEnabled && again.captureEnabled)
+    again.translationEnabled = true
+    #expect(again.activeTranslateKey == .translate)
+    again.captureEnabled = false
+    #expect(again.activeCaptureKey == nil && again.activeCaptureTextKey == nil && again.activeTranslateScreenKey == nil)
+}
+
+/// New here: one shortcut for the screen. Who used the others before keeps them.
+@Test func aNewUserHasOneShortcutForTheScreen() {
+    let defaults = Scratch.defaults(), settings = AppSettings(defaults: defaults)
+    #expect(settings.retentionWasUnset)
+    settings.startFresh()
+    let again = AppSettings(defaults: defaults)
+    #expect(again.captureTextHotKey == nil && again.translateScreenHotKey == nil && again.screenshotHotKey == .captureArea && !again.retentionWasUnset)
+    #expect(AppSettings(defaults: Scratch.defaults()).captureTextHotKey == .captureText)
 }

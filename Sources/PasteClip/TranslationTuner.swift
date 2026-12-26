@@ -18,9 +18,8 @@ final class TranslationTuner: ObservableObject {
     }
 
     static let chips: [Ask] = [
-        Ask(title: "More natural", kind: .change("Make the text sound natural, the way a native speaker would write it, with the same meaning.")),
+        Ask(title: AIRefinement.natural.title, kind: .change("Make the text sound natural, the way a native speaker would write it, with the same meaning.")),
         Ask(title: AIRefinement.shorter.title, kind: .change(AIRefinement.shorter.request)),
-        Ask(title: AIRefinement.formal.title, kind: .change(AIRefinement.formal.request)),
         Ask(title: "Explain", kind: .question("What does this say, and what is its tone? Explain any difficult word.")),
     ]
 
@@ -48,7 +47,6 @@ final class TranslationTuner: ObservableObject {
     var original = ""
     var target = ""
     private var last: Ask?
-    private var prefersKey = false
     private var task: Task<Void, Never>?
 
     init(access: AIAccess) { self.access = access }
@@ -56,13 +54,7 @@ final class TranslationTuner: ObservableObject {
     /// The version shown, which Copy and Paste take.
     var current: String? { versions.indices.contains(index) ? versions[index] : nil }
     var maker: String? { makers.indices.contains(index) ? makers[index] : nil }
-    var source: String { access.provider(prefersKey: prefersKey) }
-
-    /// A failed answer from this Mac can be tried with the key, unless the user said this Mac only.
-    var offersKey: TranslationService? {
-        guard failure != nil, access.settings.aiProvider == .automatic, !access.usesKey(prefersKey: prefersKey) else { return nil }
-        return access.keyService
-    }
+    var source: String { access.provider }
 
     /// A new translation: what was made of the one before goes.
     func begin(_ translation: String?, original: String, target: String) {
@@ -73,7 +65,6 @@ final class TranslationTuner: ObservableObject {
         note = nil
         failure = nil
         asksConsent = false
-        prefersKey = false
         self.original = original
         self.target = target
     }
@@ -132,10 +123,7 @@ final class TranslationTuner: ObservableObject {
         run()
     }
 
-    func retry(withKey: Bool = false) {
-        if withKey { prefersKey = true }
-        run()
-    }
+    func retry() { run() }
 
     func agree() {
         access.allow()
@@ -143,27 +131,24 @@ final class TranslationTuner: ObservableObject {
         run()
     }
 
-    func decline() {
-        asksConsent = false
-        prefersKey = false
-    }
+    func decline() { asksConsent = false }
 
     private func run() {
         guard let ask = last, let text = current else { return }
         failure = nil
         note = nil
-        guard !access.needsConsent(prefersKey: prefersKey) else {
+        guard !access.needsConsent else {
             consentShown = Date()
             asksConsent = true
             return
         }
         let engine: AIConversation.Engine
-        switch access.engine(prefersKey: prefersKey) {
+        switch access.engine() {
         case .success(let ready): engine = ready
         case .failure(let problem): return failure = problem.localizedDescription
         }
         working = true
-        let maker = access.usesKey(prefersKey: prefersKey) ? "Changed by \(source)" : "Changed by AI on this Mac"
+        let maker = access.usesKey ? "Changed by \(source)" : "Changed by AI on this Mac"
         let original = original, target = target
         task = Task { @MainActor [weak self] in
             do {
@@ -253,7 +238,6 @@ struct TranslationTunerView: View {
                             .fixedSize(horizontal: false, vertical: true)
                         HStack(spacing: 5) {
                             CapsuleButton(title: "Try Again") { tuner.retry() }
-                            if let service = tuner.offersKey { CapsuleButton(title: "Use \(service.title)") { tuner.retry(withKey: true) } }
                         }
                     }
                     .padding(.horizontal, 8)

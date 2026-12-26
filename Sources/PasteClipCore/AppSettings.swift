@@ -32,17 +32,19 @@ public struct KeyCombo: Codable, Equatable {
     public static let nextPinboard = KeyCombo(keyCode: 124, modifiers: command, keyName: "→")
     public static let previousPinboard = KeyCombo(keyCode: 123, modifiers: command, keyName: "←")
     // 2 = 19. ⇧⌘3, 4 and 5 are the system's screenshot shortcuts. ⇧⌘2 translates an area of the
-    // screen; copying its text is ⌥` (` = 50), beside ⌥Space for AI, which it was until 2.1.
+    // screen; copying its text is ⌥` (` = 50), beside ⌥Space, which it was until 2.1.
     public static let captureText = KeyCombo(keyCode: 50, modifiers: option, keyName: "`")
     public static let translateScreen = KeyCombo(keyCode: 19, modifiers: command | shift, keyName: "2")
-    // Space = 49.
-    public static let translate = KeyCombo(keyCode: 49, modifiers: control, keyName: "Space")
+    // Space = 49. Translating was ⌃Space and AI ⌥Space until 2.3.
+    static let optionSpace = KeyCombo(keyCode: 49, modifiers: option, keyName: "Space")
+    static let controlSpace = KeyCombo(keyCode: 49, modifiers: control, keyName: "Space")
+    public static let translate = optionSpace
     // 1 = 18, next to ⇧⌘2 for text.
     public static let captureArea = KeyCombo(keyCode: 18, modifiers: command | shift, keyName: "1")
     // F = 3. Floats the latest image, or the ones selected in the shelf. It was ⌥⌘P before.
     public static let floatImage = KeyCombo(keyCode: 3, modifiers: control, keyName: "F")
-    // Two keys, like ⌃V and ⌃Space, as it's used often. It was ⌃⇧A.
-    public static let askAI = KeyCombo(keyCode: 49, modifiers: option, keyName: "Space")
+    // Two keys, like ⌃V and ⌥Space, as it's used often. It was ⌃⇧A at first.
+    public static let askAI = controlSpace
     static let firstAskAI = KeyCombo(keyCode: 0, modifiers: control | shift, keyName: "A")
     // T = 17
     public static let newTimer = KeyCombo(keyCode: 17, modifiers: option | command, keyName: "T")
@@ -283,6 +285,12 @@ public final class AppSettings: ObservableObject {
     @Published public var aiEnabled: Bool { didSet { defaults.set(aiEnabled, forKey: "aiEnabled") } }
     /// Asks AI about the text selected in the front app.
     @Published public var aiHotKey: KeyCombo? { didSet { store(aiHotKey, "aiHotKey") } }
+    /// Straight to changing the selected text. None by default: the AI shortcut pressed twice does it.
+    @Published public var editHotKey: KeyCombo? { didSet { store(editHotKey, "editHotKey") } }
+    /// How the user writes, in their own words. Empty for none.
+    @Published public var writingStyle: String { didSet { defaults.set(writingStyle, forKey: "aiWritingStyle") } }
+    /// The change made to a text last, offered first the next time.
+    @Published public var lastEdit: TextEdit { didSet { lastEdit.id.map { defaults.set($0, forKey: "aiLastEdit") } } }
     @Published public var aiProvider: AIProvider { didSet { defaults.set(aiProvider.rawValue, forKey: "aiProvider") } }
     /// The service whose key AI uses; nil for the first one with a key.
     @Published public var aiService: TranslationService? { didSet { defaults.set(aiService?.rawValue, forKey: "aiService") } }
@@ -308,6 +316,8 @@ public final class AppSettings: ObservableObject {
     @Published public var aiPrompts: [AIPrompt] {
         didSet { defaults.set(try? JSONEncoder().encode(aiPrompts), forKey: "aiPrompts") }
     }
+    /// How large the words of a chat are; ⌘+, ⌘− and ⌘0 in the AI window.
+    @Published public var aiTextSize: AITextSize { didSet { defaults.set(aiTextSize.rawValue, forKey: "aiTextSize") } }
     /// Services the user agreed to send clips to, by raw value. Asked once for each.
     @Published public var aiAllowed: [String] { didSet { defaults.set(aiAllowed, forKey: "aiAllowed") } }
     /// Where the answer window was left: x, y, width, height on screen; empty until it's moved or resized.
@@ -359,7 +369,36 @@ public final class AppSettings: ObservableObject {
     @Published public var notesMarkdown: Bool { didSet { defaults.set(notesMarkdown, forKey: "notesMarkdown") } }
     @Published public var newNoteHotKey: KeyCombo? { didSet { store(newNoteHotKey, "newNoteHotKey") } }
     @Published public var allNotesHotKey: KeyCombo? { didSet { store(allNotesHotKey, "allNotesHotKey") } }
+    /// Who translates the text in pictures; nil for whoever does it best (see `PicturePlan`).
+    @Published public var pictureService: TranslationService? { didSet { defaults.set(pictureService?.rawValue, forKey: "pictureService") } }
     @Published public var archivedNotesHotKey: KeyCombo? { didSet { store(archivedNotesHotKey, "archivedNotesHotKey") } }
+
+    // MARK: What is on
+
+    /// Each part of the app can be turned off on the Features page: its buttons, menu items and shortcuts go away then,
+    /// what was made with it stays. All are on to start with, so that they're found.
+    @Published public var stackEnabled: Bool { didSet { defaults.set(stackEnabled, forKey: "stackEnabled") } }
+    @Published public var captureEnabled: Bool { didSet { defaults.set(captureEnabled, forKey: "captureEnabled") } }
+    @Published public var floatEnabled: Bool { didSet { defaults.set(floatEnabled, forKey: "floatEnabled") } }
+    @Published public var translationEnabled: Bool { didSet { defaults.set(translationEnabled, forKey: "translationEnabled") } }
+
+    /// The shortcuts as they work now: none for what is turned off.
+    public var activeFloatKey: KeyCombo? { floatEnabled ? floatImageKey : nil }
+    public var activeTranslateKey: KeyCombo? { translationEnabled ? translateHotKey : nil }
+    public var activeTranslateScreenKey: KeyCombo? { captureEnabled && translationEnabled ? translateScreenHotKey : nil }
+    public var activeCaptureKey: KeyCombo? { captureEnabled ? screenshotHotKey : nil }
+    public var activeCaptureTextKey: KeyCombo? { captureEnabled ? captureTextHotKey : nil }
+
+    /// What happens after a screenshot; floating it only while that is on.
+    public var activeScreenshotAction: ScreenshotAction { screenshotAction == .float && !floatEnabled ? .offer : screenshotAction }
+
+    /// For who opens PasteClip for the first time. One shortcut takes anything from the screen, and the card after it copies
+    /// its text or translates it; those two have shortcuts of their own only for who knew them, or sets them.
+    public func startFresh() {
+        retentionDays = RetentionStep.month.rawValue
+        captureTextHotKey = nil
+        translateScreenHotKey = nil
+    }
 
     public static let notesFontSizes = 11.0...22.0
 
@@ -384,6 +423,7 @@ public final class AppSettings: ObservableObject {
             defaults.set(RetentionStep.year.rawValue, forKey: "retentionDays")
             defaults.set(spared, forKey: "clipsSpared")
         }
+        let keysSwapped = defaults.bool(forKey: "aiAndTranslateKeysSwapped")
         excludedBundleIDs = defaults.stringArray(forKey: "excludedBundleIDs") ?? Self.defaultExcluded
         playSounds = defaults.object(forKey: "playSounds") as? Bool ?? false
         shelfEdge = ShelfEdge(rawValue: defaults.string(forKey: "shelfEdge") ?? "") ?? .bottom
@@ -431,9 +471,16 @@ public final class AppSettings: ObservableObject {
         textLanguages = defaults.stringArray(forKey: "textLanguages") ?? TextRecognizer.defaultLanguages
         keepLineBreaks = defaults.object(forKey: "keepLineBreaks") as? Bool ?? true
         findTextInImages = defaults.object(forKey: "findTextInImages") as? Bool ?? true
-        translateHotKey = Self.load(defaults, "translateHotKey", default: .translate)
+        translateHotKey = Self.load(defaults, "translateHotKey", default: keysSwapped ? .translate : .controlSpace)
         aiEnabled = defaults.object(forKey: "aiEnabled") as? Bool ?? true
-        aiHotKey = Self.load(defaults, "aiHotKey", default: .askAI)
+        stackEnabled = defaults.object(forKey: "stackEnabled") as? Bool ?? true
+        captureEnabled = defaults.object(forKey: "captureEnabled") as? Bool ?? true
+        floatEnabled = defaults.object(forKey: "floatEnabled") as? Bool ?? true
+        translationEnabled = defaults.object(forKey: "translationEnabled") as? Bool ?? true
+        aiHotKey = Self.load(defaults, "aiHotKey", default: keysSwapped ? .askAI : .optionSpace)
+        editHotKey = defaults.data(forKey: "editHotKey").flatMap { try? JSONDecoder().decode(KeyCombo.self, from: $0) }
+        writingStyle = defaults.string(forKey: "aiWritingStyle") ?? ""
+        lastEdit = defaults.string(forKey: "aiLastEdit").flatMap(TextEdit.init(id:)) ?? .fix
         aiProvider = defaults.string(forKey: "aiProvider").flatMap(AIProvider.init(rawValue:)) ?? .automatic
         aiService = defaults.string(forKey: "aiService").flatMap(TranslationService.init(rawValue:))
         aiKeepsChats = defaults.object(forKey: "aiKeepsChats") as? Bool ?? true
@@ -449,20 +496,27 @@ public final class AppSettings: ObservableObject {
         }
         aiLanguage = defaults.string(forKey: "aiLanguage")
         aiSpeed = defaults.string(forKey: "aiSpeed").flatMap(AISpeed.init)
-        aiPrompts = defaults.data(forKey: "aiPrompts").flatMap { try? JSONDecoder().decode([AIPrompt].self, from: $0) } ?? []
+        let prompts = defaults.data(forKey: "aiPrompts").flatMap { try? JSONDecoder().decode([AIPrompt].self, from: $0) } ?? []
+        // Once: taken out, they stay out, and who has prompts of their own needs no samples.
+        let needsSamples = !defaults.bool(forKey: "aiSamplePromptsGiven") && prompts.isEmpty
+        aiPrompts = needsSamples ? AIPrompt.samples : prompts
         aiAllowed = defaults.stringArray(forKey: "aiAllowed") ?? []
         answerWindowFrame = defaults.array(forKey: "aiWindowFrame") as? [Double] ?? []
         aiHintSeen = defaults.bool(forKey: "aiHintSeen")
+        aiTextSize = (defaults.object(forKey: "aiTextSize") as? Int).flatMap(AITextSize.init(rawValue:)) ?? .standard
         translationTargets = defaults.stringArray(forKey: "translationTargets") ?? Translator.defaultTargets
         translationStandIn = defaults.object(forKey: "translationStandIn") as? Bool ?? true
         translationService = TranslationService(rawValue: defaults.string(forKey: "translationService") ?? "") ?? .google
         translateSelection = defaults.object(forKey: "translateSelection") as? Bool ?? true
         translateScreenText = defaults.object(forKey: "translateScreenText") as? Bool ?? true
+        pictureService = defaults.string(forKey: "pictureService").flatMap(TranslationService.init(rawValue:))
         saveImageTranslations = defaults.object(forKey: "saveImageTranslations") as? Bool ?? true
         microsoftRegion = defaults.string(forKey: "microsoftRegion") ?? ""
         translationModelLists = defaults.dictionary(forKey: "translationModelLists") as? [String: [String]] ?? [:]
         translationShowsOriginal = defaults.object(forKey: "translationShowsOriginal") as? Bool ?? true
         translationModels = defaults.dictionary(forKey: "translationModels") as? [String: String] ?? [:]
+        if needsSamples { defaults.set(try? JSONEncoder().encode(aiPrompts), forKey: "aiPrompts") }
+        defaults.set(true, forKey: "aiSamplePromptsGiven")
         // ⇧⌘2 copied text from the screen before it translated it; a copy of that shortcut saved
         // then (by resetting shortcuts) moves along with the new default.
         if defaults.data(forKey: "translateScreenHotKey") == nil, captureTextHotKey == .translateScreen {
@@ -475,15 +529,26 @@ public final class AppSettings: ObservableObject {
             let others = [shelfHotKey, stackHotKey, pasteNextHotKey, screenshotHotKey, translateScreenHotKey, translateHotKey, floatImageKey,
                           newTimerHotKey, newNoteHotKey, allNotesHotKey, archivedNotesHotKey]
             if defaults.data(forKey: "aiHotKey") == nil || aiHotKey == .firstAskAI {
-                aiHotKey = others.contains(.askAI) ? .firstAskAI : .askAI
+                aiHotKey = others.contains(.optionSpace) ? .firstAskAI : .optionSpace
                 store(aiHotKey, "aiHotKey")
             }
-            if captureTextHotKey == .askAI || defaults.data(forKey: "captureTextHotKey") == nil {
+            if captureTextHotKey == .optionSpace || defaults.data(forKey: "captureTextHotKey") == nil {
                 // Free when AI has a key of the user's own.
-                captureTextHotKey = aiHotKey == .askAI || others.contains(.askAI) ? .captureText : .askAI
+                captureTextHotKey = aiHotKey == .optionSpace || others.contains(.optionSpace) ? .captureText : .optionSpace
                 store(captureTextHotKey, "captureTextHotKey")
             }
             defaults.set(true, forKey: "aiKeyMovedToOptionSpace")
+        }
+        // Then AI and translating traded ⌥Space and ⌃Space, once. Only when both were as they came: a user
+        // who changed either keeps both, so no key they know does something else.
+        if !keysSwapped {
+            if aiHotKey == .optionSpace, translateHotKey == .controlSpace {
+                aiHotKey = .askAI
+                translateHotKey = .translate
+            }
+            store(aiHotKey, "aiHotKey")
+            store(translateHotKey, "translateHotKey")
+            defaults.set(true, forKey: "aiAndTranslateKeysSwapped")
         }
         // Floating an image was ⇧⌘P, VS Code's Command Palette, at first; a key kept as it was moves
         // to the new default once.
@@ -514,6 +579,7 @@ public final class AppSettings: ObservableObject {
         translateScreenHotKey = .translateScreen
         translateHotKey = .translate
         aiHotKey = .askAI
+        editHotKey = nil
         newTimerHotKey = .newTimer
         newNoteHotKey = .newNote
         allNotesHotKey = .allNotes

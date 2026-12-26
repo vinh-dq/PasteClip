@@ -103,6 +103,7 @@ final class ShelfController {
             self?.onOpenChats(items)
         }
         state.onAskAI = { [weak self] in self?.openCardPanel() }
+        state.onUndoDelete = { [weak self] in self?.undoDelete() }
         cardPanel.model.actions.openSettings = { [weak self] in
             self?.hide()
             openSettings(.ai)
@@ -129,8 +130,7 @@ final class ShelfController {
         model.actions.delete = { [weak self] items in
             guard let self else { return }
             self.cardPanel.hide()
-            self.store.delete(items)
-            self.state.selectionModel.clearPicks()
+            self.delete(items)
         }
         model.actions.float = { [weak self] in self?.floatImages($0) }
         model.actions.note = { [weak self] items in
@@ -159,6 +159,29 @@ final class ShelfController {
             self.cardPanel.hide()
             if let index = self.state.visible.firstIndex(where: { $0.id == item.id }) { self.state.startRenaming(index) }
         }
+    }
+
+    /// Deletes clips, and offers Undo for a few seconds (⌘Z goes on working for some minutes).
+    private func delete(_ items: [ClipItem]) {
+        guard !items.isEmpty else { return }
+        store.deleteForNow(items)
+        state.selectionModel.clearPicks()
+        state.deletedHint.value = items.count
+        deletionHints += 1
+        let hint = deletionHints
+        DispatchQueue.main.asyncAfter(deadline: .now() + 6) { [weak self] in
+            if let self, self.deletionHints == hint { self.state.deletedHint.value = 0 }
+        }
+    }
+
+    private var deletionHints = 0
+
+    private func undoDelete() {
+        state.deletedHint.value = 0
+        guard let first = store.undoDelete().first else { return }
+        // Deleted under another tab or search: the history shows it.
+        if !state.visible.contains(where: { $0.id == first.id }) { state.query = ClipQuery() }
+        if let index = state.visible.firstIndex(where: { $0.id == first.id }) { state.selectionModel.select(index, scroll: true) }
     }
 
     private func select(_ item: ClipItem) -> Bool {
@@ -418,16 +441,16 @@ final class ShelfController {
         let plain = plainText || settings.alwaysPlainText
         store.copyToPasteboard(items, plainText: plain)
         hide()
+        let front = NSWorkspace.shared.frontmostApplication
         let steps = ClipStore.pasteSteps(items, plainText: plain)
-        if steps.count > 1, settings.pasteMode == .frontApp, chat == nil, Paster.isTrusted,
-           let app = NSWorkspace.shared.frontmostApplication, !Self.takesSeveral.contains(app.bundleIdentifier ?? "") {
-            return paste(steps[...], plainText: plain, into: app, after: 0.2)
+        if steps.count > 1, settings.pasteMode == .frontApp, chat == nil, Paster.isTrusted, let front, !Self.takesMixes.contains(front.bundleIdentifier ?? "") {
+            return paste(steps[...], plainText: plain, into: front, after: 0.2)
         }
         sendPaste()
     }
 
-    /// Apps known to take several pictures from one ⌘V. Most chats take only the first, or none.
-    private static let takesSeveral: Set<String> = ["com.apple.finder", "com.apple.mail", "com.tinyspeck.slackmacgap"]
+    /// Apps known to take texts and pictures mixed from one ⌘V. Most take only the one or the other.
+    private static let takesMixes: Set<String> = ["com.apple.finder", "com.apple.mail", "com.tinyspeck.slackmacgap"]
 
     /// One step after another, each with its own ⌘V, for as long as nothing else comes in between.
     private func paste(_ steps: ArraySlice<[ClipItem]>, plainText: Bool, into app: NSRunningApplication, after delay: TimeInterval) {
@@ -440,13 +463,13 @@ final class ShelfController {
             self?.hides == shown && NSPasteboard.general.changeCount == change
                 && NSWorkspace.shared.frontmostApplication?.processIdentifier == app.processIdentifier
         }
-        Paster.pasteIntoFrontApp(after: delay, if: undisturbed) { [weak self] in
+        Paster.pasteIntoFrontApp(after: delay, if: undisturbed, sent: { [weak self] in
             // Apps read the clipboard a little after the ⌘V: the next one put there too soon would come twice.
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
                 guard undisturbed() else { return }
                 self?.paste(steps.dropFirst(), plainText: plainText, into: app, after: 0.05)
             }
-        }
+        })
     }
 
     /// ⌘V to the app in front, for what was just put on the clipboard.
@@ -682,7 +705,7 @@ final class ShelfController {
             }
             return true
         }
-        if matches(settings.floatImageKey, event), let item = state.selectedItem { floatImages([item]); return true }
+        if matches(settings.activeFloatKey, event), let item = state.selectedItem { floatImages([item]); return true }
         if cmd, chars == "e", let item = state.selectedItem {
             if item.isTextual { state.editing = true } else { editImage(item) }
             return true
@@ -718,7 +741,7 @@ final class ShelfController {
 
         if matches(settings.nextPinboardKey, event) { state.cycleBoard(1); return true }
         if matches(settings.previousPinboardKey, event) { state.cycleBoard(-1); return true }
-        if matches(settings.floatImageKey, event) { floatImages(state.selectedItems); return true }
+        if matches(settings.activeFloatKey, event) { floatImages(state.selectedItems); return true }
 
         // Quick paste: modifier + 1…9 (plus the plain-text modifier, if held).
         if let n = Self.digitKeys.firstIndex(of: event.keyCode), isHeld(settings.quickPasteModifier, in: event) {
@@ -753,8 +776,7 @@ final class ShelfController {
         case 51 where cmd && (state.query.text.isEmpty || !(panel.firstResponder is NSText)):
             // Held down (clearing the search, say), it stops there rather than deleting clip after clip.
             guard !event.isARepeat else { return true }
-            store.delete(state.selectedItems)
-            state.selectionModel.clearPicks()
+            delete(state.selectedItems)
             return true
         default: break
         }
@@ -770,6 +792,10 @@ final class ShelfController {
             return typing && !(panel.firstResponder is NSText)
         }
         // Editing keys belong to the search field, which takes the shelf's typing.
+        if chars == "z", !shift, store.canUndoDelete, state.query.text.isEmpty || !(panel.firstResponder is NSText) {
+            undoDelete()
+            return true
+        }
         let searchSelection = (panel.firstResponder as? NSTextView)?.selectedRange().length ?? 0
         if ["v", "x", "z"].contains(chars) || (chars == "c" && searchSelection > 0) || (chars == "a" && !state.query.text.isEmpty) {
             return EditCommands.perform(event)

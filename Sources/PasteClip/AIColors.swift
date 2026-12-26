@@ -16,10 +16,10 @@ enum AIColors {
     /// Along an edge, to a lighter side of it. Never to a deeper one: brown running into pale read as copper.
     static let edge = LinearGradient(colors: [accent, pale], startPoint: UnitPoint(x: 0, y: 0.3), endPoint: UnitPoint(x: 1, y: 0.7))
 
-    /// The same shades as one smooth wave, for an edge that flows: enough steps of a cosine that
+    /// The same shades, a little fuller, as one smooth wave for an edge that flows: enough steps of a cosine that
     /// neither its fullest nor its palest place shows as a line.
     static func wave(_ scheme: ColorScheme) -> [CGColor] {
-        let deep = NSColor.hex(scheme == .dark ? base.dark : base.light), pale = NSColor.hex(scheme == .dark ? light.dark : light.light)
+        let deep = NSColor.hex(scheme == .dark ? 0xF58A60 : 0xEE6A38), pale = NSColor.hex(scheme == .dark ? 0xFFC9B3 : 0xFFAB8A)
         return (0..<24).map { deep.blended(withFraction: (1 - cos(CGFloat($0) / 24 * 2 * .pi)) / 2, of: pale)!.cgColor }
     }
 
@@ -39,6 +39,24 @@ struct AISymbol: View {
     var body: some View {
         Image(systemName: AIColors.symbol).font(.system(size: size, weight: .semibold)).foregroundStyle(AIColors.accent)
     }
+}
+
+/// ✦ whose stars twinkle one after another: once each time `opened` sends, and as the pointer comes onto the button.
+struct AITwinkle: View {
+    var size: CGFloat = 12
+    let hovering: Bool
+    let opened: CurrentValueSubject<Bool, Never>
+    @StateObject private var times = ViewState(0)
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        AISymbol(size: size)
+            .symbolEffect(.bounce.up.byLayer, options: .speed(0.8), value: times.value)
+            .onReceive(opened) { if $0 { twinkle() } }
+            .onChange(of: hovering) { _, inside in if inside { twinkle() } }
+    }
+
+    private func twinkle() { if !reduceMotion { times.value += 1 } }
 }
 
 private struct AIRim<S: InsettableShape>: ViewModifier {
@@ -70,8 +88,8 @@ extension View {
         modifier(AIRim(shape: shape, width: width, glow: glow, tint: tint))
     }
 
-    /// The edge of a capsule, whose shades flow round it: once each time `opened` sends, and for as long
-    /// as the pointer is on it. In place of the still edge of `aiRim`.
+    /// The edge of a capsule, a sharp line whose shades flow round it: once each time `opened` sends, and for as long
+    /// as the pointer is on it. In place of the still edge of `aiRim`. No glow: over grey glass it turned to a muddy pink.
     func aiFlow(opened: CurrentValueSubject<Bool, Never>) -> some View { modifier(AIFlow(opened: opened)) }
 
     /// The edge of a window while AI is at work in it: its shades go round slowly, and fade when it's done.
@@ -125,16 +143,14 @@ private struct AIFlowingEdge: NSViewRepresentable {
     final class FlowView: NSView {
         private let upper = CAGradientLayer(), lower = CAGradientLayer()
         private let halves = [CALayer(), CALayer()]
-        private let edge = CALayer()
-        /// The edge, then wider and fainter ones: a soft light on both sides of it.
-        private let lines: [CAShapeLayer] = [(1.05, 1.0), (4, 0.12), (7, 0.08), (10, 0.05)].map { width, alpha in
+        private static let width: CGFloat = 1.25
+        private let line: CAShapeLayer = {
             let line = CAShapeLayer()
             line.fillColor = nil
-            line.strokeColor = CGColor(gray: 0, alpha: alpha)
+            line.strokeColor = CGColor(gray: 0, alpha: 1)
             line.lineWidth = width
             return line
-        }
-        private static let room: CGFloat = 8
+        }()
         private var wave: CGFloat = 0
         /// Seconds for once around while it flows.
         private static let round = 3.2
@@ -155,8 +171,7 @@ private struct AIFlowingEdge: NSViewRepresentable {
                 half.addSublayer(colors)
                 layer?.addSublayer(half)
             }
-            lines.forEach(edge.addSublayer)
-            layer?.mask = edge
+            layer?.mask = line
         }
 
         required init?(coder: NSCoder) { nil }
@@ -171,19 +186,15 @@ private struct AIFlowingEdge: NSViewRepresentable {
 
         override func layout() {
             super.layout()
-            let around = bounds.insetBy(dx: -Self.room, dy: -Self.room), middle = bounds.midY
+            let around = bounds, middle = bounds.midY
             quietly {
                 halves[0].frame = CGRect(x: around.minX, y: middle, width: around.width, height: around.maxY - middle)
                 halves[1].frame = CGRect(x: around.minX, y: around.minY, width: around.width, height: middle - around.minY)
                 for (half, colors) in zip(halves, [upper, lower]) {
-                    colors.frame = CGRect(x: Self.room - 6 * bounds.width, y: 0, width: 12 * bounds.width, height: half.bounds.height)
+                    colors.frame = CGRect(x: -6 * bounds.width, y: 0, width: 12 * bounds.width, height: half.bounds.height)
                 }
-                edge.frame = bounds
-                let path = Capsule(style: .continuous).path(in: bounds.insetBy(dx: 0.525, dy: 0.525)).cgPath
-                for line in lines {
-                    line.frame = edge.bounds
-                    line.path = path
-                }
+                line.frame = bounds
+                line.path = Capsule(style: .continuous).path(in: bounds.insetBy(dx: Self.width / 2, dy: Self.width / 2)).cgPath
             }
             guard 2 * bounds.width != wave else { return }
             wave = 2 * bounds.width
@@ -192,7 +203,7 @@ private struct AIFlowingEdge: NSViewRepresentable {
 
         override func viewDidChangeBackingProperties() {
             super.viewDidChangeBackingProperties()
-            for line in lines { line.contentsScale = window?.backingScaleFactor ?? 2 }
+            line.contentsScale = window?.backingScaleFactor ?? 2
         }
 
         // An animation is dropped when its layer leaves the window.
