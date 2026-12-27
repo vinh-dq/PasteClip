@@ -184,7 +184,7 @@ final class CardPanelController {
         let chars = event.charactersIgnoringModifiers?.lowercased() ?? ""
         let editor = panel.firstResponder as? NSTextView
         // A held Return would go on to press what the first one brought up: Send, or Paste.
-        if event.isARepeat, event.keyCode == 36 || event.keyCode == 76 { return true }
+        if event.isARepeat, [36, 76, 53].contains(event.keyCode) { return true }
         if let editor, editor.isEditable {
             // Letters being put together (Vietnamese, Japanese…) keep every key.
             if editor.hasMarkedText() { return false }
@@ -193,6 +193,8 @@ final class CardPanelController {
                 button.perform()
                 return true
             }
+            // The keys on the buttons, as long as they can't be meant for the field.
+            if model.field.isEmpty, homeKey(event, flags, chars) { return true }
             switch event.keyCode {
             case 53:
                 // Out of the field first when there's something in it, so a slip loses nothing.
@@ -224,30 +226,39 @@ final class CardPanelController {
         case 48: model.moveHighlight(x: flags.contains(.shift) ? -1 : 1, y: 0); return true
         case 36, 76:
             if model.pressHighlighted() { return true }
-            if model.screen == .edit { model.submit() }
-            if model.screen == .home { press(isHeld(settings.plainTextModifier, flags) ? "plain" : "paste", in: model.tiles) }
+            if model.screen == .edit || model.screen == .more { model.submit() }
+            _ = homeKey(event, flags, chars)
             return true
         default: break
         }
 
-        if model.screen == .home {
-            if event.keyCode == 49 { return press("preview", in: model.tiles) }
-            if flags == .command {
-                switch chars {
-                case "c": return press("copy", in: model.tiles)
-                case "e": return press("edit", in: model.tools)
-                case "r": return press("rename", in: model.tools)
-                default: if event.keyCode == 51, !event.isARepeat { return press("delete", in: model.tools) }
-                }
-            }
-            if let combo = settings.activeFloatKey, Int(event.keyCode) == combo.keyCode, combo.matches(flags) { return press("float", in: model.tools) }
-        }
+        if homeKey(event, flags, chars) { return true }
         if flags.isEmpty, [.home, .more, .edit].contains(model.screen), model.showsAI, model.canAsk {
             if chars == "a" { model.focusField(); return true }
             if !event.isARepeat, let button = model.numbered(chars) { button.perform() }
         }
         // Nothing else is let through: it would beep, or reach the shelf behind.
         return !flags.contains(.command)
+    }
+
+    /// What the first screen's buttons say while ⌘ is held.
+    private func homeKey(_ event: NSEvent, _ flags: NSEvent.ModifierFlags, _ chars: String) -> Bool {
+        guard model.screen == .home else { return false }
+        switch event.keyCode {
+        case 36, 76: return press(isHeld(settings.plainTextModifier, flags) ? "plain" : "paste", in: model.tiles)
+        case 49 where flags.isEmpty: return press("preview", in: model.tiles)
+        default: break
+        }
+        if flags == .command {
+            switch chars {
+            case "c": return press("copy", in: model.tiles)
+            case "e": return press("edit", in: model.tools)
+            case "r": return press("rename", in: model.tools)
+            default: if event.keyCode == 51, !event.isARepeat { return press("delete", in: model.tools) }
+            }
+        }
+        if let combo = settings.activeFloatKey, Int(event.keyCode) == combo.keyCode, combo.matches(flags) { return press("float", in: model.tools) }
+        return false
     }
 
     @discardableResult
@@ -317,7 +328,7 @@ struct CardPanelView: View {
     /// For selected text: as tall as what is on it, added up from the pieces below.
     private static func height(of screen: CardPanelModel.Screen, for model: CardPanelModel) -> CGFloat {
         guard model.canAsk else { return 132 }
-        func rows(_ buttons: [PanelButton]) -> CGFloat { CGFloat((buttons.count + 1) / 2) * (rowHeight + 6) - 6 }
+        func rows(_ buttons: [PanelButton]) -> CGFloat { CGFloat(CardPanelModel.paired(buttons).count) * (rowHeight + 6) - 6 }
         switch screen {
         case .edit: return topHeight + rows(model.edits) + (model.editLanguages.isEmpty ? 0 : pillsHeight) + footHeight
         case .style: return 20 + headerHeight + 8 + 92 + 8 + pillHeight + 8 + rowHeight + footHeight
@@ -331,7 +342,7 @@ struct CardPanelView: View {
     static func cellHeight(for model: CardPanelModel) -> CGFloat {
         guard model.selectedText == nil, model.screen == .more, model.canAsk else { return rowHeight }
         let spare = size(for: model).height - height(of: .more, for: model)
-        return rowHeight + min(6, max(0, spare / CGFloat((model.asks.count + 1) / 2))).rounded(.down)
+        return rowHeight + min(6, max(0, spare / CGFloat(CardPanelModel.paired(model.asks).count))).rounded(.down)
     }
 
     static func tallest(for model: CardPanelModel) -> CGFloat { max(height(of: .more, for: model), model.hasSides ? height(of: .edit, for: model) : 0) }
@@ -437,7 +448,7 @@ struct CardPanelView: View {
                 askField(model.hasSides ? "Ask about this text…" : "Ask AI about \(model.noun)…").padding(.bottom, 8)
                 cells(model.asks)
                 row("My prompts", add: model.prompts.isEmpty ? nil : model.newPrompt) { PillRow(buttons: model.promptPills, focus: model.focus, typing: typing) }
-                if model.hasSides { foot("The answer opens in a window", other: "Edit") }
+                if model.hasSides { foot(model.likelyReason ?? "The answer opens in a window", other: "Edit") }
             } else {
                 setup.padding(.horizontal, 6).frame(maxHeight: .infinity)
             }
@@ -662,6 +673,15 @@ struct PillRow: View {
     @StateObject private var fades = ViewState([false, false])
 
     var body: some View {
+        // What the arrow keys are on comes into sight.
+        ScrollViewReader { row in
+            pills.onReceive(focus.$highlighted) { id in
+                if let id, buttons.contains(where: { $0.id == id }) { withAnimation(.easeOut(duration: 0.15)) { row.scrollTo(id) } }
+            }
+        }
+    }
+
+    private var pills: some View {
         ScrollView(.horizontal) {
             HStack(spacing: 6) { ForEach(buttons) { PanelPill(button: $0, focus: focus, typing: typing) } }.padding(2)
         }
@@ -823,10 +843,10 @@ private struct PanelKeys: View {
     let typing: Bool
 
     var body: some View {
-        if button.showsKey, let key = button.key {
+        if button.showsKey, button.key != nil || button.takesReturn {
             HStack(spacing: 4) {
                 if button.takesReturn { Image(systemName: "return").font(.system(size: 9, weight: .medium)) }
-                Text(key).font(.system(size: 10, weight: .medium, design: .rounded)).monospacedDigit()
+                if let key = button.key { Text(key).font(.system(size: 10, weight: .medium, design: .rounded)).monospacedDigit() }
             }
             .foregroundStyle(.faint).fixedSize()
             .opacity(typing ? 0 : 1).animation(.easeOut(duration: 0.12), value: typing)

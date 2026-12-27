@@ -123,6 +123,42 @@ private final class AIStub: URLProtocol {
     }
 }
 
+@Test func anAnswerBrokenOffIsAskedForAgainOnce() async throws {
+    let configuration = URLSessionConfiguration.ephemeral
+    configuration.protocolClasses = [AIStub.self]
+    let session = URLSession(configuration: configuration)
+    func ask(_ service: TranslationService = .gemini) async throws -> String? {
+        var last: String?
+        for try await part in AIClient(service: service, key: "k").answer(instructions: "", turns: [AITurn(.user, "x")], session: session) { last = part }
+        return last
+    }
+    func gemini(_ text: String, _ reason: String?) -> (Int, String) {
+        (200, "data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"\(text)\"}]}\(reason.map { ",\"finishReason\":\"\($0)\"" } ?? "")}]}\n\n")
+    }
+    // Stopped without a word about it, or for what it took for a quotation: half a sentence isn't an answer.
+    for reason in [nil, "RECITATION"] {
+        AIStub.answers = [gemini("The sky is", reason), gemini("The sky is blue.", "STOP")]
+        #expect(try await ask() == "The sky is blue." && AIStub.answers.isEmpty)
+    }
+    // Once, not for ever, and then it's said.
+    AIStub.answers = [gemini("The", nil), gemini("The sky", nil)]
+    await #expect(throws: AIFailure.dropped) { try await ask() }
+    AIStub.answers = [gemini("The", "RECITATION"), gemini("The sky", "RECITATION")]
+    await #expect(throws: AIFailure.cut) { try await ask() }
+    // Too long is too long the second time as well.
+    AIStub.answers = [gemini("The", "MAX_TOKENS")]
+    await #expect(throws: AIFailure.cut) { try await ask() }
+    // Unless all of it went into thinking: that runs away by chance.
+    AIStub.answers = [(200, "data: {\"candidates\":[{\"finishReason\":\"MAX_TOKENS\"}]}\n\n"), gemini("Blue.", "STOP")]
+    #expect(try await ask() == "Blue." && AIStub.answers.isEmpty)
+    // One of the user's own may end without saying so.
+    let own = OtherService(name: "Mine", address: "https://ai.example.com/v1")
+    AIStub.answers = [(200, "data: {\"choices\":[{\"delta\":{\"content\":\"Fine.\"}}]}\n\n")]
+    #expect(try await ask(.tryingOut(own)) == "Fine." && AIStub.answers.isEmpty)
+    for end in ["[DONE]", #"{"type":"message_stop"}"#, #"{"choices":[{"delta":{},"finish_reason":"stop"}]}"#] { #expect(AIClient.ends(end)) }
+    for on in [#"{"choices":[{"delta":{"content":"a"},"finish_reason":null}]}"#, #"{"delta":{"text":"\"finishReason\":\"STOP\""}}"#] { #expect(!AIClient.ends(on)) }
+}
+
 @Test func anotherServiceStepsInAtOnce() async throws {
     let configuration = URLSessionConfiguration.ephemeral
     configuration.protocolClasses = [AIStub.self]
@@ -139,7 +175,7 @@ private final class AIStub: URLProtocol {
         return parts
     }
     let busy = (429, #"{"error":{"code":"1305","message":"The service may be temporarily overloaded, please try again later"}}"#)
-    let glm = (200, "data: {\"choices\":[{\"delta\":{\"content\":\"GLM\"}}]}\n\n"), gemini = (200, "data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"Gemini\"}]}}]}\n\n")
+    let glm = (200, "data: {\"choices\":[{\"delta\":{\"content\":\"GLM\"}}]}\n\ndata: [DONE]\n\n"), gemini = (200, "data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"Gemini\"}]},\"finishReason\":\"STOP\"}]}\n\n")
 
     AIStub.answers = [busy, gemini]
     #expect(try await ask() == ["Gemini"] && turnsTaken == [false, true])
@@ -178,7 +214,7 @@ private final class AIStub: URLProtocol {
 }
 
 @Test func whoStepsInHasBeenAgreedTo() {
-    let settings = AppSettings(defaults: UserDefaults(suiteName: "backup-\(UUID().uuidString)")!)
+    let settings = AppSettings(defaults: Scratch.defaults())
     defer { settings.otherServices = [] }
     let mac = OtherService(name: "Mac", address: "http://localhost:1/v1"), local = TranslationService.other(mac.id)
     settings.keep(mac)
@@ -215,7 +251,7 @@ private final class AIStub: URLProtocol {
                       (401, #"{"error":{"message":"Incorrect API key"}}"#),
                       (429, #"{"error":{"message":"You ran out of credit"}}"#),
                       (200, "data: [DONE]\n\n"),
-                      (503, #"{"error":{"message":"Busy"}}"#), (200, event("OK"))]
+                      (503, #"{"error":{"message":"Busy"}}"#), (200, event("OK") + "data: [DONE]\n\n")]
     #expect(try await ask() == ["Xin", "Xin chào"])
     await #expect(throws: TranslationFailure.badKey) { try await ask() }
     await #expect(throws: TranslationFailure.unavailable("You ran out of credit")) { try await ask() }
@@ -223,7 +259,7 @@ private final class AIStub: URLProtocol {
     // Busy once: asked again by itself.
     #expect(try await ask() == ["OK"])
     // Lost after it was accepted: asked again, and again; after the third time, said so.
-    AIStub.answers = [(-1, ""), (-1, ""), (200, event("Back"))]
+    AIStub.answers = [(-1, ""), (-1, ""), (200, event("Back") + "data: [DONE]\n\n")]
     #expect(try await ask().last == "Back")
     AIStub.answers = [(-1, ""), (-1, ""), (-1, "")]
     await #expect(throws: AIFailure.dropped) { try await ask() }
@@ -232,7 +268,7 @@ private final class AIStub: URLProtocol {
     let gemini = AIClient(service: .gemini, key: "k", model: "gemini-3.5-flash")
     AIStub.bodies = []
     AIStub.answers = [(400, #"{"error":{"message":"Thinking level is not supported for this model."}}"#),
-                      (200, #"data: {"candidates":[{"content":{"parts":[{"text":"Cat"}]}}]}"# + "\n\n")]
+                      (200, #"data: {"candidates":[{"content":{"parts":[{"text":"Cat"}]},"finishReason":"STOP"}]}"# + "\n\n")]
     var last = ""
     for try await part in gemini.answer(instructions: "", turns: [AITurn(.user, "x")], session: session) { last = part }
     #expect(last == "Cat")
@@ -329,10 +365,8 @@ private final class AIStub: URLProtocol {
     #expect(AIPicture.jpeg(from: tiff) != nil && AIPicture.jpeg(from: Data("no".utf8)) == nil)
 }
 
-@Test func aiSettingsAreKept() throws {
-    let name = "pasteclip-ai-\(UUID().uuidString)"
-    let defaults = try #require(UserDefaults(suiteName: name))
-    defer { defaults.removePersistentDomain(forName: name) }
+@Test func aiSettingsAreKept() {
+    let defaults = Scratch.defaults()
     let settings = AppSettings(defaults: defaults)
     #expect(settings.aiEnabled && settings.aiProvider == .automatic && settings.aiAllowed.isEmpty && settings.aiKeepsChats)
     #expect(settings.aiHotKey == .askAI && settings.aiPrompts.map(\.name) == AIPrompt.samples.map(\.name))
@@ -432,7 +466,7 @@ private final class AIStub: URLProtocol {
 }
 
 @Test func whatIsReadIsLaidOutAndWhatIsUsedIsNot() {
-    for action in AIAction.allCases where ![.summarize, .explain, .keyPoints, .describe, .compare, .checklist].contains(action) { #expect(action.look == .plain) }
+    for action in AIAction.allCases where ![.summarize, .explain, .keyPoints, .describe, .compare, .checklist, .findCause].contains(action) { #expect(action.look == .plain) }
     #expect(AIPromptText.instructions(language: "vi").contains("without Markdown signs"))
     #expect(AIPromptText.instructions(language: "vi", look: .laidOut).contains("## ") && AIPromptText.chat().contains("Markdown table"))
     // The small model is given one way only.
@@ -492,4 +526,27 @@ private final class AIStub: URLProtocol {
     #expect(AIProvider.automatic.usesKey(hasKey: true, macIsReady: true) && AIProvider.automatic.usesKey(hasKey: false, macIsReady: false))
     #expect(!AIProvider.automatic.usesKey(hasKey: false, macIsReady: true))
     #expect(!AIProvider.onDevice.usesKey(hasKey: true, macIsReady: false) && AIProvider.key.usesKey(hasKey: false, macIsReady: true))
+}
+
+@Test func anAnswerInTheWrongLanguageIsAskedForAgain() async throws {
+    let configuration = URLSessionConfiguration.ephemeral
+    configuration.protocolClasses = [AIStub.self]
+    AIConnection.testing = URLSession(configuration: configuration)
+    defer { AIConnection.testing = nil }
+    func answer(_ text: String) -> (Int, String) { (200, "data: {\"choices\":[{\"delta\":{\"content\":\"\(text)\"}}]}\n\ndata: [DONE]\n\n") }
+    func ask(_ action: AIAction, note: String? = nil) async throws -> String {
+        try await AIConversation(engine: .web(AIClient(service: .openAI, key: "k")), instructions: "")
+            .ask(action.request(note: note), readyMade: true, texts: ["The market opens at nine."], language: "vi", known: ["vi", "en"], action: action, note: note) { _ in }
+    }
+    let english = "The market opens at nine in the morning.", own = "Chợ mở cửa lúc chín giờ sáng."
+    AIStub.answers = [answer(english), answer(own)]
+    #expect(try await ask(.summarize) == own && AIStub.answers.isEmpty)
+    // The second time fails: the first answer is still one.
+    AIStub.answers = [answer(english), (401, "{}")]
+    #expect(try await ask(.summarize) == english && AIStub.answers.isEmpty)
+    // Asked for another language in words, or a text that keeps its own.
+    AIStub.answers = [answer(english)]
+    #expect(try await ask(.summarize, note: "in English") == english)
+    AIStub.answers = [answer(english)]
+    #expect(try await ask(.rewrite) == english && AIStub.answers.isEmpty)
 }

@@ -18,6 +18,7 @@ mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$(swift build -c release $ARCHS --show-bin-path)/PasteClip" "$APP/Contents/MacOS/PasteClip"
 cp Resources/Info.plist "$APP/Contents/Info.plist"
 cp Resources/AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"
+cp THIRD-PARTY.md "$APP/Contents/Resources/THIRD-PARTY.md"
 
 if [ -n "$SIGN_IDENTITY" ]; then
     codesign --force --options runtime --timestamp -s "$SIGN_IDENTITY" "$APP"

@@ -78,6 +78,8 @@ final class CardPanelModel: ObservableObject {
     @Published var canReplace: Bool?
     /// The selection when it's a link: asked about, it's the page that counts.
     private var selectedPage: ClipItem?
+    /// What it's most likely wanted for, told from the clip.
+    private var hint: ClipHint?
     @Published var field = ""
     @Published var secondField = ""
     /// Bumped to put the cursor in the field.
@@ -103,6 +105,7 @@ final class CardPanelModel: ObservableObject {
         selectedText = text
         selectedPage = text.flatMap(PageText.link).map { ClipItem(kind: .link, text: $0.absoluteString) }
         access.refresh()
+        findHint()
         field = ""
         focus.highlighted = nil
         focus.showsKeys = false
@@ -116,7 +119,17 @@ final class CardPanelModel: ObservableObject {
         guard !items.isEmpty else { return }
         let current = items.compactMap { store.item(withID: $0.id) }
         if current.isEmpty { return actions.close() }
-        if current != items { items = current }
+        if current != items {
+            items = current
+            findHint()
+        }
+    }
+
+    private func findHint() {
+        hint = nil
+        guard showsAI, !several, subject != .page else { return }
+        let text = selectedText ?? items.first?.text
+        hint = subject == .image ? items.first?.ocrText.flatMap(ClipHint.ofPicture) : text.flatMap { ClipHint.of($0, languages: settings.translationTargets) }
     }
 
     func focusField() {
@@ -192,16 +205,31 @@ final class CardPanelModel: ObservableObject {
     }
 
     /// Every ready-made action, numbered.
+    ///
+    /// What the clip seems to be for takes Return, as the usual change does on the other side. It keeps its place and its number,
+    /// which are known by heart; one that is only offered then stands over the others.
     var asks: [PanelButton] {
-        AIAction.all(for: subject).enumerated().map { i, action in
-            PanelButton(id: "ai-" + action.rawValue, title: action.title,
-                        symbol: action.symbol, key: "\(i + 1)", showsKey: true, explained: action.explained) { [weak self] in self?.ask(action) }
+        let all = AIAction.all(for: subject)
+        func button(_ action: AIAction, _ number: Int?) -> PanelButton {
+            let isLikely = action == hint?.action
+            return PanelButton(id: "ai-" + action.rawValue, title: action.title, symbol: action.symbol, key: number.map(String.init), showsKey: true, takesReturn: isLikely,
+                               detail: isLikely ? hint?.why : nil, explained: action.explained) { [weak self] in self?.ask(action) }
         }
+        return (hint.map { all.contains($0.action) ? [] : [button($0.action, nil)] } ?? []) + all.enumerated().map { button($1, $0 + 1) }
+    }
+
+    /// What Return does with nothing typed, where buttons show it.
+    var likelyAsk: PanelButton? { asks.first(where: \.takesReturn) }
+
+    /// Why, for the foot of the panel: a button among the others has no room to say it.
+    var likelyReason: String? {
+        guard let likely = likelyAsk, likely.key != nil, let why = likely.detail else { return nil }
+        return "\(why.prefix(1).uppercased())\(why.dropFirst()) · ↩ for \(likely.title)"
     }
 
     /// The saved prompts, whose numbers go on from the actions'.
     var prompts: [PanelButton] {
-        let first = asks.count + 1
+        let first = AIAction.all(for: subject).count + 1
         return settings.aiPrompts.enumerated().map { i, prompt in
             PanelButton(id: "prompt-\(prompt.id)", title: prompt.name, key: first + i <= 9 ? "\(first + i)" : nil, showsKey: true, explained: String(prompt.text.prefix(200))) { [weak self] in
                 guard let self else { return }
@@ -215,6 +243,8 @@ final class CardPanelModel: ObservableObject {
 
     /// Buttons in two columns, one under the other to be read down. Of an odd number the first has a row to itself.
     static func paired(_ buttons: [PanelButton]) -> [[PanelButton]] {
+        // One over the usual ones has a row to itself, where there's room to say why it's there.
+        if let first = buttons.first, first.takesReturn, first.key == nil { return [[first]] + paired(Array(buttons.dropFirst())) }
         let odd = buttons.count % 2
         return (odd == 1 ? [[buttons[0]]] : []) + stride(from: odd, to: buttons.count, by: 2).map { Array(buttons[$0..<$0 + 2]) }
     }
@@ -247,7 +277,8 @@ final class CardPanelModel: ObservableObject {
     }
 
     var chips: [PanelButton] {
-        asks.prefix(3).map { ask in
+        // The likeliest first; the others are the usual ones.
+        (asks.filter(\.takesReturn) + asks.filter { !$0.takesReturn }).prefix(3).map { ask in
             var chip = ask
             chip.showsKey = false
             return chip
@@ -348,7 +379,8 @@ final class CardPanelModel: ObservableObject {
     func back() -> Bool {
         // What was typed in a form is there when it's opened again, and what was typed before it is back.
         keepDraft()
-        field = isForm ? before : ""
+        // The same field is on the first screen: its words stay.
+        if isForm { field = before } else if screen != .more || selectedText != nil { field = "" }
         before = ""
         switch screen {
         case .home: return false
@@ -415,7 +447,10 @@ final class CardPanelModel: ObservableObject {
         let text = field.trimmingCharacters(in: .whitespacesAndNewlines)
         switch screen {
         case .home, .more:
-            guard !text.isEmpty else { return }
+            guard !text.isEmpty else {
+                if screen == .more { likelyAsk?.perform() }
+                return
+            }
             ask(text, text)
         case .edit: change(text.isEmpty ? usualEdit : .custom(text))
         case .style:

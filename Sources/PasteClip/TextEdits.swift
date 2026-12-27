@@ -324,7 +324,12 @@ final class TextEdits {
         case 53: close()
         case 36, 76: confirm()
         default:
-            if event.modifierFlags.contains(.command), event.charactersIgnoringModifiers?.lowercased() == "c" { press(.copy) }
+            if event.modifierFlags.contains(.command), event.charactersIgnoringModifiers?.lowercased() == "c" {
+                // Words selected in it, or else all of it.
+                let before = NSPasteboard.general.changeCount
+                if NSApp.sendAction(#selector(NSText.copy(_:)), to: nil, from: nil), NSPasteboard.general.changeCount != before { return }
+                press(.copy)
+            }
         }
     }
 

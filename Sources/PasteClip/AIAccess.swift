@@ -152,6 +152,8 @@ final class AIAccess: ObservableObject {
     struct Choice: Identifiable {
         let id: String
         let title: String
+        /// Whose logo goes with it.
+        var service: TranslationService?
         let on: Bool
         /// Nil for one that can't answer now.
         let choose: (() -> Void)?
@@ -167,9 +169,9 @@ final class AIAccess: ObservableObject {
         }
         let provider = settings.aiProvider
         return [Choice(id: "automatic", title: "Automatic", on: provider == .automatic) { [weak self] in self?.choose(.automatic) },
-                Choice(id: "mac", title: mac, on: provider == .onDevice, choose: onDevice == .ready ? { [weak self] in self?.choose(.onDevice) } : nil)]
+                Choice(id: "mac", title: mac, service: .apple, on: provider == .onDevice, choose: onDevice == .ready ? { [weak self] in self?.choose(.onDevice) } : nil)]
             + TranslationService.allCases.filter { $0.isAI && keys.hasKey($0) }.map { service in
-                Choice(id: service.rawValue, title: service.title, on: provider == .key && keyService == service) { [weak self] in
+                Choice(id: service.rawValue, title: service.title, service: service, on: provider == .key && keyService == service) { [weak self] in
                     self?.choose(.key, service)
                 }
             }
@@ -190,9 +192,16 @@ struct ServiceName: View {
     /// A green dot while the one chosen answers, not only an amber one when another stands in.
     var tellsWell = false
 
+    private var dot: Color? { insteadOf != nil ? BusyDot.color : tellsWell ? Color(nsColor: .hex(0x34B35A)) : nil }
+
     var body: some View {
         HStack(spacing: 5) {
-            if insteadOf != nil { BusyDot() } else if tellsWell { Circle().fill(Color(nsColor: .hex(0x34B35A))).frame(width: 7, height: 7) }
+            if let logo = ServiceLogo(named: name) {
+                // The dot sits on its corner, cut out of it, as on a picture of someone who is there.
+                Image(nsImage: logo.image(size: 14)).foregroundStyle(.primary)
+                    .mask { if dot == nil { Rectangle() } else { Rectangle().overlay(alignment: .bottomTrailing) { Circle().frame(width: 9, height: 9).offset(x: 3, y: 3).blendMode(.destinationOut) }.compositingGroup() } }
+                    .overlay(alignment: .bottomTrailing) { if let dot { Circle().fill(dot).frame(width: 6, height: 6).offset(x: 1.5, y: 1.5) } }
+            } else if let dot { Circle().fill(dot).frame(width: 7, height: 7) }
             Text(name).foregroundStyle(insteadOf == nil ? Color.quiet : .primary) + Text(insteadOf.map { " for \($0)" } ?? "")
         }
         .lineLimit(1)
@@ -201,8 +210,36 @@ struct ServiceName: View {
     }
 }
 
+/// A service in a menu: its logo and its name. Without a service, the sign of AI choosing by itself.
+struct ServiceLabel: View {
+    let service: TranslationService?
+    var title: String?
+
+    var body: some View {
+        Label {
+            Text(title ?? service?.title ?? "")
+        } icon: {
+            if let service, let logo = ServiceLogo(service) { Image(nsImage: logo.image(size: 15)) } else { Image(systemName: service == nil ? "sparkles" : "server.rack") }
+        }
+        .labelStyle(.titleAndIcon)
+    }
+}
+
+extension ServiceLogo {
+    /// By the name it's shown under: "Gemini · Thorough".
+    init?(named name: String) {
+        let name = name.components(separatedBy: " · ")[0]
+        if ["On this Mac", "Apple Intelligence"].contains(name) { self = .apple; return }
+        let found = TranslationService.allCases.filter { $0.title == name || $0.shortTitle == name }
+        // The user's own may be called OpenAI and be someone else.
+        guard let service = found.first(where: { $0.other != nil }) ?? found.first else { return nil }
+        self.init(service)
+    }
+}
+
 struct BusyDot: View {
-    var body: some View { Circle().fill(Color(nsColor: .hex(0xE5A21A))).frame(width: 7, height: 7) }
+    static let color = Color(nsColor: .hex(0xE5A21A))
+    var body: some View { Circle().fill(Self.color).frame(width: 7, height: 7) }
 }
 
 /// The name of who answers, and a menu to have someone else do it.
@@ -213,19 +250,21 @@ struct AIChooser: View {
     /// The service chosen, which this one stands in for.
     var insteadOf: String?
     var changed: () -> Void = {}
+    /// In a chat: whether it goes by About you, and what changes that or opens it.
+    var about: (on: Bool, set: (Bool) -> Void, open: () -> Void)?
     let openSettings: () -> Void
 
     var body: some View {
         Menu {
             Section("Answered by") {
                 ForEach(access.choices) { choice in
-                    Toggle(choice.title, isOn: Binding(get: { choice.on }, set: { _ in
+                    Toggle(isOn: Binding(get: { choice.on }, set: { _ in
                         // Already the one: nothing to ask anew, unless someone else answered this, such as this Mac
                         // for a picture's words, or for a service that was slow.
                         guard !choice.on || title != access.provider else { return }
                         if choice.on { access.wake() } else { choice.choose?() }
                         changed()
-                    }))
+                    })) { ServiceLabel(service: choice.service, title: choice.title) }
                     .disabled(choice.choose == nil)
                 }
             }
@@ -240,6 +279,16 @@ struct AIChooser: View {
                             Text(speed.title)
                             Text(access.model(of: service, at: speed))
                         }
+                    }
+                }
+            }
+            if let about, access.usesKey {
+                Section("About you") {
+                    if settings.usesAboutYou, !settings.aboutYou.isEmpty {
+                        Toggle("Use in This Chat", isOn: Binding(get: { about.on }, set: about.set))
+                        Button("Change…", action: about.open)
+                    } else {
+                        Button(settings.aboutYou.isEmpty ? "Tell AI About You…" : "Off in Settings…", action: about.open)
                     }
                 }
             }

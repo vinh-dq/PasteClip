@@ -42,6 +42,8 @@ public enum AIFailure: LocalizedError, Equatable {
 /// that remembers nothing starts on HTTP/2, which held up.
 final class AIConnection: @unchecked Sendable {
     static let shared = AIConnection()
+    /// Answers in place of the services, in tests.
+    nonisolated(unsafe) static var testing: URLSession?
     private let lock = NSLock()
     private var current = AIConnection.make()
     private var lastUsed = Date()
@@ -78,6 +80,8 @@ public struct AIClient {
     /// Left to think as long as it does by itself.
     let thorough: Bool
     /// None or one: a struct can't hold itself.
+    /// Off for who takes what there is of a broken answer and asks for the rest by itself.
+    var asksAgain = true
     private var backups: [AIClient] = []
     private var tookOver: (@MainActor (Bool) -> Void)?
 
@@ -255,11 +259,14 @@ public struct AIClient {
         let request = request(instructions: instructions, turns: turns, stream: true)
         do {
             for attempt in 1... {
-                let used = session ?? AIConnection.shared.session()
+                let used = session ?? AIConnection.testing ?? AIConnection.shared.session()
                 do {
-                    return try await stream(request, over: used, lastTry: attempt >= tries, update)
+                    return try await stream(request, over: used, lastTry: attempt >= tries, firstTry: attempt == 1, update)
                 } catch let error as URLError where Self.passing.contains(error.code) {
                     guard attempt < max(tries, 2) else { throw AIFailure.dropped }
+                    AIConnection.shared.renew(after: used)
+                } catch is Broken {
+                    // By chance, most of the time: the same question is answered in full the next time.
                     AIConnection.shared.renew(after: used)
                 } catch is Busy {
                     // Often so for a moment, with the free and cheap models.
@@ -272,22 +279,27 @@ public struct AIClient {
     }
 
     private struct Busy: Error {}
+    /// The answer stopped in the middle, without its length being the reason.
+    private struct Broken: Error {}
 
-    private func stream(_ request: URLRequest, over session: URLSession, lastTry: Bool, _ update: (String) -> Void) async throws {
+    private func stream(_ request: URLRequest, over session: URLSession, lastTry: Bool, firstTry: Bool, _ update: (String) -> Void) async throws {
         let (bytes, response) = try await session.bytes(for: request)
         if let response = response as? HTTPURLResponse, !(200..<300).contains(response.statusCode) {
             if [500, 503, 529].contains(response.statusCode), !lastTry { throw Busy() }
             var data = Data()
             for try await byte in bytes { data.append(byte); if data.count > 65_536 { break } }
             if let plain = Self.withoutThinking(request, status: response.statusCode, data) {
-                return try await stream(plain, over: session, lastTry: lastTry, update)
+                return try await stream(plain, over: session, lastTry: lastTry, firstTry: firstTry, update)
             }
             try WebTranslator(service: service, key: key, model: model).check(response, data, target: "")
         }
         var text = ""
-        var isCut = false, isBlocked = false
+        var isCut = false, isBlocked = false, hasEnded = false, isRecited = false
         for try await line in bytes.lines {
             if line.hasPrefix("data:"), Self.endsEarly(line.dropFirst(5)) { isCut = true }
+            if line.hasPrefix("data:"), Self.ends(line.dropFirst(5)) { hasEnded = true }
+            // Gemini takes some well-known facts for a quotation, one time and not the next.
+            if line.contains("\"RECITATION\"") { isRecited = true }
             if line.hasPrefix("data:"), Self.isBlocked(line.dropFirst(5)) { (isCut, isBlocked) = (true, true) }
             let piece: String?
             do { piece = line.hasPrefix("data:") ? try self.piece(of: line.dropFirst(5)) : nil } catch TranslationFailure.server(let message) {
@@ -301,6 +313,11 @@ public struct AIClient {
             if !answer.isEmpty { update(answer) }
         }
         text = Self.withoutNotes(text)
+        // Every known service says when it's done. One of the user's own may not, and is taken at its word.
+        let isBroken = !hasEnded && service.other == nil && !text.isEmpty && asksAgain
+        // All of its room went into thinking, which runs away by chance as well.
+        if isBroken || isRecited || isCut && !isBlocked && text.isEmpty, firstTry, asksAgain { throw Broken() }
+        if isBroken { throw AIFailure.dropped }
         if isBlocked, text.isEmpty { throw AIFailure.declined }
         if isCut { throw AIFailure.cut }
         if text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { throw AIFailure.empty }
@@ -325,6 +342,13 @@ public struct AIClient {
         return (object["delta"] as? [String: Any])?["stop_reason"] as? String == "max_tokens"
             || (object["candidates"] as? [[String: Any]])?.first?["finishReason"] as? String == "MAX_TOKENS"
             || (object["choices"] as? [[String: Any]])?.first?["finish_reason"] as? String == "length"
+    }
+
+    /// Whether an event is the end of an answer, whatever the reason. Words of the answer are never read for it: they'd have
+    /// their quotation marks escaped.
+    static func ends(_ event: some StringProtocol) -> Bool {
+        event.contains("[DONE]") || event.contains("\"message_stop\"")
+            || event.range(of: #""(finishReason|finish_reason|stop_reason)"\s*:\s*""#, options: .regularExpression) != nil
     }
 
     /// Whether an event says the service itself broke the answer off, for what is in it.
@@ -500,11 +524,20 @@ public final class AIConversation {
         }
         let earlier = turns
         let answer = try await send(message, images: images, exact: !varied, update: update)
-        guard isOnDevice, readyMade, let expected, AILanguage.isWrong(answer, expected: expected) else { return answer }
+        // Services do it too, the smaller models: English notes were answered in English though Vietnamese was asked for.
+        // What the user typed along may name another language, and a text to use keeps its own.
+        guard readyMade, isOnDevice || language != nil && note == nil && action.map({ $0.look != .plain }) == true, let expected, AILanguage.isWrong(answer, expected: expected) else { return answer }
         // Once more from the start, said more strongly.
         session = nil
         turns = earlier
-        return try await send(message + " Every word of it in \(Translator.fullName(of: expected)), no other language.", images: images, exact: true, update: update)
+        do {
+            return try await send(message + " Every word of it in \(Translator.fullName(of: expected)), no other language.", images: images, exact: true, update: update)
+        } catch where !(error is CancellationError) && !isOnDevice {
+            // There is an answer, if in the wrong language.
+            turns = earlier + [AITurn(.user, message, images: images), AITurn(.assistant, answer)]
+            update(answer)
+            return answer
+        }
     }
 
     /// A reply that says what the user noted, by Apple's model. It's told to turn the note into a message, with examples:

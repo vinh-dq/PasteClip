@@ -131,14 +131,15 @@ Skipped one? PasteClip offers it when you need it, or open **Settings → Genera
 ### AI
 
 - **Ask AI about a clip**: click ✦ on a card, press A, or right-click it. Summarize, translate, rewrite, fix grammar, explain, key points or a reply for text; read the text (tables stay tables), describe, explain or alt text for a picture; several clips together can be merged or compared. Key points end with what there is to do, if anything. Or type what you want, alone or before picking one of these: “say Thursday works”, then Reply. The answer opens in a window that floats over your work and that you can move, resize and pin: make it shorter or more natural, read the text in a picture, or keep asking as you would on the web, then paste. Stop an answer, ask the next question while one is being written, and go back to earlier answers in the list beside it, or copy it and keep it as a clip. Your clip stays as it was
-- **Chat about anything**: press ⌃Space with nothing selected, or Ask AI in the shelf (the same shortcut) or the menu bar. Paste a picture or a text with ⌘V, drop a card or a file (PDF, Word, Excel, PowerPoint, text), or pick a recent clip, and ask. Answers come as short points, headings and tables rather than one block of text, and paste cleanly. Earlier chats are listed beside it, kept on your Mac to go on with later: a month after you last used them unless you choose otherwise, and pinned ones for good (can be turned off); ⌘F searches them. Type / for your saved prompts, make the words larger or smaller with ⌘+ and ⌘− (⌘0 for the standard size), and pick Fast or Thorough under the name of the AI
+- **Chat about anything**: press ⌃Space with nothing selected, or Ask AI in the shelf (the same shortcut) or the menu bar. Paste a picture or a text with ⌘V, drop a card or a file (PDF, Word, Excel, PowerPoint, text), or pick a recent clip, and ask. Answers take the form the question needs: a plain sentence for a yes or no, numbered steps for a how-to, the cause and the fix for an error, points and tables for more; links can be clicked, and all of it pastes cleanly. Earlier chats are listed beside it, kept on your Mac to go on with later: a month after you last used them unless you choose otherwise, and pinned ones for good (can be turned off); ⌘F searches them. Type / for your saved prompts, make the words larger or smaller with ⌘+ and ⌘− (⌘0 for the standard size), and pick Fast or Thorough under the name of the AI
 - **In any app**: select text and press ⌃Space. **Ask** opens an answer in a window: summarize, explain, translate, key points with what there is to do, a reply, a table, or your own question
 - **Change text where it is**: press ⌃Space once more (or Tab) for **Edit**: fix the spelling, rewrite, make it shorter or more natural, write it in your own style, or translate it, and the result takes the place of what you selected. ⌘Z brings the old text back. Text that can't be changed, such as a web page, shows the result to copy instead
-- **Your writing style**: paste two or three messages you wrote, or say how you write (“Short sentences. No emoji.”); My style and replies follow it. Change it in Settings → AI
+- **About you**: say once who you are, and pick how you like your answers: Short or In depth, Plain words, Examples, Be frank (says when you're wrong instead of agreeing), Say how sure (tells facts from guesses), Ask me first (one question when yours could mean different things), Fewer lists, or your own words. How you write goes there too, as a description or two or three messages you wrote: My style and replies follow it. Kept on your Mac and sent only with a question to the service that answers; off for one chat in the menu under the name of the AI, or for all in Settings → AI. The model on this Mac isn't told, as it answers worse with it
 - **Number keys** start every action, shown on its tile
 - **My prompts**: save the prompts you use often and run them with one click or a number key. Two are there to start with: Meeting notes and Check my message
 - **Ask about a link**: paste one in the chat, or right-click a link in the shelf, and PasteClip reads the page: summarize it, get its key points, or ask anything about it. Pages drawn by scripts are opened in a hidden browser without your cookies or accounts. A page that needs signing in or can't be read says so rather than being guessed at.
 - **Change a question** you already asked: the pencil beside it, or ⌘E for the last one. The text it was about can be changed in the same box, without touching the clip. The new answer replaces what followed; ⌘Z brings it back.
+- **What fits comes first**: an error offers Find the cause (what went wrong, how to fix it, how to check), a message Reply, data Table, a long text Summarize, another language Translate. On text selected in an app Return does it, and on a card it is the first button beside the field; every other button keeps its place and its number. It's told on your Mac, before anything is sent
 - **Ask about one part**: select words in an answer and press Ask about this.
 - **You choose who answers**: with your own key for OpenAI, Claude, Gemini, DeepSeek, Grok, Qwen, Kimi or GLM, that service answers; **Other…** in Settings → AI → Add Service takes any service, or a model running on your Mac, that is compatible with OpenAI's API: give its address, model and, if it needs one, key. When a service is busy or out of requests, another one you've agreed to answers at once, and the window says so (**If it fails, use**); without one, Apple Intelligence does, free, private and offline (macOS 26; pictures from macOS 27). PasteClip asks before the first clip goes to a service, always shows who answers (click the name to pick another), and can be kept to this Mac only or turned off in Settings → AI
 
@@ -312,6 +313,9 @@ Sources/
     AIActions.swift       Ready-made AI actions, saved prompts and what models are told
     DocumentText.swift    The text of PDF, Word, Excel and PowerPoint files
     AnswerBlocks.swift    The parts of an answer: words, code, tables
+    AnswerSpans.swift     Bold, italic, links and code within a line of it
+    AboutYou.swift        Who the user is and how they like their answers
+    ClipHint.swift        What a text is most likely wanted for, told on this Mac
     TableReading.swift    Text in pictures with its tables kept
     PageText.swift        The words of a web page, for a question about a link
     HTMLText.swift        What there is to read in a page's source
@@ -372,3 +376,7 @@ own, so `scripts/test.sh` passes its path.
 
 Run `PasteClip --open shelf|card|preview|settings-general|settings-ai|settings-shortcuts` (the binary inside the app, or from
 `swift build --show-bin-path`) to jump straight to a screen while working on the UI.
+
+## Third-party
+
+Service logos are drawn from [Lobe Icons](https://github.com/lobehub/lobe-icons) (MIT) and are trademarks of their owners; see [THIRD-PARTY.md](THIRD-PARTY.md).

@@ -94,6 +94,7 @@ private final class SlowModel: URLProtocol, @unchecked Sendable {
                 let event: [String: Any] = ["candidates": [["content": ["parts": [["text": piece]]]]]]
                 client?.urlProtocol(self, didLoad: Data("data: ".utf8) + (try! JSONSerialization.data(withJSONObject: event)) + Data("\n\n".utf8))
             }
+            client?.urlProtocol(self, didLoad: Data("data: {\"candidates\":[{\"finishReason\":\"STOP\"}]}\n\n".utf8))
             client?.urlProtocolDidFinishLoading(self)
         }
     }
@@ -147,7 +148,7 @@ private final class RepeatedModel: URLProtocol, @unchecked Sendable {
     override func stopLoading() {}
     override func startLoading() {
         client?.urlProtocol(self, didReceive: HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!, cacheStoragePolicy: .notAllowed)
-        client?.urlProtocol(self, didLoad: Data((#"data: {"candidates":[{"content":{"parts":[{"text":"1| Giá tốt\n2| Số lượng"}]}}]}"# + "\n\n").utf8))
+        client?.urlProtocol(self, didLoad: Data((#"data: {"candidates":[{"content":{"parts":[{"text":"1| Giá tốt\n2| Số lượng"}]},"finishReason":"STOP"}]}"# + "\n\n").utf8))
         client?.urlProtocolDidFinishLoading(self)
     }
 }
@@ -185,7 +186,7 @@ private final class BusyModel: URLProtocol, @unchecked Sendable {
         client?.urlProtocol(self, didReceive: HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!, cacheStoragePolicy: .notAllowed)
         let events = Self.asked.count == 1
             ? [#"{"candidates":[{"content":{"parts":[{"text":"1| Còn 2\n"}]}}]}"#, #"{"error":{"code":503,"message":"This model is currently experiencing high demand."}}"#]
-            : [#"{"candidates":[{"content":{"parts":[{"text":"1| Lưu\n2| Trẻ em miễn phí!"}]}}]}"#]
+            : [#"{"candidates":[{"content":{"parts":[{"text":"1| Lưu\n2| Trẻ em miễn phí!"}]},"finishReason":"STOP"}]}"#]
         for event in events { client?.urlProtocol(self, didLoad: Data("data: \(event)\n\n".utf8)) }
         client?.urlProtocolDidFinishLoading(self)
     }

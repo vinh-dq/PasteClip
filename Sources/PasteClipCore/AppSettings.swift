@@ -356,6 +356,17 @@ public final class AppSettings: ObservableObject {
     }
     /// The language of summaries and descriptions; nil for the clip's own.
     @Published public var aiLanguage: String? { didSet { defaults.set(aiLanguage, forKey: "aiLanguage") } }
+    /// Whether who the user is and how they like their answers goes along with their questions.
+    @Published public var usesAboutYou: Bool { didSet { defaults.set(usesAboutYou, forKey: "aiUsesAboutYou") } }
+    @Published public var aboutYou: AboutYou {
+        didSet {
+            defaults.set(aboutYou.who, forKey: "aiAboutWho")
+            defaults.set(aboutYou.wishes.map(\.rawValue), forKey: "aiAboutWishes")
+            defaults.set(aboutYou.own, forKey: "aiAboutOwn")
+        }
+    }
+    /// The line in a new chat that tells of it was closed, or read past.
+    @Published public var aboutYouSeen: Bool { didSet { defaults.set(aboutYouSeen, forKey: "aiAboutSeen") } }
     /// Picked in the AI window; nil for the model named with the key.
     @Published public var aiSpeed: AISpeed? { didSet { defaults.set(aiSpeed?.rawValue, forKey: "aiSpeed") } }
     @Published public var aiPrompts: [AIPrompt] {
@@ -544,6 +555,10 @@ public final class AppSettings: ObservableObject {
             defaults.set(now, forKey: "chatsCountedFrom")
         }
         aiLanguage = defaults.string(forKey: "aiLanguage")
+        usesAboutYou = defaults.object(forKey: "aiUsesAboutYou") as? Bool ?? true
+        aboutYou = AboutYou(who: defaults.string(forKey: "aiAboutWho") ?? "", wishes: (defaults.stringArray(forKey: "aiAboutWishes") ?? []).compactMap(AnswerWish.init),
+                            own: defaults.string(forKey: "aiAboutOwn") ?? "")
+        aboutYouSeen = defaults.bool(forKey: "aiAboutSeen")
         aiSpeed = defaults.string(forKey: "aiSpeed").flatMap(AISpeed.init)
         let prompts = defaults.data(forKey: "aiPrompts").flatMap { try? JSONDecoder().decode([AIPrompt].self, from: $0) } ?? []
         // Once: taken out, they stay out, and who has prompts of their own needs no samples.

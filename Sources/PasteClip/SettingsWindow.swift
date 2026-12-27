@@ -11,6 +11,7 @@ final class SettingsWindowController {
     private let keys: APIKeys
     private let notes: NoteStore
     private let page = ViewState(SettingsPage.general)
+    private let place = ViewState(SettingsPlace?.none)
 
     init(settings: AppSettings, store: ClipStore, keys: APIKeys, notes: NoteStore) {
         self.settings = settings
@@ -19,11 +20,12 @@ final class SettingsWindowController {
         self.notes = notes
     }
 
-    func show(_ initialPage: SettingsPage? = nil) {
+    func show(_ initialPage: SettingsPage? = nil, at place: SettingsPlace? = nil) {
+        self.place.value = place
         // The page of something turned off: where it can be turned on.
         if let initialPage { page.value = initialPage.isShown(settings) ? initialPage : .features }
         if window == nil {
-            let root = SettingsView(settings: settings, store: store, keys: keys, notes: notes, page: page)
+            let root = SettingsView(settings: settings, store: store, keys: keys, notes: notes, page: page, place: self.place)
             let window = NSWindow(contentViewController: NSHostingController(rootView: root))
             window.title = "PasteClip Settings"
             window.styleMask = [.titled, .closable, .miniaturizable, .fullSizeContentView]
@@ -147,6 +149,7 @@ struct SettingsView: View {
     let keys: APIKeys
     let notes: NoteStore
     @ObservedObject var page: ViewState<SettingsPage>
+    var place = ViewState(SettingsPlace?.none)
     @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
@@ -218,7 +221,7 @@ struct SettingsView: View {
     private func item(_ p: SettingsPage) -> some View { SidebarItem(page: p, picked: page.value == p) { page.value = p } }
 
     private var detail: some View {
-        SettingsPageView(title: page.value.title, subtitle: page.value.subtitle) {
+        SettingsPageView(title: page.value.title, subtitle: page.value.subtitle, place: place) {
             switch page.value {
             case .general: GeneralPage(settings: settings, store: store)
             case .features: FeaturesPage(settings: settings)
@@ -530,6 +533,8 @@ private struct AIPage: View {
     @ObservedObject var keys: APIKeys
     @StateObject private var state = ViewState(OnDeviceAI.state)
     @StateObject private var editing = ViewState<AIPrompt?>(nil)
+    /// The prompt just removed, to be had back for a moment.
+    @StateObject private var removed = ViewState<(at: Int, prompt: AIPrompt)?>(nil)
 
     private var services: [TranslationService] { TranslationService.allCases.filter(\.isAI) }
     private var service: TranslationService? {
@@ -575,6 +580,7 @@ private struct AIPage: View {
                 if let service, services.filter(keys.hasKey).count > 1 { BackupRow(service: service, others: services.filter { keys.hasKey($0) && $0 != service }, settings: settings) }
             }
         }
+        AboutYouGroup(settings: settings, onMac: !settings.aiProvider.usesKey(hasKey: service != nil, macIsReady: state.value == .ready)).id(SettingsPlace.aboutYou)
         SettingsGroup("Answers") {
             SettingRow("Language", "Of summaries, descriptions and explanations. A rewrite keeps the clip's own.") {
                 Picker("Language", selection: $settings.aiLanguage) {
@@ -589,11 +595,6 @@ private struct AIPage: View {
                     RetentionSlider(name: "Keep chats for", steps: [.week, .month, .quarter, .year], days: $settings.aiChatDays)
                 }
             }
-        }
-        SettingsGroup("My writing style", footer: "Used by My style, when you change selected text, and when AI writes a reply. Nothing else changes because of it.") {
-            TextField("Describe it, such as “Short sentences. No emoji.”, or paste two or three messages you wrote.", text: $settings.writingStyle, axis: .vertical)
-                .textFieldStyle(.plain).font(.system(size: 13)).lineLimit(2...6).settingsRow()
-                .accessibilityLabel("My writing style")
         }
         SettingsGroup("My prompts", note: "Prompts you use often, one click away wherever you ask AI.") {
             Button("Add Prompt…") { editing.value = AIPrompt(name: "", text: "") }
@@ -610,8 +611,23 @@ private struct AIPage: View {
                     }
                     Spacer(minLength: 8)
                     Button("Edit…") { editing.value = prompt }
-                    Button { settings.aiPrompts.removeAll { $0.id == prompt.id } } label: { Image(systemName: "minus.circle") }
+                    Button {
+                        guard let at = settings.aiPrompts.firstIndex(where: { $0.id == prompt.id }) else { return }
+                        removed.value = (at, settings.aiPrompts.remove(at: at))
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 8) { if removed.value?.prompt.id == prompt.id { removed.value = nil } }
+                    } label: { Image(systemName: "minus.circle") }
                         .buttonStyle(.borderless).help("Remove").accessibilityLabel("Remove \(prompt.name)")
+                }
+                .settingsRow()
+            }
+            if let gone = removed.value {
+                HStack(spacing: 8) {
+                    Text("“\(gone.prompt.name)” removed").font(.system(size: 12.5)).foregroundStyle(.quiet).lineLimit(1)
+                    Spacer(minLength: 8)
+                    Button("Undo") {
+                        settings.aiPrompts.insert(gone.prompt, at: min(gone.at, settings.aiPrompts.count))
+                        removed.value = nil
+                    }
                 }
                 .settingsRow()
             }
@@ -638,6 +654,105 @@ private struct AIPage: View {
     }
 }
 
+/// All that AI is told about the user, in one place: who they are, how they like to be answered, and how they write.
+private struct AboutYouGroup: View {
+    @ObservedObject var settings: AppSettings
+    /// Apple's model answers, which isn't told of it.
+    let onMac: Bool
+    @StateObject private var pointed = ViewState<AnswerWish?>(nil)
+
+    var body: some View {
+        SettingsGroup("About you", footer: "Kept on this Mac, and sent along with your question to the service that answers. Not used to translate, fix grammar or read text.") {
+            SettingToggle("Use it in answers", onMac ? "Works once a service such as Gemini answers. Apple’s model on this Mac gives worse answers with it, so it isn’t told." : "In chats, and when you ask about a clip.", isOn: $settings.usesAboutYou)
+            part("Who you are", text: $settings.aboutYou.who) {
+                field("Such as “I look after customers at a small shop. Good at writing, new to spreadsheets.”", text: limited($settings.aboutYou.who), lines: 2...5, name: "Who you are")
+            }
+            .modifier(Dimmed(on: !settings.usesAboutYou))
+            part("How to answer", text: $settings.aboutYou.own) {
+                VStack(alignment: .leading, spacing: 6) {
+                    // Two rows of the same buttons, so that none moves when one is picked: how much and in what words, then how it deals with you.
+                    ForEach(Array(stride(from: 0, to: AnswerWish.allCases.count, by: 4)), id: \.self) { i in
+                        HStack(spacing: 6) { ForEach(AnswerWish.allCases[i..<i + 4]) { WishButton(wish: $0, settings: settings, pointed: pointed) } }
+                    }
+                    Text(told).font(.system(size: 11.5)).foregroundStyle(.quiet).lineLimit(1).frame(height: 18)
+                        .animation(.easeOut(duration: 0.12), value: told)
+                }
+                .padding(.top, 3)
+                field("Anything else, such as “Prices in euros.”", text: limited($settings.aboutYou.own), lines: 1...4, name: "How to answer, in your own words")
+            }
+            .modifier(Dimmed(on: !settings.usesAboutYou))
+            part("How you write", detail: "for My style and replies") {
+                field("Paste two or three messages you wrote, or describe it: “Short sentences. No emoji.”", text: $settings.writingStyle, lines: 2...6, name: "How you write")
+            }
+        }
+    }
+
+    private var told: String {
+        if let wish = pointed.value { return wish.explained }
+        let picked = settings.aboutYou.wishes
+        if picked.count > AboutYou.many { return "With this many at once, AI follows each one less closely." }
+        return picked.isEmpty ? "Pick what you miss in answers. Point at one to see what it does." : "Point at one to see what it does."
+    }
+
+    private func limited(_ text: Binding<String>) -> Binding<String> {
+        Binding(get: { text.wrappedValue }, set: { text.wrappedValue = String($0.prefix(AboutYou.limit)) })
+    }
+
+    private func part<Content: View>(_ title: String, detail: String? = nil, text: Binding<String>? = nil, @ViewBuilder content: () -> Content) -> some View {
+        VStack(alignment: .leading, spacing: 5) {
+            HStack(alignment: .firstTextBaseline, spacing: 7) {
+                Text(title).font(.system(size: 13))
+                if let detail { Text(detail).font(.system(size: 11.5)).foregroundStyle(.quiet) }
+                Spacer(minLength: 8)
+                // Only near the end: until then nobody has to think of it.
+                if let left = text.map({ AboutYou.limit - $0.wrappedValue.count }), left < 150 {
+                    Text("\(left) left").font(.system(size: 11)).monospacedDigit().foregroundStyle(.quiet)
+                }
+            }
+            content()
+        }
+        .padding(.vertical, 4).settingsRow()
+    }
+
+    private func field(_ prompt: String, text: Binding<String>, lines: ClosedRange<Int>, name: String) -> some View {
+        TextField("", text: text, axis: .vertical).textFieldStyle(.plain).font(.system(size: 13)).lineLimit(lines)
+            .prompt(prompt, showing: text.wrappedValue.isEmpty, alignment: .topLeading)
+            .font(.system(size: 13))
+            .padding(.horizontal, 10).padding(.vertical, 7).frame(maxWidth: .infinity, alignment: .topLeading)
+            .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(Color.primary.opacity(0.04)))
+            .accessibilityLabel(name)
+    }
+}
+
+/// Off, but there to come back to. Not `disabled`: that dims the words once more, and those on a picked button were lost.
+private struct Dimmed: ViewModifier {
+    let on: Bool
+    func body(content: Content) -> some View { content.opacity(on ? 0.5 : 1).allowsHitTesting(!on).animation(.easeOut(duration: 0.15), value: on) }
+}
+
+private struct WishButton: View {
+    let wish: AnswerWish
+    @ObservedObject var settings: AppSettings
+    let pointed: ViewState<AnswerWish?>
+    @StateObject private var hovering = ViewState(false)
+
+    var body: some View {
+        let on = settings.aboutYou.wishes.contains(wish)
+        Button { settings.aboutYou.wishes = wish.toggled(in: settings.aboutYou.wishes) } label: {
+            Text(wish.title).font(.system(size: 12.5, weight: .medium)).lineLimit(1).foregroundStyle(on ? Color.onInk : .primary)
+                .frame(maxWidth: .infinity).frame(height: 28)
+                .background { if on { CapsuleFill(prominent: true, hovering: hovering.value) } else { RaisedFill(shape: Capsule(), hovering: hovering.value) } }
+                .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .onHover {
+            hovering.value = $0
+            if $0 { pointed.value = wish } else if pointed.value == wish { pointed.value = nil }
+        }
+        .accessibilityAddTraits(on ? .isSelected : []).accessibilityHint(wish.explained)
+    }
+}
+
 /// A service AI can use with the user's key, shared with Translation.
 private struct AIKeyRow: View {
     let service: TranslationService
@@ -654,7 +769,7 @@ private struct AIKeyRow: View {
                 HStack(spacing: 10) {
                     Image(systemName: picked ? "checkmark.circle.fill" : "circle").font(.system(size: 17))
                         .foregroundStyle(picked ? Color.switched : .quiet).opacity(hasKey ? 1 : 0.4)
-                    ServiceLetter(name: service.title)
+                    ServiceTile(service: service)
                     VStack(alignment: .leading, spacing: 1) {
                         Text(service.title).font(.system(size: 13))
                         Text(hasKey ? model + (AIClient.seesPictures(service, model: model) ? "" : " · reads text only") : "No key yet")
@@ -677,16 +792,30 @@ private struct AIKeyRow: View {
     }
 }
 
-/// A service's first letter on a small tile, to tell them apart at a glance. Not its logo, which isn't ours to use.
-private struct ServiceLetter: View {
-    let name: String
+/// A service's logo on a small tile, to tell them apart at a glance; the first letter of one without.
+private struct ServiceTile: View {
+    let logo: ServiceLogo?
+    let title: String
+    var size: CGFloat = 27
 
     var body: some View {
-        Text(name.prefix(1).uppercased()).font(.system(size: 13, weight: .semibold)).foregroundStyle(.primary)
-            .frame(width: 27, height: 27)
-            .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Color.primary.opacity(0.07)))
-            .accessibilityHidden(true)
+        Group {
+            if let logo {
+                Image(nsImage: logo.image(size: (size * 0.6).rounded()))
+            } else if title.isEmpty {
+                Image(systemName: "sparkles").font(.system(size: size * 0.45, weight: .medium)).foregroundStyle(.quiet)
+            } else {
+                Text(title.prefix(1).uppercased()).font(.system(size: size * 0.48, weight: .semibold))
+            }
+        }
+        .foregroundStyle(.primary).frame(width: size, height: size)
+        .background(RoundedRectangle(cornerRadius: size * 0.3, style: .continuous).fill(Color.primary.opacity(0.07)))
+        .accessibilityHidden(true)
     }
+}
+
+extension ServiceTile {
+    init(service: TranslationService, size: CGFloat = 27) { self.init(logo: ServiceLogo(service), title: service.title, size: size) }
 }
 
 /// A sheet to write or change a saved prompt.
@@ -763,7 +892,7 @@ private struct TranslationPage: View {
                     PillPicker(label: "Translate pictures with", values: choices, selection: picked) { $0?.shortTitle ?? "Automatic" }
                 } else {
                     Picker("Translate pictures with", selection: picked) {
-                        ForEach(choices, id: \.self) { Text($0?.shortTitle ?? "Automatic").tag($0) }
+                        ForEach(choices, id: \.self) { ServiceLabel(service: $0, title: $0?.shortTitle ?? "Automatic").tag($0) }
                     }
                     .labelsHidden().fixedSize()
                 }
@@ -821,6 +950,7 @@ private struct TranslationPage: View {
             }
             AddServiceRow(forTranslation: true, settings: settings, keys: keys)
         }
+        .id(SettingsPlace.services)
     }
 
     private var pictureHint: String {
@@ -865,7 +995,7 @@ private struct ServiceRow: View {
                         .font(.system(size: 17))
                         .foregroundStyle(selected ? Color.switched : .quiet)
                         .opacity(service.needsKey && !hasKey ? 0.4 : 1)
-                    ServiceLetter(name: service.title)
+                    ServiceTile(service: service)
                     VStack(alignment: .leading, spacing: 3) {
                         HStack(spacing: 6) {
                             Text(service.title).font(.system(size: 13))
@@ -950,6 +1080,8 @@ private struct APIKeyEditor: View {
     /// Saving the key also picks the service for translating; from the AI page it's picked for AI.
     let forTranslation: Bool
     let close: () -> Void
+    /// The test, to be given up with Cancel.
+    @StateObject private var running = ViewState<Task<Void, Never>?>(nil)
     @StateObject private var draft: ViewState<String>
     @StateObject private var model: ViewState<String>
     @StateObject private var showsKey = ViewState(false)
@@ -979,11 +1111,7 @@ private struct APIKeyEditor: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(alignment: .top, spacing: 12) {
-                Image(systemName: service.isAI ? "sparkles" : "key.fill")
-                    .font(.system(size: 18, weight: .semibold))
-                    .foregroundStyle(.white)
-                    .frame(width: 40, height: 40)
-                    .background(RoundedRectangle(cornerRadius: 9).fill(service.isAI ? Color.brandFill : Color.switched))
+                ServiceTile(service: service, size: 40)
                 VStack(alignment: .leading, spacing: 3) {
                     Text("\(service.title) API Key").font(.title3.weight(.semibold))
                     Text(hasKey ? "Your key is saved. Change the key or the model, then test again to save the change."
@@ -1080,10 +1208,14 @@ private struct APIKeyEditor: View {
                             return
                         }
                         if settings.translationService == service { settings.translationService = .google }
+                        running.value?.cancel()
                         close()
                     }
                 }
-                Button("Cancel", action: close).keyboardShortcut(.cancelAction)
+                Button("Cancel") {
+                    running.value?.cancel()
+                    close()
+                }.keyboardShortcut(.cancelAction)
                 Button("Test & Save", action: test)
                     .keyboardShortcut(.defaultAction)
                     .disabled(!canTest || testing.value)
@@ -1142,9 +1274,11 @@ private struct APIKeyEditor: View {
         let translator = WebTranslator(service: service, key: key, region: settings.microsoftRegion, model: model)
         testing.value = true
         error.value = nil
-        Task { @MainActor in
+        running.value = Task { @MainActor in
             do {
                 _ = try await translator.translate("Hello", to: "vi")
+                // Given up meanwhile: nothing is saved.
+                try Task.checkCancellation()
                 guard keys.set(key, for: service) else {
                     self.error.value = "The key works, but PasteClip couldn't save it. " + (keys.needsMoving ? APIKeys.stillInKeychain : "Try again, and check that the disk isn't full.")
                     testing.value = false
@@ -1219,7 +1353,7 @@ private struct BackupRow: View {
         SettingRow("If it fails, use", able.isEmpty ? "Nothing asked of a model on this Mac leaves it, so no other service steps in."
                    : "When \(service.title) is busy, out of requests or can't be reached. The answer says who gave it.") {
             Picker("If it fails, use", selection: Binding(get: { settings.backup(for: service, among: others) }, set: pick)) {
-                ForEach(able) { Text($0.title).tag(TranslationService?.some($0)) }
+                ForEach(able) { ServiceLabel(service: $0).tag(TranslationService?.some($0)) }
                 Text("Off").tag(TranslationService?.none)
             }
             .labelsHidden().fixedSize().disabled(able.isEmpty)
@@ -1243,7 +1377,7 @@ private struct AddServiceRow: View {
         SettingRow("Add a service", "With your own key, or a model running on this Mac.") {
             Menu {
                 ForEach(TranslationService.allCases.filter { $0.isAI && !keys.hasKey($0) }) { service in
-                    Button(service.title) { adding.value = service }
+                    Button { adding.value = service } label: { ServiceLabel(service: service) }
                 }
                 Divider()
                 Button("Other…") { adding.value = .other(OtherService.newID()) }
@@ -1325,10 +1459,8 @@ private struct OtherServiceEditor: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(alignment: .top, spacing: 12) {
-                Image(systemName: "sparkles")
-                    .font(.system(size: 18, weight: .semibold)).foregroundStyle(.white)
-                    .frame(width: 40, height: 40)
-                    .background(RoundedRectangle(cornerRadius: 9).fill(Color.brandFill))
+                // Known as soon as its address is typed.
+                ServiceTile(logo: typed.flatMap { ServiceLogo(host: $0.host, name: $0.name, isLocal: $0.isLocal) }, title: Self.trimmed(name.value), size: 40)
                 VStack(alignment: .leading, spacing: 3) {
                     Text(isSaved ? "Edit Service" : "Other Service").font(.title3.weight(.semibold))
                     Text("Works with any service or app that is compatible with OpenAI's API.")

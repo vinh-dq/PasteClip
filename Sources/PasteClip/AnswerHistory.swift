@@ -34,7 +34,7 @@ final class AnswerHistory: ObservableObject {
     /// Puts a conversation at the front, new or gone on with.
     func use(_ model: AnswerModel) {
         // Used again from another window: there's nothing to undo any more.
-        if removed === model { removed = nil }
+        removed.removeAll { $0 === model }
         var list = all.filter { $0 !== model }
         list.insert(model, at: 0)
         all = list
@@ -69,24 +69,28 @@ final class AnswerHistory: ObservableObject {
     }
 
     /// Taken off by the user, and for a few seconds easy to have back. Its file goes at once.
-    @Published private(set) var removed: AnswerModel?
+    @Published private(set) var removed: [AnswerModel] = []
     private var forgetting: DispatchWorkItem?
 
     func removeWithUndo(_ model: AnswerModel) {
         remove(model)
         guard !model.isNew else { return }
-        removed = model
+        removed.append(model)
+        forgetSoon()
+    }
+
+    private func forgetSoon() {
         forgetting?.cancel()
-        let work = DispatchWorkItem { [weak self] in self?.removed = nil }
+        let work = DispatchWorkItem { [weak self] in self?.removed = [] }
         forgetting = work
         DispatchQueue.main.asyncAfter(deadline: .now() + 6, execute: work)
     }
 
     /// Puts back the one removed last, where it was.
     func undo() -> AnswerModel? {
-        guard let model = removed else { return nil }
-        forgetting?.cancel()
-        removed = nil
+        guard let model = removed.popLast() else { return nil }
+        // Time for the one before it as well.
+        forgetSoon()
         if !all.contains(where: { $0 === model }) { insert(model) }
         save(model)
         return model
@@ -100,7 +104,7 @@ final class AnswerHistory: ObservableObject {
 
     /// All but the pinned ones, as clearing the history keeps the clips on pinboards.
     func clear() {
-        removed = nil
+        removed = []
         all.filter { !$0.isPinned }.forEach(remove)
         // And those still being read from the disk.
         queue.async { [weak self] in DispatchQueue.main.async { self?.all.filter { !$0.isPinned && $0.isFromBefore }.forEach { self?.remove($0) } } }
@@ -177,4 +181,6 @@ struct SavedChat: Codable {
     var pinned: Bool?
     /// Typed and not sent.
     var draft: String?
+    /// Asked without what the user said about themselves; nil in most.
+    var withoutAbout: Bool?
 }
