@@ -56,3 +56,8 @@ import Testing
     #expect(titles("Paris.", nil, chat: true).first == "More detail" && titles(summary, nil, chat: true).first == "Shorter")
     #expect(AISuggestion.after("Cuộc họp dời sang thứ Sáu lúc chín giờ sáng, vẫn ở phòng cũ.", of: .summarize, inChat: false, languages: ["vi", "en"]).last?.language == "en")
 }
+
+@Test func codeInAListIsCopiedWithoutItsInset() {
+    #expect(AnswerBlock.all(in: "1. Run:\n   ```bash\n   ls\n     -l\n   ```", markdown: true).last == .code("ls\n  -l", language: "bash"))
+    #expect(AnswerBlock.all(in: "```\n  a\nb\n```", markdown: true) == [.code("  a\nb", language: "")])
+}

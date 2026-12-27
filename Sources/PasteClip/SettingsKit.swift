@@ -17,9 +17,29 @@ enum SettingsMetrics {
 struct SettingsPageView<Content: View>: View {
     let title: String
     let subtitle: String
+    /// A part of it to go to, once.
+    @ObservedObject var place: ViewState<SettingsPlace?>
     @ViewBuilder let content: Content
 
     var body: some View {
+        ScrollViewReader { page in
+            scroll
+                .onAppear { go(page) }
+                .onChange(of: place.value) { go(page) }
+        }
+    }
+
+    private func go(_ page: ScrollViewProxy) {
+        guard let to = place.value else { return }
+        // A page just made has no heights yet.
+        DispatchQueue.main.async {
+            // A little under the edge of the window.
+            page.scrollTo(to, anchor: UnitPoint(x: 0.5, y: 0.08))
+            place.value = nil
+        }
+    }
+
+    private var scroll: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
                 Text(title).font(.system(size: 22, weight: .semibold))
@@ -36,6 +56,9 @@ struct SettingsPageView<Content: View>: View {
         .scrollIndicators(.never)
     }
 }
+
+/// A part of a page that is opened from elsewhere.
+enum SettingsPlace: Hashable { case aboutYou, services }
 
 /// Rows on one card with hairlines between them, a title above and small print below.
 struct SettingsGroup<Content: View, Accessory: View>: View {

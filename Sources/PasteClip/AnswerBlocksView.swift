@@ -87,8 +87,36 @@ final class PickedWords: ObservableObject {
         if self.pick != pick { self.pick = pick }
     }
 
-    /// Scrolled or used: until the next one is made.
+    /// Where its buttons are, in the window from its top left; set by their view.
+    var bar = CGRect.zero
+
+    /// Scrolled, or another window is in use: the buttons go, and what is selected stays so.
     func clear() { if pick != nil { pick = nil } }
+
+    /// Done with: nothing stays selected either, or grey words would be left behind.
+    func drop() {
+        clear()
+        if let words = view as? NSTextView, words.selectedRange().length > 0 { words.setSelectedRange(NSRange(location: words.selectedRange().location, length: 0)) }
+        view = nil
+    }
+
+    /// A press anywhere else ends it, as everywhere on the Mac. The text itself sees to a press on it, which may extend what is
+    /// selected or drag it away.
+    func pressed(_ event: NSEvent) {
+        guard let view, let root = view.window?.contentView, event.window === view.window, event.modifierFlags.isDisjoint(with: [.shift, .control]) else { return }
+        let place = root.convert(event.locationInWindow, from: nil)
+        if pick != nil, bar.contains(CGPoint(x: place.x, y: root.isFlipped ? place.y : root.bounds.height - place.y)) { return }
+        if view.isUnder(event) { return }
+        drop()
+    }
+}
+
+private extension NSView {
+    /// Whether the pointer is on this view and not on something lying over it.
+    func isUnder(_ event: NSEvent) -> Bool {
+        guard let root = window?.contentView, let hit = root.hitTest(root.superview?.convert(event.locationInWindow, from: nil) ?? event.locationInWindow) else { return false }
+        return hit === self || hit.isDescendant(of: self)
+    }
 }
 
 private struct PickedWordsKey: EnvironmentKey { static let defaultValue: PickedWords? = nil }
@@ -163,19 +191,21 @@ private struct LaidOutText: NSViewRepresentable {
         return all
     }
 
-    /// Bold words and names in `ticks`. Nothing else: a lone star or underscore is usually meant.
     private static func inline(_ line: String, size: Double, weight: NSFont.Weight, color: NSColor) -> NSAttributedString {
         let all = NSMutableAttributedString()
-        func add(_ words: some StringProtocol, _ font: NSFont) { all.append(NSAttributedString(string: String(words), attributes: [.font: font, .foregroundColor: color])) }
-        let plain = NSFont.systemFont(ofSize: size, weight: weight)
-        var rest = Substring(line)
-        while let found = rest.firstMatch(of: #/\*\*(\S(?:.*?\S)?)\*\*|`([^`]+)`/#) {
-            add(rest[..<found.range.lowerBound], plain)
-            if let bold = found.1 { add(bold, .systemFont(ofSize: size, weight: .semibold)) }
-            if let name = found.2 { add(name, .monospacedSystemFont(ofSize: size * 13 / 14, weight: weight)) }
-            rest = rest[found.range.upperBound...]
+        for span in AnswerSpan.all(in: line) {
+            let weight = span.isBold ? .semibold : weight
+            var font = span.isCode ? NSFont.monospacedSystemFont(ofSize: size * 13 / 14, weight: weight) : .systemFont(ofSize: size, weight: weight)
+            if span.isItalic { font = NSFont(descriptor: font.fontDescriptor.withSymbolicTraits(font.fontDescriptor.symbolicTraits.union(.italic)), size: font.pointSize) ?? font }
+            var look: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: color]
+            if span.isStruck { look[.strikethroughStyle] = NSUnderlineStyle.single.rawValue }
+            if let address = span.address, let url = URL(string: address) {
+                look[.link] = url
+                // Where it really leads, whatever its words say.
+                look[.toolTip] = address
+            }
+            all.append(NSAttributedString(string: span.text, attributes: look))
         }
-        add(rest, plain)
         return all
     }
 
@@ -198,6 +228,8 @@ private struct LaidOutText: NSViewRepresentable {
             view.textContainerInset = .zero
             view.isEditable = false
             view.isSelectable = true
+            // In the colour of the words around it: blue belongs to nothing else here.
+            view.linkTextAttributes = [.underlineStyle: NSUnderlineStyle.single.rawValue, .underlineColor: NSColor.secondaryLabelColor, .cursor: NSCursor.pointingHand]
             view.drawsBackground = false
             view.isVerticallyResizable = false
             view.isHorizontallyResizable = false
@@ -228,6 +260,11 @@ private struct LaidOutText: NSViewRepresentable {
         private var selectedWords: String {
             (string as NSString).substring(with: selectedRange()).replacing(#/(?m)^(•|☐|☑|\d+\.)\t/#) { $0.1 + " " }
         }
+
+        // It hears of the pointer under buttons lying over it as well, and made it the one for text there.
+        override func mouseMoved(with event: NSEvent) { if isUnder(event) { super.mouseMoved(with: event) } else { NSCursor.arrow.set() } }
+        override func cursorUpdate(with event: NSEvent) { if isUnder(event) { super.cursorUpdate(with: event) } else { NSCursor.arrow.set() } }
+        override func mouseEntered(with event: NSEvent) { if isUnder(event) { super.mouseEntered(with: event) } }
 
         // Told once the mouse is let go: under a selection still growing the buttons would run along.
         override func setSelectedRanges(_ ranges: [NSValue], affinity: NSSelectionAffinity, stillSelecting: Bool) {
@@ -285,7 +322,7 @@ private struct AnswerTable: View {
         var ideal = [Double](repeating: 0, count: count), least = ideal
         for row in shown {
             for (i, cell) in row.enumerated() {
-                let cell = AnswerBlock.bare(cell)
+                let cell = AnswerBlock.shown(cell)
                 ideal[i] = max(ideal[i], min(width(cell), 420 * scale))
                 // No word is broken, unless it's as long as a link.
                 let longest = cell.components(separatedBy: .whitespacesAndNewlines).max { $0.count < $1.count } ?? ""
@@ -295,13 +332,28 @@ private struct AnswerTable: View {
         return AnswerBlock.columns(ideal: ideal, least: least, room: Double(room))
     }
 
+    private static func words(_ cell: String, size: Double, weight: Font.Weight) -> AttributedString {
+        AnswerSpan.all(in: cell).reduce(into: AttributedString()) { all, span in
+            var words = AttributedString(span.text), font = Font.system(size: size, weight: span.isBold ? .semibold : weight, design: span.isCode ? .monospaced : .default)
+            if span.isItalic { font = font.italic() }
+            words.font = font
+            if span.isStruck { words.strikethroughStyle = .single }
+            if let address = span.address, let url = URL(string: address) {
+                words.link = url
+                words.underlineStyle = .single
+            }
+            all += words
+        }
+    }
+
     var body: some View {
         let widths = columns, all = widths.reduce(0, +)
         VStack(alignment: .leading, spacing: 0) {
             ForEach(Array(rows.prefix(Self.most).enumerated()), id: \.offset) { r, row in
                 HStack(alignment: .top, spacing: 0) {
                     ForEach(Array(row.enumerated()), id: \.offset) { i, cell in
-                        Text(AnswerBlock.bare(cell)).font(.system(size: 12.5 * scale, weight: r == 0 ? .semibold : i == 0 ? .medium : .regular)).lineSpacing(2 * scale)
+                        Text(Self.words(cell, size: 12.5 * scale, weight: r == 0 ? .semibold : i == 0 ? .medium : .regular)).tint(.primary)
+                            .help(AnswerSpan.all(in: cell).compactMap(\.address).reduce(into: [String]()) { if $0.last != $1 { $0.append($1) } }.joined(separator: "\n")).lineSpacing(2 * scale)
                             .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
                             .padding(.horizontal, Self.padding).padding(.vertical, 7 * scale)
                             .frame(width: widths[i], alignment: .leading)

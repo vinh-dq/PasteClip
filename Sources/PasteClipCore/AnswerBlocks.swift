@@ -22,9 +22,11 @@ public enum AnswerBlock: Equatable {
             if markdown, line.hasPrefix("```") {
                 endWords()
                 var code: [String] = []
+                // In a list the code is as far in as its marks, which isn't part of it.
+                let inset = lines[i].prefix { $0 == " " }.count
                 i += 1
                 // One still being written has no end yet.
-                while i < lines.count, !lines[i].trimmingCharacters(in: .whitespaces).hasPrefix("```") { code.append(lines[i]); i += 1 }
+                while i < lines.count, !lines[i].trimmingCharacters(in: .whitespaces).hasPrefix("```") { code.append(String(lines[i].dropFirst(min(inset, lines[i].prefix { $0 == " " }.count)))); i += 1 }
                 i += 1
                 // Some models put a table in a box meant for code.
                 let filled = code.filter { !$0.allSatisfy(\.isWhitespace) }
@@ -81,10 +83,21 @@ public enum AnswerBlock: Equatable {
     /// The words of a heading line; nil if it's none.
     public static func heading(_ line: String) -> String? { line.firstMatch(of: #/^#{1,6}\s+(.+)$/#).map { String($0.1) } }
 
-    /// Without ** around bold words and ` around names.
+    /// As it's pasted: without the signs around bold words and names, and with the address of a link after its words.
     public static func bare(_ text: String) -> String {
-        text.replacing(#/\*\*(\S(?:.*?\S)?)\*\*/#) { $0.1 }.replacing(#/`([^`\n]+)`/#) { $0.1 }
+        // Its words can be of several looks, and the address is told once.
+        var links: [(words: String, address: String?)] = []
+        for span in AnswerSpan.all(in: text) {
+            if span.address != nil, let last = links.last, last.address == span.address { links[links.count - 1].words += span.text } else { links.append((span.text, span.address)) }
+        }
+        return links.map { words, address in
+            guard let address, address != words, address != "https://" + words, address != "mailto:" + words else { return words }
+            return "\(words) (\(address))"
+        }.joined()
     }
+
+    /// As it's read in the window, where a link is only its words.
+    public static func shown(_ text: String) -> String { AnswerSpan.all(in: text).map(\.text).joined() }
 
     /// The line under a table's head. Cell by cell: one pattern for all of it takes forever on a long line of
     /// dashes that isn't one, as `psql` draws them.
@@ -210,7 +223,7 @@ public struct AnswerCopy: Equatable, Sendable {
         let blocks = AnswerBlock.all(in: answer, markdown: true)
         let isPlain = blocks.allSatisfy { block in
             guard case .text(let text) = block else { return false }
-            return AnswerBlock.bare(text) == text && AnswerLine.all(in: text).allSatisfy { line in
+            return !text.components(separatedBy: "\n").contains { AnswerSpan.all(in: $0).contains(where: \.isMarked) } && AnswerLine.all(in: text).allSatisfy { line in
                 switch line { case .words, .empty: true; default: false }
             }
         }
@@ -232,14 +245,15 @@ public struct AnswerCopy: Equatable, Sendable {
     }
 
     private static func inline(_ line: String) -> String {
-        var rest = Substring(line), all = ""
-        while let found = rest.firstMatch(of: #/\*\*(\S(?:.*?\S)?)\*\*|`([^`]+)`/#) {
-            all += escaped(rest[..<found.range.lowerBound])
-            if let bold = found.1 { all += "<b>\(escaped(bold))</b>" }
-            if let name = found.2 { all += "<code>\(escaped(name))</code>" }
-            rest = rest[found.range.upperBound...]
-        }
-        return all + escaped(rest)
+        AnswerSpan.all(in: line).map { span in
+            var all = escaped(span.text)
+            if span.isCode { all = "<code>\(all)</code>" }
+            if span.isStruck { all = "<s>\(all)</s>" }
+            if span.isItalic { all = "<i>\(all)</i>" }
+            if span.isBold { all = "<b>\(all)</b>" }
+            if let address = span.address { all = "<a href=\"\(escaped(address).replacingOccurrences(of: "\"", with: "&quot;"))\">\(all)</a>" }
+            return all
+        }.joined()
     }
 
     private static func html(_ block: AnswerBlock) -> String {

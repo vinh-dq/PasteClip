@@ -918,12 +918,13 @@ final class FloatingImageWindow {
 
     private func languageMenu() -> NSMenu {
         let menu = NSMenu()
-        func add(_ title: String, _ key: String = "", on: Bool, note: String? = nil, _ action: @escaping () -> Void) {
+        func add(_ title: String, _ key: String = "", on: Bool, note: String? = nil, logo: NSImage? = nil, _ action: @escaping () -> Void) {
             let item = NSMenuItem(title: title, action: #selector(MenuAction.run), keyEquivalent: key)
             item.keyEquivalentModifierMask = []
             let target = MenuAction(action)
             (item.target, item.representedObject) = (target, target)
             item.state = on ? .on : .off
+            item.image = logo
             if let note { item.badge = NSMenuItemBadge(string: note) }
             menu.addItem(item)
         }
@@ -934,9 +935,9 @@ final class FloatingImageWindow {
         let (choices, picked, likely) = translators()
         menu.addItem(.separator())
         menu.addItem(.sectionHeader(title: "Translated by"))
-        add("Automatic", on: picked == nil, note: picked == nil ? state.translator ?? likely : nil) { [weak self] in self?.onPickTranslator(nil) }
+        add("Automatic", on: picked == nil, note: picked == nil ? state.translator ?? likely : nil, logo: NSImage(systemSymbolName: "sparkles", accessibilityDescription: nil)) { [weak self] in self?.onPickTranslator(nil) }
         for service in choices {
-            add(service.shortTitle, on: picked == service, note: service.isAI ? "Sees the picture" : service == .apple ? "Private" : nil) { [weak self] in self?.onPickTranslator(service) }
+            add(service.shortTitle, on: picked == service, note: service.isAI ? "Sees the picture" : service == .apple ? "Private" : nil, logo: ServiceLogo(service)?.image(size: 15)) { [weak self] in self?.onPickTranslator(service) }
         }
         return menu
     }

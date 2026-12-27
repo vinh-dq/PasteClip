@@ -116,6 +116,13 @@ enum Renders {
         let words = "Thanks for the quick turnaround! The new sign looks great."
         panel("ask-text", [], text: words)
         panel("edit-text", [], text: words, editing: true)
+        // What fits the text takes Return: one of the buttons there, or one more over them.
+        panel("ask-error", [], text: "2026-05-04 09:12:02 ERROR could not save the order\nPermissionError: [Errno 13] Permission denied: '/orders/today.txt'")
+        panel("home-message", [store.items.first { $0.text == mail.text }!])
+        panel("ask-message", [], text: mail.text)
+        var shot = ClipItem(kind: .image, imageFile: "none.png")
+        shot.ocrText = "Lemonade stand\nHTTP 502 Bad Gateway"
+        panel("more-picture-error", [shot]) { $0.show(.more) }
         panel("style", [], text: words, editing: true) { $0.show(.style) }
         panel("prompt", [], text: words) { $0.show(.newPrompt) }
         settings.aiProvider = .key
@@ -134,6 +141,16 @@ enum Renders {
             save(AnswerDeskView(desk: desk, access: access, tone: tone, reader: reader), AnswerWindow.defaultSize, to: out.appendingPathComponent("\(name)-\(look).png"), dark: dark)
         }
         answers("chat")
+        chat.attach { [.success(.text(mail.text!))] }
+        RunLoop.main.run(until: Date().addingTimeInterval(0.4))
+        answers("chat-text")
+        chat.forget()
+        var told = AnswerModel.Turn(question: "How do I put up the sign?", request: "")
+        told.answer = "The most likely cause is a **loose *left* hook**. See [the maker's page](https://example.com/sign) or https://example.com/help.\n\n1. Unscrew the ~~right~~ left hook with `key 4`.\n2. Hang it again.\n\n| Part | Price |\n|---|---|\n| **Hook** | 2.50, [shop](https://example.com/shop) |\n| `M4` screw | *free* |"
+        let formats = AnswerModel(SavedChat(id: UUID(), used: Date(), title: "The sign", source: "Gemini", request: .chat, turns: [told], pinned: nil, draft: nil), access: access, history: history)
+        history.use(formats)
+        desk.pick(formats)
+        answers("formats")
         if access.canAsk {
             let asked = AnswerModel(AnswerRequest(items: [item(.text)], title: "Key points", request: AIAction.keyPoints.request(subject: .text), action: .keyPoints), access: access, history: history)
             history.use(asked)
@@ -158,15 +175,42 @@ enum Renders {
         let small = HStack(spacing: 20) {
             DragHint.Words(words: "Pin to Work")
             AIChooser(access: access, settings: settings, title: "Gemini", insteadOf: "GLM", openSettings: {})
+            AIChooser(access: access, settings: settings, title: "OpenAI", openSettings: {})
+            ServiceName(name: "Claude", insteadOf: nil, tellsWell: true)
         }
-        save(small, NSSize(width: 340, height: 60), to: out.appendingPathComponent("small-\(look).png"), dark: dark)
+        let logos = LazyVGrid(columns: Array(repeating: GridItem(.fixed(44)), count: 9), spacing: 12) {
+            ForEach(ServiceLogo.allCases, id: \.self) { logo in Image(nsImage: logo.image(size: 28)).foregroundStyle(.primary).help(logo.rawValue) }
+        }
+        save(logos, NSSize(width: 480, height: 200), to: out.appendingPathComponent("logos-\(look).png"), dark: dark)
+        save(small, NSSize(width: 520, height: 60), to: out.appendingPathComponent("small-\(look).png"), dark: dark)
         settings.aiProvider = .automatic
         // Not real keys, and nothing is sent: only the rows are looked at.
         let keys = APIKeys(directory: folder)
         for service in TranslationService.allCases where service.isAI && ["Gemini", "OpenRouter"].contains(service.title) { keys.set("made-up", for: service) }
+        settings.otherServices = [OtherService(name: "Groq", address: "https://api.groq.com/openai/v1"), OtherService(name: "OpenRouter", address: "https://openrouter.ai/api/v1"),
+                                  OtherService(name: "Ollama", address: "http://localhost:11434/v1"), OtherService(name: "Garden AI", address: "https://ai.example.com/v1")]
         for page in SettingsPage.allCases {
             save(SettingsView(settings: settings, store: store, keys: keys, notes: NoteStore(directory: folder), page: ViewState(page)), SettingsMetrics.window, to: out.appendingPathComponent("settings-\(page.rawValue)-\(look).png"), dark: dark)
         }
+        // What is said about the user, as it's found from a chat: empty, then filled in.
+        func aboutYou(_ name: String) {
+            let place = ViewState<SettingsPlace?>(.aboutYou)
+            save(SettingsView(settings: settings, store: store, keys: keys, notes: NoteStore(directory: folder), page: ViewState(.ai), place: place), SettingsMetrics.window, to: out.appendingPathComponent("\(name)-\(look).png"), dark: dark)
+        }
+        let services = SettingsView(settings: settings, store: store, keys: keys, notes: NoteStore(directory: folder), page: ViewState(.translation), place: ViewState(.services))
+        save(services, SettingsMetrics.window, to: out.appendingPathComponent("services-\(look).png"), dark: dark)
+        aboutYou("about-empty")
+        // The line in a new chat. Nothing is asked.
+        let withKey = AIAccess(store: store, settings: settings, keys: keys)
+        withKey.refresh()
+        save(AnswerDeskView(desk: AnswerDesk(AnswerModel(.chat, access: withKey, history: history), history: history), access: withKey, tone: tone, reader: reader),
+             AnswerWindow.defaultSize, to: out.appendingPathComponent("chat-first-\(look).png"), dark: dark)
+        settings.aboutYou = AboutYou(who: "I run a small drinks stand. Good with people and recipes, not with computers.", wishes: [.short, .plainWords, .frank])
+        settings.writingStyle = "Short sentences. No emoji."
+        aboutYou("about")
+        settings.usesAboutYou = false
+        aboutYou("about-off")
+        settings.usesAboutYou = true
         save(ShortcutsSheet(settings: settings, tone: tone), NSSize(width: 760, height: 520), to: out.appendingPathComponent("shortcuts-\(look).png"), dark: dark)
 
         let state = ShelfState(store: store)

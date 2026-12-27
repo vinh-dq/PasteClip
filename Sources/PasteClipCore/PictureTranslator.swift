@@ -36,7 +36,7 @@ public struct PictureTranslator {
 
     enum Failure: Error { case slow }
 
-    let client: AIClient
+    var client: AIClient
     /// Tests answer requests themselves.
     var session: URLSession?
     /// How long to wait for the first word. A translation service does it in a second: past this one takes over.
@@ -48,7 +48,11 @@ public struct PictureTranslator {
     /// to the next (Gemini: 0.6 to 4.6 s for the same one, with or without the picture), so whichever begins first is used.
     var again: Duration = .milliseconds(1100)
 
-    public init(client: AIClient) { self.client = client }
+    public init(client: AIClient) {
+        self.client = client
+        // What a broken answer has is used, and only the rest asked for: see `translate`.
+        self.client.asksAgain = false
+    }
 
     /// Opens the connection while the text is still being read.
     public func warmUp() async { await AIClient.warmUp(client.service) }

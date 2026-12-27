@@ -77,6 +77,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             self?.answers.open()
         }
         answers.openSettings = { [weak self] in self?.settingsWindow.show(.ai) }
+        answers.openAboutYou = { [weak self] in self?.settingsWindow.show(.ai, at: .aboutYou) }
         shelf.onTranslateImage = { [weak self] item, language in self?.floatingImages.show(item, translate: true, target: language) }
         textPanel.model.actions.answer = { [weak self] request in
             self?.textPanel.hide()

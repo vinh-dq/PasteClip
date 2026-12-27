@@ -282,12 +282,15 @@ final class TranslationController {
     }
 
     private func copyAndClose() {
+        if model.pending { return model.finish { [weak self] in self?.copyAndClose() } }
         guard model.shown != nil else { return NSSound.beep() }
         copy()
         if model.pinned { model.copied.tell() } else { hide() }
     }
 
     private func paste() {
+        // The text was just changed: what is on screen is still the translation of the one before.
+        if model.pending { return model.finish { [weak self] in self?.paste() } }
         guard model.shown != nil else { return NSSound.beep() }
         copy()
         letGo()
@@ -389,6 +392,8 @@ final class TranslationController {
             return true
         }
         if flags == .command, key == "p" { model.pinned.toggle(); return true }
+        // One press, one step: held, it went through all of them and closed the panel.
+        if event.keyCode == 53, event.isARepeat { return true }
         // The field for AI has the keys.
         let asking = editor != nil && !model.editing
         if asking {
@@ -529,6 +534,11 @@ final class TranslationModel: ObservableObject {
     @Published private(set) var phase = Phase.working {
         didSet {
             if case .failed = phase { giveUpWaiting() }
+            if phase != .working, let next = whenDone {
+                whenDone = nil
+                // Once the versions and the note of this one are in place.
+                if translation != nil { DispatchQueue.main.async(execute: next) }
+            }
             // Nothing will come until the user downloads something: AI needn't wait for that.
             if case .needsDownload = phase, waiting != nil { DispatchQueue.main.async { [weak self] in if self?.waiting != nil { self?.useAI() } } }
         }
@@ -704,11 +714,20 @@ final class TranslationModel: ObservableObject {
         shortened = newText.count > Translator.maxLength
         text = String(newText.prefix(Translator.maxLength))
         pending = true
+        whenDone = nil
         editWork?.cancel()
         let work = DispatchWorkItem { [weak self] in self?.textChanged() }
         editWork = work
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.4, execute: work)
     }
+
+    /// Translates what was just typed without waiting for a pause, then does `next`; nothing if it can't, or more is typed.
+    func finish(_ next: @escaping () -> Void) {
+        editWork?.cancel()
+        whenDone = next
+        textChanged()
+    }
+    private var whenDone: (() -> Void)?
 
     /// Back to the text as it came.
     func revert() {
@@ -749,7 +768,8 @@ final class TranslationModel: ObservableObject {
 
     func choose(_ target: String) {
         picked = true
-        guard target != self.target || phase != .working else { return }
+        // The one it's in already: translated anew, the versions AI made of it were lost.
+        if target == self.target, translation != nil || phase == .working { return }
         self.target = target
         run()
     }
@@ -792,6 +812,7 @@ final class TranslationModel: ObservableObject {
 
     func stop() {
         editWork?.cancel()
+        whenDone = nil
         downloadWatch?.cancel()
         tuner.cancel()
         waiting = nil
@@ -1481,19 +1502,19 @@ struct TranslationView: View {
             Menu {
                 Section("Translate with") {
                     ForEach(keys.available) { service in
-                        Toggle(service.title, isOn: Binding(get: { model.isUsing(service) }, set: { _ in model.use(service) }))
+                        Toggle(isOn: Binding(get: { model.isUsing(service) }, set: { _ in model.use(service) })) { ServiceLabel(service: service) }
                     }
                     if let ai = model.aiName {
-                        Toggle(ai, isOn: Binding(get: { model.usesAI && !tuner.access.usesKey }, set: { _ in model.useAppleAI() }))
+                        Toggle(isOn: Binding(get: { model.usesAI && !tuner.access.usesKey }, set: { _ in model.useAppleAI() })) { ServiceLabel(service: .apple, title: ai) }
                     }
                 }
                 if settings.aiEnabled {
                     Section("Ask AI") {
                         ForEach(tuner.access.choices) { choice in
-                            Toggle(choice.title, isOn: Binding(get: { choice.on }, set: { _ in
+                            Toggle(isOn: Binding(get: { choice.on }, set: { _ in
                                 choice.choose?()
                                 if model.usesAI { model.useAI() }
-                            }))
+                            })) { ServiceLabel(service: choice.service, title: choice.title) }
                             .disabled(choice.choose == nil)
                         }
                     }
