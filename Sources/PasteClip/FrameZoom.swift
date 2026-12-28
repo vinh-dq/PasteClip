@@ -48,48 +48,94 @@ final class FrameZoom: ObservableObject {
 /// macOS sends what two fingers do on the trackpad, other than scrolling, to the app in front and not to the window under the pointer. The
 /// shelf leaves the app it was opened over in front, so it never got a pinch. This sees them while the shelf is open, and keeps those
 /// that are for the shelf from the app behind. Without the Accessibility permission it can only see them. It never sees keys.
+///
+/// Everything a trackpad sends, for every app, waits for the answer given here. So it's given on a thread that does nothing else: on the
+/// main one, busy as the shelf opens, scrolling stood still and a click in another app came late.
 final class PinchWatch {
-    private var tap: CFMachPort?
-    var isOn: Bool { tap != nil }
-    private var source: CFRunLoopSource?
-    /// True when the event was for the shelf.
-    private let take: (NSEvent) -> Bool
+    private struct Shared { var places: [CGRect] = []; var tap: CFMachPort? }
+    private let shared = OSAllocatedUnfairLock(uncheckedState: Shared())
+    private var tap: CFMachPort?, isTrusted = false
+    private(set) var isOn = false
+    /// On the main thread, a moment later.
+    private let take: (NSEvent) -> Void
 
-    init(take: @escaping (NSEvent) -> Bool) { self.take = take }
-    deinit { stop() }
+    init(take: @escaping (NSEvent) -> Void) { self.take = take }
+
+    /// The kinds of gesture, as the event itself says it.
+    private static let kind = CGEventField(rawValue: 110)!, zoom: Int64 = 8, doubleTap: Int64 = 22
+
+    /// Where pinches are kept from the app behind, on the screen from its top left as events have it.
+    func cover(_ places: [CGRect]) { shared.withLockUnchecked { $0.places = places } }
+
+    /// Made as the app starts, and from then on only turned on and off: for a second after one is made, macOS drops all that comes from the
+    /// trackpad, for every app. Made anew each time the shelf opened, it couldn't be scrolled at first.
+    func prepare() {
+        // The permission may have been given since.
+        if tap != nil, isTrusted != Paster.isTrusted { discard() }
+        guard tap == nil else { return }
+        make()
+        if !isOn, let tap { CGEvent.tapEnable(tap: tap, enable: false) }
+    }
 
     func start() {
-        guard tap == nil else { return }
-        // Trackpad gestures come as type 29; AppKit tells which they are.
-        let seen: CGEventTapCallBack = { _, type, event, owner in
-            guard let owner else { return Unmanaged.passUnretained(event) }
-            let watch = Unmanaged<PinchWatch>.fromOpaque(owner).takeUnretainedValue()
-            if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
-                if let tap = watch.tap { CGEvent.tapEnable(tap: tap, enable: true) }
-                return Unmanaged.passUnretained(event)
-            }
-            // `NSApp.isActive` says nothing here: it's true while the shelf has the keys, and the pinch still goes to the app in front.
-            guard let made = NSEvent(cgEvent: event), made.type == .magnify || made.type == .smartMagnify else { return Unmanaged.passUnretained(event) }
-            return watch.take(made) ? nil : Unmanaged.passUnretained(event)
-        }
-        let owner = Unmanaged.passUnretained(self).toOpaque(), ways: [CGEventTapOptions] = Paster.isTrusted ? [.defaultTap, .listenOnly] : [.listenOnly]
-        guard let tap = ways.lazy.compactMap({ CGEvent.tapCreate(tap: .cgSessionEventTap, place: .headInsertEventTap, options: $0, eventsOfInterest: CGEventMask(1) << 29, callback: seen, userInfo: owner) }).first else {
-            return zoomLog.error("no pinches: macOS gave no event tap")
-        }
-        zoomLog.debug("watching for pinches, trusted \(Paster.isTrusted)")
-        source = CFMachPortCreateRunLoopSource(nil, tap, 0)
-        CFRunLoopAddSource(CFRunLoopGetMain(), source, .commonModes)
+        prepare()
+        guard let tap else { return zoomLog.error("no pinches: macOS gave no event tap") }
         CGEvent.tapEnable(tap: tap, enable: true)
-        self.tap = tap
+        isOn = true
+        zoomLog.debug("watching for pinches, trusted \(self.isTrusted)")
     }
 
     func stop() {
-        if let tap {
-            CGEvent.tapEnable(tap: tap, enable: false)
-            CFMachPortInvalidate(tap)
-        }
-        if let source { CFRunLoopRemoveSource(CFRunLoopGetMain(), source, .commonModes) }
-        tap = nil
-        source = nil
+        isOn = false
+        cover([])
+        if let tap { CGEvent.tapEnable(tap: tap, enable: false) }
     }
+
+    private func make() {
+        isTrusted = Paster.isTrusted
+        let seen: CGEventTapCallBack = { _, type, event, owner in
+            guard let owner else { return Unmanaged.passUnretained(event) }
+            return Unmanaged<PinchWatch>.fromOpaque(owner).takeUnretainedValue().sees(type, event) ? nil : Unmanaged.passUnretained(event)
+        }
+        // It lives as long as the app does, as the shelf.
+        let owner = Unmanaged.passUnretained(self).toOpaque(), ways: [CGEventTapOptions] = isTrusted ? [.defaultTap, .listenOnly] : [.listenOnly]
+        let ready = DispatchSemaphore(value: 0)
+        let thread = Thread { [shared] in
+            let made = ways.lazy.compactMap({ CGEvent.tapCreate(tap: .cgSessionEventTap, place: .headInsertEventTap, options: $0, eventsOfInterest: CGEventMask(1) << 29, callback: seen, userInfo: owner) }).first
+            shared.withLockUnchecked { $0.tap = made }
+            if let made { CFRunLoopAddSource(CFRunLoopGetCurrent(), CFMachPortCreateRunLoopSource(nil, made, 0), .commonModes) }
+            ready.signal()
+            // Until the tap is given up, which takes its source away.
+            if made != nil { CFRunLoopRun() }
+        }
+        thread.name = "Pinches"
+        thread.qualityOfService = .userInteractive
+        thread.start()
+        ready.wait()
+        tap = shared.withLockUnchecked { $0.tap }
+    }
+
+    private func discard() {
+        if let tap { CFMachPortInvalidate(tap) }
+        shared.withLockUnchecked { $0.tap = nil }
+        tap = nil
+    }
+
+    /// On the thread of its own. True when it's kept from the app in front.
+    private func sees(_ type: CGEventType, _ event: CGEvent) -> Bool {
+        if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
+            if let tap = shared.withLockUnchecked({ $0.places.isEmpty ? nil : $0.tap }) { CGEvent.tapEnable(tap: tap, enable: true) }
+            return false
+        }
+        let kind = event.getIntegerValueField(Self.kind)
+        guard kind == Self.zoom || kind == Self.doubleTap else { return false }
+        let place = pointer()
+        guard shared.withLockUnchecked({ $0.places.contains { $0.contains(place) } }), let copy = event.copy() else { return false }
+        // `NSApp.isActive` says nothing here: it's true while the shelf has the keys, and the pinch still goes to the app in front.
+        DispatchQueue.main.async { [take] in if let made = NSEvent(cgEvent: copy) { take(made) } }
+        return true
+    }
+
+    /// Where the pointer is, from the top left of the first screen; `Walkthrough` has one of its own.
+    var pointer: () -> CGPoint = { CGEvent(source: nil)?.location ?? .zero }
 }

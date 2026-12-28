@@ -43,7 +43,7 @@ struct AISymbol: View {
     }
 }
 
-/// ✦ whose stars twinkle one after another: once each time `opened` sends, and as the pointer comes onto the button.
+/// ✦ that hops a little: once each time `opened` sends, and as the pointer comes onto the button.
 struct AITwinkle: View {
     var size: CGFloat = 12
     let hovering: Bool
@@ -53,7 +53,13 @@ struct AITwinkle: View {
 
     var body: some View {
         AISymbol(size: size)
-            .symbolEffect(.bounce.up.byLayer, options: .speed(0.8), value: times.value)
+            // Not a symbol effect: that draws the star anew for every frame, and each time held up the main thread (about 50 ms
+            // of the shelf's opening) until the frame before was on screen. This only moves it.
+            .keyframeAnimator(initialValue: 0.0, trigger: times.value) { star, up in
+                star.scaleEffect(1 + 0.2 * up).offset(y: -1.5 * up)
+            } keyframes: { _ in
+                KeyframeTrack { CubicKeyframe(1, duration: 0.16); SpringKeyframe(0, duration: 0.42, spring: .bouncy) }
+            }
             .onReceive(opened) { if $0 { twinkle() } }
             .onChange(of: hovering) { _, inside in if inside { twinkle() } }
     }

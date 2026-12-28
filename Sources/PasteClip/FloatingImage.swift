@@ -12,16 +12,15 @@ final class FloatingImages {
     private let settings: AppSettings
     private let translator: ImageTranslator
     private var windows: [FloatingImageWindow] = []
-    /// macOS sends a pinch to the app in front, not to the window under the pointer, so a
-    /// floating image (PasteClip stays in the background) never gets it. This tap sees every
-    /// pinch while images float, zooms the one under the pointer, and keeps the pinch from the
-    /// app behind. Without Accessibility permission it can only watch, not keep it.
-    /// The same tap gives keys to the image under the pointer, so T, ← → and the rest work
-    /// without clicking it first, while the app in front keeps its focus: from when the pointer
-    /// comes onto an image, until a key the image doesn't take. Typing on in another app with
-    /// the pointer resting on an image is left alone, as the pointer got there before the typing.
-    private var pinchTap: CFMachPort?
-    private var pinchSource: CFRunLoopSource?
+    /// Pinches over the images, which macOS sends to the app in front: `PinchWatch`.
+    private lazy var pinches = PinchWatch { [weak self] in self?.pinch($0, at: NSEvent.mouseLocation) }
+    private var moves: [NSObjectProtocol] = []
+    /// macOS sends keys to the app in front. This tap gives them to the image under the pointer, so T, ← → and
+    /// the rest work without clicking it first, while the app in front keeps its focus: from when the pointer
+    /// comes onto an image, until a key the image doesn't take. Typing on in another app with the pointer
+    /// resting on an image is left alone, as the pointer got there before the typing.
+    private var keyTap: CFMachPort?
+    private var keySource: CFRunLoopSource?
     /// When the last key went to another app.
     private var keyElsewhere = Date.distantPast
     /// The image that was clicked last, if no click has been anywhere else since. Only it takes
@@ -79,7 +78,7 @@ final class FloatingImages {
         window.panel.sharingType = settings.hideDuringScreenSharing ? .none : .readOnly
         window.onClose = { [weak self, weak window] in
             self?.windows.removeAll { $0 === window }
-            self?.watchPinches()
+            self?.watchInput()
         }
         window.onEdit = { [weak self, weak window] in
             guard let self, let window else { return }
@@ -137,7 +136,7 @@ final class FloatingImages {
         }
         windows.append(window)
         window.show()
-        watchPinches()
+        watchInput()
         return window
     }
 
@@ -196,7 +195,7 @@ final class FloatingImages {
         }
     }
 
-    private func watchPinches() {
+    private func watchInput() {
         // Clicks in other apps (or on the desktop) end the image's claim on ⌘C. Clicks on the
         // images themselves never reach a global monitor.
         if windows.isEmpty {
@@ -217,50 +216,61 @@ final class FloatingImages {
             }
         }
         if windows.isEmpty {
-            if let pinchTap {
-                CGEvent.tapEnable(tap: pinchTap, enable: false)
-                CFMachPortInvalidate(pinchTap)
+            pinches.stop()
+            moves.forEach(NotificationCenter.default.removeObserver)
+            moves = []
+            if let keyTap {
+                CGEvent.tapEnable(tap: keyTap, enable: false)
+                CFMachPortInvalidate(keyTap)
             }
-            if let pinchSource { CFRunLoopRemoveSource(CFRunLoopGetMain(), pinchSource, .commonModes) }
-            pinchTap = nil
-            pinchSource = nil
+            if let keySource { CFRunLoopRemoveSource(CFRunLoopGetMain(), keySource, .commonModes) }
+            keyTap = nil
+            keySource = nil
             return
         }
-        guard pinchTap == nil else { return }
-        // Trackpad gestures arrive as CGEvent type 29; AppKit turns pinches among them into .magnify.
+        if !pinches.isOn {
+            pinches.start()
+            moves = [NSWindow.didMoveNotification, NSWindow.didResizeNotification].map { name in
+                NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] note in
+                    guard let self, let window = note.object as? NSWindow, self.windows.contains(where: { $0.panel === window }) else { return }
+                    self.coverPinches()
+                }
+            }
+        }
+        coverPinches()
         // Keys only with Accessibility, which handling them needs: listening to them without it
         // would have macOS ask for Input Monitoring as well.
-        var gesture = CGEventMask(1) << 29
-        if Paster.isTrusted {
-            gesture |= CGEventMask(1) << CGEventType.keyDown.rawValue | CGEventMask(1) << CGEventType.keyUp.rawValue
-        }
+        guard keyTap == nil, Paster.isTrusted else { return }
+        let keys = CGEventMask(1) << CGEventType.keyDown.rawValue | CGEventMask(1) << CGEventType.keyUp.rawValue
         guard let tap = CGEvent.tapCreate(tap: .cgSessionEventTap, place: .headInsertEventTap,
-                                          options: Paster.isTrusted ? .defaultTap : .listenOnly,
-                                          eventsOfInterest: gesture, callback: { _, type, event, owner in
+                                          options: .defaultTap,
+                                          eventsOfInterest: keys, callback: { _, type, event, owner in
             guard let owner else { return Unmanaged.passUnretained(event) }
             let images = Unmanaged<FloatingImages>.fromOpaque(owner).takeUnretainedValue()
             if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
-                if let tap = images.pinchTap { CGEvent.tapEnable(tap: tap, enable: true) }
+                if let tap = images.keyTap { CGEvent.tapEnable(tap: tap, enable: true) }
                 return Unmanaged.passUnretained(event)
             }
-            if type == .keyDown || type == .keyUp { return images.key(event) ? nil : Unmanaged.passUnretained(event) }
-            return images.pinch(event) ? nil : Unmanaged.passUnretained(event)
+            return images.key(event) ? nil : Unmanaged.passUnretained(event)
         }, userInfo: Unmanaged.passUnretained(self).toOpaque()) else { return }
         let source = CFMachPortCreateRunLoopSource(nil, tap, 0)
         CFRunLoopAddSource(CFRunLoopGetMain(), source, .commonModes)
         CGEvent.tapEnable(tap: tap, enable: true)
-        pinchTap = tap
-        pinchSource = source
+        keyTap = tap
+        keySource = source
     }
 
-    /// Zooms the floating image under the pointer for a pinch; false for any other gesture, or
-    /// one that isn't over an image, which then goes on as usual.
-    private func pinch(_ event: CGEvent) -> Bool {
-        guard let ns = NSEvent(cgEvent: event), ns.type == .magnify else { return false }
-        let mouse = NSEvent.mouseLocation
-        guard let window = windows.last(where: { $0.panel.frame.contains(mouse) }) else { return false }
-        window.setZoom(window.state.zoom * (1 + ns.magnification), around: mouse)
-        return true
+    func preparePinches() { pinches.prepare() }
+
+    private func coverPinches() {
+        guard let first = NSScreen.screens.first else { return }
+        pinches.cover(windows.map { CGRect(x: $0.panel.frame.minX, y: first.frame.maxY - $0.panel.frame.maxY, width: $0.panel.frame.width, height: $0.panel.frame.height) })
+    }
+
+    /// Zooms the floating image at a place on the screen.
+    func pinch(_ event: NSEvent, at place: NSPoint) {
+        guard event.type == .magnify, let window = windows.last(where: { $0.panel.frame.contains(place) }) else { return }
+        window.setZoom(window.state.zoom * (1 + event.magnification), around: place)
     }
 
     /// A key for the image under the pointer, as above; false lets it go on to the app in front.

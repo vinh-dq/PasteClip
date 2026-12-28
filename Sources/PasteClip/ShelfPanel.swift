@@ -67,7 +67,9 @@ final class ShelfController {
     /// Makes a note of the text of clips.
     var onSaveAsNote: ([ClipItem]) -> Void = { _ in }
 
-    var isVisible: Bool { panel.isVisible }
+    /// Not while it fades out: a press of the shortcut then is to open it again.
+    var isVisible: Bool { isOpen && panel.isVisible }
+    private var isOpen = false
 
     init(store: ClipStore, settings: AppSettings, access: AIAccess, openSettings: @escaping (SettingsPage?) -> Void) {
         self.store = store
@@ -128,6 +130,7 @@ final class ShelfController {
         content.addSubview(frameHost)
         panel.contentView = content
         fadeWithChanges()
+        frame.onMoved = { [weak self] in self?.coverPinches() }
         size.$height.removeDuplicates().dropFirst().receive(on: DispatchQueue.main).sink { [weak self] _ in self?.fitHalo() }.store(in: &subscriptions)
         state.$shortcutsShown.receive(on: DispatchQueue.main).sink { [weak self] in self?.updateShortcuts($0) }.store(in: &subscriptions)
     }
@@ -324,7 +327,7 @@ final class ShelfController {
     private var isTyping: Bool { state.renamingID != nil || state.editing || state.composing }
 
     private func updateShortcuts(_ shown: Bool) {
-        guard shown, panel.isVisible else { return shortcutsSheet.hide() }
+        guard shown, isVisible else { return shortcutsSheet.hide() }
         shortcutsSheet.show(over: panel, at: shelfFrame, atTop: settings.shelfEdge == .top,
                             sharingType: settings.hideDuringScreenSharing ? .none : .readOnly)
     }
@@ -370,7 +373,7 @@ final class ShelfController {
 
     func show() {
         hides += 1
-        let opens = !panel.isVisible
+        let opens = !isVisible, isGone = !panel.isVisible
         if opens { chat = receiver() }
         state.reset()
         frame.follow()
@@ -397,7 +400,8 @@ final class ShelfController {
         // whole SwiftUI view on every frame, which is what made opening feel slow.
         if panel.frame != target { panel.setFrame(target, display: false) }
         fitHalo()
-        panel.alphaValue = 0
+        if isGone { panel.alphaValue = 0 }
+        isOpen = true
         panel.sharingType = settings.hideDuringScreenSharing ? .none : .readOnly
         CardDragMonitor.shared.hint.sharingType = panel.sharingType
         panel.isTried = Self.isTried
@@ -410,7 +414,8 @@ final class ShelfController {
             ctx.timingFunction = CAMediaTimingFunction(name: .easeOut)
             panel.animator().alphaValue = 1
         }
-        rise(fromTop: top)
+        // Opened again while it fades out, it comes back from there.
+        if isGone { rise(fromTop: top) }
         if opens { state.opened.send(true) }
         installMonitors()
     }
@@ -433,7 +438,8 @@ final class ShelfController {
     }
 
     func hide() {
-        guard panel.isVisible else { return }
+        guard isVisible else { return }
+        isOpen = false
         removeMonitors()
         // However the shelf closes (a click in another app, its shortcut, pasting), an edit in
         // progress is saved, as a click outside the frame saves it.
@@ -450,6 +456,7 @@ final class ShelfController {
             // Opened again while fading out: it stays.
             guard let self, self.hides == hide else { return }
             self.panel.orderOut(nil)
+            self.halo.syncVisibility()
             // Out of sight: it opens small, on the newest clip.
             self.state.enlarge(false)
         })
@@ -586,7 +593,26 @@ final class ShelfController {
 
     /// Two fingers over the shelf, while another app is in front.
     private var zoomMonitor: Any?
-    private lazy var pinches = PinchWatch { [weak self] in self?.pinched($0, at: Self.pointer()) ?? false }
+    private lazy var pinches = {
+        let watch = PinchWatch { [weak self] event in
+            let place = Self.pointer()
+            // Something of PasteClip's own lies over the shelf there.
+            if let self, !self.pinched(event, at: place) { self.onPinchElsewhere(event, place) }
+        }
+        if Self.triedPointer != nil { watch.pointer = { Self.triedPointer?() ?? .zero } }
+        return watch
+    }()
+    func preparePinches() { pinches.prepare() }
+    /// A pinch over a floating image that lies over the shelf.
+    var onPinchElsewhere: (NSEvent, NSPoint) -> Void = { _, _ in }
+    /// Told where the shelf and its frame are, each time either moves.
+    private func coverPinches() {
+        guard isVisible, let first = NSScreen.screens.first else { return pinches.cover([]) }
+        let window = panel.frame, frame = self.frame.place.offsetBy(dx: window.minX, dy: 0)
+        let ofFrame = NSRect(x: frame.minX, y: window.maxY - frame.maxY, width: frame.width, height: frame.height)
+        pinches.cover([shelfFrame, ofFrame].map { CGRect(x: $0.minX, y: first.frame.maxY - $0.maxY, width: $0.width, height: $0.height) })
+    }
+    static var triedPointer: (() -> CGPoint)?
     /// Where the pointer is on the screen; `Walkthrough` has one of its own.
     static var pointer: () -> NSPoint = { NSEvent.mouseLocation }
 
@@ -662,6 +688,7 @@ final class ShelfController {
         guard !Self.isTried else { return }
         installDragSource()
         pinches.start()
+        coverPinches()
         zoomMonitor = NSEvent.addLocalMonitorForEvents(matching: [.scrollWheel, .magnify, .smartMagnify]) { [weak self] event in
             self?.zooms(event) == true ? nil : event
         }
