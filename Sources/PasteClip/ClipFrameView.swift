@@ -98,7 +98,7 @@ struct ClipFrameView: View {
             }
             Spacer(minLength: 0)
             if !writes, item != nil || frame.several {
-                if large, zooms { FrameSegments(choices: ["Fit", "100%"], picked: frame.zoomed ? 1 : 0) { frame.zoomed = $0 == 1 } }
+                if large, zooms { ZoomSegments(zoom: frame.zoom, reading: frame.zoom.reading) }
                 if frame.made != nil { sides }
             }
             HStack(spacing: 0) {
@@ -150,10 +150,10 @@ struct ClipFrameView: View {
         }
     }
 
-    /// A picture that is larger than the frame can be looked at closely.
+    /// A picture in the large frame can be looked at as closely as one likes.
     private var zooms: Bool {
-        guard side != .both, let path = frame.picturePath, showsPicture, let size = FileThumbnails.pixelSize(of: path) else { return false }
-        return !FramePicture.isTall(size) && max(size.width / Self.largeWidth, size.height / largeHeight) > 1.4
+        guard frame.items.count == 1, let path = frame.picturePath, FileThumbnails.pixelSize(of: path) != nil else { return false }
+        return side == .both || showsPicture
     }
     private var showsPicture: Bool { if frame.showsMade { if case .picture = frame.made { true } else { false } } else { true } }
 
@@ -239,9 +239,8 @@ struct ClipFrameView: View {
     }
 
     private func picture(_ path: String, other: CGImage? = nil, pointed: CGRect? = nil) -> some View {
-        LoadedPicture(path: path, enlarged: large, actual: large && frame.zoomed && zooms, pointed: pointed, other: other) {
-            // A press looks closer, and another one goes back.
-            if !large { state.enlarge(true) } else if zooms { frame.zoomed.toggle() }
+        LoadedPicture(path: path, enlarged: large, zoom: frame.zoom, pointed: pointed, other: other) {
+            state.enlarge(true)
         }
         .onChange(of: path, initial: true) { overflows.value = FileThumbnails.pixelSize(of: path).map(FramePicture.isTall) == true }
     }
@@ -288,7 +287,7 @@ struct ClipFrameView: View {
                 let lines = item.isImage ? pictureLines(item) : nil
                 Group {
                     if let path = frame.picturePath {
-                        LoadedPicture(path: path, enlarged: true, pointed: line.value.flatMap { lines?[safe: $0]?.place })
+                        LoadedPicture(path: path, enlarged: true, zoom: frame.zoom, beside: true, pointed: line.value.flatMap { lines?[safe: $0]?.place })
                     } else { clip(item, beside: true).background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Color.primary.opacity(0.035))) }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -511,6 +510,19 @@ struct FrameSegments: View {
             }
         }
         .padding(2).background(Capsule().fill(Color.primary.opacity(0.06)))
+    }
+}
+
+/// How large the picture is: as it fits, or the size it was given, which a press takes back to its own.
+struct ZoomSegments: View {
+    let zoom: FrameZoom
+    @ObservedObject var reading: ViewState<FrameZoom.Reading>
+
+    var body: some View {
+        let now = reading.value
+        FrameSegments(choices: ["Fit", now.fits ? "100%" : "\(now.percent)%"], picked: now.fits ? 0 : 1, steady: 52) { $0 == 0 ? zoom.picture?.toFit() : zoom.picture?.toActual() }
+            .monospacedDigit()
+            .help("Pinch, ⌘ scroll or ⌘+ ⌘− to zoom, ⌘0 to fit")
     }
 }
 

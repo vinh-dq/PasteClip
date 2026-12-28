@@ -122,7 +122,7 @@ Skipped one? PasteClip offers it when you need it, or open **Settings → Genera
 
 - **History** of text, formatted text (RTF/HTML), links, colours, images and files, with the app each clip came from
 - **Shelf**: ⌃V slides in a panel from the bottom (or top) of the screen: your clips as cards in rows, day by day, and beside them a frame with the chosen one. Drag its top edge to make it taller and see more clips; double-click the edge to go back.
-- **One frame, two sizes**: the frame shows the clip with Paste, Copy and Edit always in the same place. Space makes it larger, over the cards: a long text to read through, a page-long screenshot as wide as it was, a 5K picture whole or at 100% (click, drag or pinch). Files through Quick Look
+- **One frame, two sizes**: the frame shows the clip with Paste, Copy and Edit always in the same place. Space makes it larger, over the cards: a long text to read through, a page-long screenshot as wide as it was, a picture whole or as close as you like (pinch, ⌘ scroll or ⌘+ ⌘−; a click for its own size, drag to move). Files through Quick Look
 - **Search** across text, titles, file paths, source apps and text found in images (Vision), with or without accents (`da nang` finds Đà Nẵng), plus filters by type, app and date
 - **Undo a deletion**: ⌘Z in the shelf brings back the clips you just deleted, for 5 minutes
 - **Pinboards**: named, coloured collections for clips you want to keep
@@ -279,6 +279,7 @@ These work with the pointer over the image, without clicking it first.
 | ⌘R / click the name in the frame | Name the clip (Return or Esc saves, ⌥Esc cancels, empty removes it) |
 | ⌘1…⌘9 | Paste a card quickly (hold ⌘ to see the numbers; hold it a moment longer to see the shelf's keys) |
 | Space / ⌘Y | Make the frame larger or smaller; the arrows go on walking (Space works when the search field is empty) |
+| Pinch / ⌘ scroll / ⌘+ ⌘− | Zoom the picture in the large frame around the pointer; ⌘0 fits it again, a click goes between fitting and 100%. In the small frame it makes that large first |
 | A | Ask AI about the selected clips: then a number, the arrows, or your own words |
 | ⌘E | Edit a text clip (Esc or ⌘S saves, ⌥Esc discards), or mark up an image (also a single copied image file) |
 | ⌃F | Float the selected images on the screen (configurable) |
@@ -337,7 +338,8 @@ Sources/
     CardPainter.swift     Paints each card once, away from the main thread
     ClipFrameView.swift   The frame beside them, in both sizes: header, content, field for AI, buttons
     FrameModel.swift      What the frame shows: the chosen clip, and the answer or translation kept with it
-    FrameContent.swift    Long text, pictures (whole, as wide, 100%), files
+    FrameContent.swift    Long text, pictures (whole, as wide, zoomed), files
+    FrameZoom.swift       How closely a picture is looked at; pinches, which macOS sends to the app in front
     CardPanel.swift       The panel for text selected in another app: its window, keys and view
     CardPanelModel.swift  What can be asked about it, or about the clips in the frame
     AnswerWindow.swift    The floating window an answer opens in: keys, resizing and view

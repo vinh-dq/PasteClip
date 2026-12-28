@@ -30,8 +30,8 @@ final class FrameModel: ObservableObject {
     @Published private(set) var settled = true
     /// The list of all there is to ask is up, over the content.
     @Published var listShown = false
-    /// The picture at its own size rather than whole.
-    @Published var zoomed = false
+    /// How closely its picture is looked at.
+    let zoom = FrameZoom()
     /// Which file of a clip with several.
     @Published var file = 0
     /// The text being changed or written.
@@ -93,7 +93,7 @@ final class FrameModel: ObservableObject {
         ask.about(chosen)
         guard others else { return }
         if listShown { listShown = false }
-        if zoomed { zoomed = false }
+        zoom.forget()
         if file != 0 { file = 0 }
         settle()
     }
@@ -146,7 +146,6 @@ final class FrameModel: ObservableObject {
         if shown.side != side { changes.send() }
         objectWillChange.send()
         kept[Self.key(items)]?.side = side
-        zoomed = false
         guard side == .both else { return }
         // Two side by side need the room.
         state.enlarge(true)
@@ -161,7 +160,6 @@ final class FrameModel: ObservableObject {
         objectWillChange.send()
         kept[Self.key(items)] = Kept(ids: items.map(\.id), content: Self.content(items), made: made, side: side, watch: watch)
         listShown = false
-        zoomed = false
         mark()
         if side == .both { readLines() }
     }

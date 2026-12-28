@@ -312,10 +312,10 @@ struct QuickLookView: NSViewRepresentable {
     }
 }
 
-/// A picture in the frame: whole, as wide as the frame for one far taller than wide, or at its own size. Dragged about and
-/// pinched where it's larger than its place.
+/// A picture in the frame: whole, or as wide as the frame for one far taller than wide. In the large frame it's pinched to any
+/// size and dragged about.
 struct FramePicture: NSViewRepresentable {
-    enum Fit { case whole, width, actual }
+    enum Fit { case whole, width }
     let image: CGImage
     /// Whose picture it is: another one starts at its own beginning.
     let path: String
@@ -326,7 +326,11 @@ struct FramePicture: NSViewRepresentable {
     var moves = false
     /// A place to point out, in the picture's pixels from its top left.
     var pointed: CGRect?
+    let zoom: FrameZoom
+    /// Beside what was made of it, where it has less room and a size of its own.
+    var beside = false
     var clicked: () -> Void = {}
+    fileprivate var place: String { beside ? path + "|beside" : path }
 
     func makeNSView(context: Context) -> PictureScroll { PictureScroll() }
     func updateNSView(_ view: PictureScroll, context: Context) { view.show(self) }
@@ -348,7 +352,8 @@ struct FramePicture: NSViewRepresentable {
             hasHorizontalScroller = false
             horizontalScrollElasticity = .none
             documentView = picture
-            maxMagnification = 6
+            // Fingers and wheels are taken by the shelf, over all of the frame: `ShelfController.zooms`.
+            allowsMagnification = false
             wantsLayer = true
             layer?.cornerRadius = 10
             layer?.cornerCurve = .continuous
@@ -365,9 +370,9 @@ struct FramePicture: NSViewRepresentable {
             let old = shown
             shown = new
             if old?.image !== new.image { picture.set(new.image) }
-            picture.clicked = new.clicked
+            picture.clicked = { [weak self] in self?.click($0) }
             picture.moves = new.moves
-            allowsMagnification = new.moves
+            new.zoom.picture = self
             if old == nil || old?.path != new.path || old?.fit != new.fit || old?.pixels != new.pixels || old?.moves != new.moves { laidFor = .zero; needsLayout = true }
             if old?.pointed != new.pointed || laidFor == .zero { point(new.pointed) }
         }
@@ -375,21 +380,194 @@ struct FramePicture: NSViewRepresentable {
         override func layout() {
             super.layout()
             guard let shown, bounds.width > 1, bounds.height > 1, laidFor != bounds.size else { return }
+            stopMoving()
             laidFor = bounds.size
-            let size = points
+            hold = nil
+            let size = points, zoom = shown.zoom
+            zoom.begin(shown.moves ? shown.place : "")
+            placing = true
             picture.frame = CGRect(origin: .zero, size: size)
             // A small one grows with the frame too, though not to a blur.
-            let fits = min(bounds.width / size.width, bounds.height / size.height), whole = min(fits, shown.moves ? 3 : 1.5), wide = min(bounds.width / size.width, shown.moves ? 2 : 1.5)
-            let factor: CGFloat = switch shown.fit { case .whole: whole; case .width: wide; case .actual: 1 }
-            minMagnification = min(whole, factor, 1)
+            let whole = min(bounds.width / size.width, bounds.height / size.height, shown.moves ? 3 : 1.5), wide = min(bounds.width / size.width, shown.moves ? 2 : 1.5)
+            fitting = shown.fit == .whole ? whole : wide
+            minMagnification = min(whole, fitting, 1)
+            maxMagnification = max(6, fitting * 3)
+            let factor = min(max(zoom.scale ?? fitting, minMagnification), maxMagnification)
             magnification = factor
-            verticalScrollElasticity = size.height * factor > bounds.height + 1 ? .allowed : .none
             let room = CGSize(width: bounds.width / factor, height: bounds.height / factor)
-            // Its start for one that is read, its middle for one looked at closely.
-            contentView.scroll(to: CGPoint(x: (size.width - room.width) / 2, y: shown.fit == .actual || size.height < room.height ? (size.height - room.height) / 2 : 0))
+            // Where it was looked at; else its start for one that is read, its middle for a whole one.
+            var start = CGPoint(x: (size.width - room.width) / 2, y: size.height < room.height ? (size.height - room.height) / 2 : 0)
+            if zoom.scale != nil { start = CGPoint(x: zoom.middle.x * size.width - room.width / 2, y: zoom.middle.y * size.height - room.height / 2) }
+            contentView.scroll(to: contentView.constrainBoundsRect(CGRect(origin: start, size: room)).origin)
             reflectScrolledClipView(contentView)
-            picture.corner = 10 / factor
+            placing = false
+            zoomed()
             point(shown.pointed)
+        }
+
+        // MARK: Looking closer
+
+        /// As large as it is when nobody has zoomed.
+        private var fitting: CGFloat = 1
+        private var placing = false
+        /// How far the picture in the small frame has been pinched open.
+        private var opened: CGFloat = 0
+
+        private var fits: Bool { abs(magnification / fitting - 1) < 0.015 }
+        private func isInside(_ point: CGPoint) -> CGPoint { CGPoint(x: min(max(point.x, 0), picture.frame.width), y: min(max(point.y, 0), picture.frame.height)) }
+
+        /// What follows from the size it's at.
+        private func zoomed() {
+            let size = picture.frame.size, seen = contentView.bounds.size
+            verticalScrollElasticity = size.height > seen.height + 1 ? .allowed : .none
+            horizontalScrollElasticity = size.width > seen.width + 1 ? .allowed : .none
+            picture.corner = 10 / magnification
+            picture.thin(1.5 / magnification)
+            remember()
+            if let shown, shown.moves { shown.zoom.tell(fits: fits, percent: Int((magnification * 100).rounded()), path: shown.path) }
+        }
+
+        private func remember() {
+            guard !placing, let shown, shown.moves, picture.frame.width > 0 else { return }
+            let seen = contentView.bounds
+            shown.zoom.scale = fits ? nil : magnification
+            shown.zoom.middle = CGPoint(x: seen.midX / picture.frame.width, y: seen.midY / picture.frame.height)
+        }
+
+        override func reflectScrolledClipView(_ clip: NSClipView) {
+            super.reflectScrolledClipView(clip)
+            // Dragged or scrolled: something else is under the fingers now.
+            if !placing { hold = nil }
+            remember()
+        }
+
+        /// `held`, a point of the picture, comes to be at `spot` of this view, or as near as the picture's edges let it.
+        private func set(_ factor: CGFloat, held: CGPoint, at spot: CGPoint) {
+            placing = true
+            magnification = min(max(factor, minMagnification), maxMagnification)
+            let room = CGSize(width: bounds.width / magnification, height: bounds.height / magnification)
+            let start = CGPoint(x: held.x - spot.x / magnification, y: held.y - spot.y / magnification)
+            contentView.scroll(to: contentView.constrainBoundsRect(CGRect(origin: start, size: room)).origin)
+            reflectScrolledClipView(contentView)
+            placing = false
+            zoomed()
+        }
+
+        /// From the window to this view, measured from its top left as the picture is.
+        private func place(_ spot: CGPoint) -> CGPoint {
+            let here = convert(spot, from: nil)
+            return CGPoint(x: here.x - bounds.minX, y: isFlipped ? here.y - bounds.minY : bounds.maxY - here.y)
+        }
+        /// What fingers took hold of. While a picture is lower than its place it stays in the middle, away from them; it comes back under them
+        /// once there's enough of it.
+        private var hold: (picture: CGPoint, spot: CGPoint, last: CFTimeInterval)?
+
+        private func stopMoving() {
+            beat?.invalidate()
+            beat = nil
+            goal = nil
+        }
+
+        /// Where it's on its way to, a little nearer with every frame the screen draws: however roughly a wheel turns, it glides.
+        private var goal: (factor: CGFloat, held: CGPoint, spot: CGPoint)?
+        private var beat: CADisplayLink?, lastBeat: CFTimeInterval = 0
+
+        private func glide(to factor: CGFloat, held: CGPoint, at spot: CGPoint) {
+            let factor = min(max(factor, minMagnification), maxMagnification)
+            guard abs(factor / magnification - 1) > 0.001 else { return stopMoving() }
+            guard !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion, let screen = window?.screen ?? NSScreen.main else { return set(factor, held: held, at: spot) }
+            goal = (factor, held, spot)
+            guard beat == nil else { return }
+            lastBeat = CACurrentMediaTime()
+            let beat = screen.displayLink(target: self, selector: #selector(nearer))
+            beat.add(to: .main, forMode: .common)
+            self.beat = beat
+        }
+
+        @objc private func nearer() {
+            guard let goal, window != nil else { return stopMoving() }
+            let now = CACurrentMediaTime(), left = goal.factor / magnification
+            let part = 1 - exp(-min(now - lastBeat, 0.05) / 0.05)
+            lastBeat = now
+            if abs(left - 1) < 0.004 {
+                set(goal.factor, held: goal.held, at: goal.spot)
+                stopMoving()
+            } else { set(magnification * pow(left, part), held: goal.held, at: goal.spot) }
+        }
+
+        private func go(to factor: CGFloat, around spot: CGPoint? = nil) {
+            stopMoving()
+            hold = nil
+            let spot = spot.map(place) ?? CGPoint(x: bounds.width / 2, y: bounds.height / 2)
+            glide(to: factor, held: isInside(CGPoint(x: contentView.bounds.minX + spot.x / magnification, y: contentView.bounds.minY + spot.y / magnification)), at: spot)
+        }
+
+        func toFit() { go(to: fitting) }
+        func toActual() { go(to: 1) }
+        /// Pressed again while still on the way, it goes on from where that was to end.
+        func step(closer: Bool) { go(to: (goal?.factor ?? magnification) * (closer ? 1.4 : 1 / 1.4)) }
+
+        /// In the small frame a press makes it large. There, one looks closer at the place pressed, and another one goes back.
+        private func click(_ event: NSEvent) {
+            guard let shown else { return }
+            guard shown.moves else { return shown.clicked() }
+            guard event.clickCount == 1 else { return }
+            closer(at: event.locationInWindow)
+        }
+
+        private func closer(at spot: CGPoint) {
+            if fits { go(to: fitting < 0.72 ? 1 : fitting * 2, around: spot) } else { toFit() }
+        }
+
+        /// Two fingers on the trackpad: pinching, or a tap with both. `spot` is in the window.
+        func pinch(_ event: NSEvent, at spot: CGPoint) {
+            if event.type == .smartMagnify { return tapped(at: spot) }
+            pinch(by: event.magnification, begins: event.phase.contains(.began), at: spot)
+        }
+
+        func tapped(at spot: CGPoint) {
+            guard let shown else { return }
+            if shown.moves { closer(at: spot) } else { shown.clicked() }
+        }
+
+        func pinch(by much: CGFloat, begins: Bool, at spot: CGPoint) {
+            guard opens(by: much, begins: begins) else { return }
+            stopMoving()
+            let held = take(spot)
+            set(magnification * (1 + much), held: held, at: place(spot))
+        }
+
+        /// ⌘ and a wheel, or two fingers moved along. A slowly turned wheel tells of a tenth of a line or less, which nobody would see: each notch
+        /// does something. Mice with many fine steps, and apps that smooth a wheel, send as many events as they like.
+        func wheel(by delta: CGFloat, precise: Bool, at spot: CGPoint) {
+            guard delta != 0 else { return }
+            let now = CACurrentMediaTime(), rests = now - lastWheel > 0.06
+            lastWheel = now
+            let much = precise ? delta * 0.01 : (rests ? max(abs(delta), 1) : abs(delta)) * (delta < 0 ? -0.13 : 0.13)
+            let turn = min(max(much, -0.4), 0.4)
+            guard opens(by: turn, begins: rests) else { return }
+            let from = goal?.factor ?? magnification
+            glide(to: from * exp(turn), held: take(spot), at: place(spot))
+        }
+        private var lastWheel: CFTimeInterval = 0
+
+        /// Zoomed in the small frame, that is made large, and the same fingers go on there. True when it's large.
+        private func opens(by much: CGFloat, begins: Bool) -> Bool {
+            guard let shown else { return false }
+            if shown.moves { return true }
+            opened = begins ? much : opened + much
+            if opened > 0.05 { opened = 0; shown.clicked() }
+            return false
+        }
+
+        /// The point of the picture under the fingers, the same one for as long as they stay there.
+        private func take(_ spot: CGPoint) -> CGPoint {
+            let now = CACurrentMediaTime()
+            var new = hold ?? (.zero, .zero, 0)
+            if now - new.last > 0.4 || hypot(new.spot.x - spot.x, new.spot.y - spot.y) > 3 { new = (isInside(picture.convert(spot, from: nil)), spot, now) }
+            new.last = now
+            hold = new
+            return new.picture
         }
 
         private func point(_ place: CGRect?) {
@@ -404,6 +582,9 @@ struct FramePicture: NSViewRepresentable {
 
         /// What it can't scroll itself goes on to whatever it's in.
         override func scrollWheel(with event: NSEvent) {
+            // With ⌘ it doesn't come here: `ShelfController.zooms`.
+            stopMoving()
+            hold = nil
             let room = contentView.documentVisibleRect.size, size = picture.frame.size
             if size.height <= room.height + 1, size.width <= room.width + 1 { nextResponder?.scrollWheel(with: event) } else { super.scrollWheel(with: event) }
         }
@@ -421,9 +602,9 @@ struct FramePicture: NSViewRepresentable {
     }
 
     private final class PictureView: NSView {
-        var clicked: () -> Void = {}
+        var clicked: (NSEvent) -> Void = { _ in }
         var moves = false { didSet { if moves != oldValue { window?.invalidateCursorRects(for: self) } } }
-        var corner: CGFloat = 0 { didSet { image.cornerRadius = corner } }
+        var corner: CGFloat = 0 { didSet { CATransaction.begin(); CATransaction.setDisableActions(true); image.cornerRadius = corner; CATransaction.commit() } }
         private let image = CALayer(), spot = CAShapeLayer()
         private var start: (mouse: NSPoint, origin: NSPoint)?, moved = false
         override var isFlipped: Bool { true }
@@ -448,6 +629,14 @@ struct FramePicture: NSViewRepresentable {
             CATransaction.begin()
             CATransaction.setDisableActions(true)
             image.contents = new
+            CATransaction.commit()
+        }
+
+        /// As thin on screen at every size.
+        func thin(_ width: CGFloat) {
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            spot.lineWidth = width
             CATransaction.commit()
         }
 
@@ -486,7 +675,7 @@ struct FramePicture: NSViewRepresentable {
         }
 
         override func mouseUp(with event: NSEvent) {
-            if start != nil, !moved { clicked() }
+            if start != nil, !moved { clicked(event) }
             start = nil
         }
     }
@@ -529,7 +718,8 @@ final class PictureLoader: ObservableObject {
 struct LoadedPicture: View {
     let path: String
     let enlarged: Bool
-    var actual = false
+    @ObservedObject var zoom: FrameZoom
+    var beside = false
     var pointed: CGRect?
     /// Shown in place of the file's own: its translation.
     var other: CGImage?
@@ -537,18 +727,24 @@ struct LoadedPicture: View {
     @StateObject private var loader = PictureLoader()
 
     private var size: CGSize { FileThumbnails.pixelSize(of: path) ?? CGSize(width: 1, height: 1) }
-    private var most: Int { PictureLoader.most(size, enlarged: enlarged, actual: actual) }
+    private var most: Int { PictureLoader.most(size, enlarged: enlarged, actual: enlarged && zoom.sharp == path) }
 
     var body: some View {
         ZStack {
             // Its thumbnail is there from the card, until the sharp one is.
             let image = other ?? loader.image ?? FileThumbnails.shared.thumbnail(for: path)?.cgImage(forProposedRect: nil, context: nil, hints: nil)
             if let image {
-                FramePicture(image: image, path: path, pixels: size, fit: actual ? .actual : FramePicture.isTall(size) ? .width : .whole, moves: enlarged, pointed: pointed, clicked: clicked)
+                FramePicture(image: image, path: path, pixels: size, fit: FramePicture.isTall(size) ? .width : .whole, moves: enlarged, pointed: pointed, zoom: zoom, beside: beside, clicked: clicked)
             } else { Color.clear }
         }
         .onAppear { loader.load(path, most: most) }
         .onChange(of: "\(path)|\(most)") { loader.load(path, most: most) }
+        // Looked at for a moment, all its pixels are made ready, so that zooming doesn't wait for them.
+        .task(id: "\(path)|\(enlarged)") {
+            guard enlarged, size.width * size.height < 24_000_000 else { return }
+            try? await Task.sleep(for: .seconds(0.35))
+            if !Task.isCancelled { zoom.sharpen(path) }
+        }
     }
 }
 

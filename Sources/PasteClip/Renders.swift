@@ -310,7 +310,8 @@ enum Renders {
         shot("tall-large", tall, large: true)
         shot("big", big)
         shot("big-large", big, large: true)
-        shot("big-actual", big, large: true) { frame.zoomed = true }
+        shot("big-actual", big, large: true) { frame.zoom.picture?.toActual(); RunLoop.main.run(until: Date().addingTimeInterval(0.4)) }
+        shot("big-closer", big, large: true) { frame.zoom.picture?.step(closer: true); RunLoop.main.run(until: Date().addingTimeInterval(0.4)) }
         shot("list", long) { frame.listShown = true }
         let summary = answer(long, "Summarize", .summarize, "How the shared garden is run, in short.\n\n- **Plots:** four by three metres, with shared paths\n- **Gate:** closed in the evening\n- **Paths:** free of pots and hoses")
         frame.start = { _ in summary }

@@ -137,7 +137,7 @@ final class ShelfController {
     private func fadeWithChanges() {
         func changing<P: Publisher<Bool, Never>>(_ one: P) -> AnyPublisher<Void, Never> { one.removeDuplicates().dropFirst().map { _ in }.eraseToAnyPublisher() }
         Publishers.MergeMany([changing(state.$enlarged), changing(state.$editing), changing(state.$composing), changing(state.$renamingID.map { $0 != nil }), changing(frame.$listShown),
-                              changing(frame.$zoomed), changing(frame.ask.$field.map(\.isEmpty)), frame.changes.eraseToAnyPublisher()])
+                              changing(frame.ask.$field.map(\.isEmpty)), frame.changes.eraseToAnyPublisher()])
             .sink { [weak self] in self?.frameHost.fade() }.store(in: &subscriptions)
     }
 
@@ -584,10 +584,87 @@ final class ShelfController {
         drag.install()
     }
 
+    /// Two fingers over the shelf, while another app is in front.
+    private var zoomMonitor: Any?
+    private lazy var pinches = PinchWatch { [weak self] in self?.pinched($0, at: Self.pointer()) ?? false }
+    /// Where the pointer is on the screen; `Walkthrough` has one of its own.
+    static var pointer: () -> NSPoint = { NSEvent.mouseLocation }
+
+    /// `place` is on the screen. True when it was over the shelf: then it's nothing to the app behind, whether there's a picture or not.
+    func pinched(_ event: NSEvent, at place: NSPoint) -> Bool {
+        let isHere = isUnder(place)
+        zoomLog.debug("gesture \(event.type.rawValue) by \(event.type == .magnify ? event.magnification : 0) phase \(event.phase.rawValue) over shelf \(isHere)")
+        guard isHere else { return false }
+        let spot = panel.convertPoint(fromScreen: place)
+        zoomable(at: spot)?.pinch(event, at: spot)
+        return true
+    }
+
+    private func isUnder(_ place: NSPoint) -> Bool {
+        guard isVisible, isDrawn(panel.convertPoint(fromScreen: place)) else { return false }
+        // A floating image or a note over it has its own pinches.
+        let number = NSWindow.windowNumber(at: place, belowWindowWithWindowNumber: 0)
+        return number == panel.windowNumber || NSApp.window(withWindowNumber: number) == nil
+    }
+
+    /// Whether an event sent to the shelf zooms the picture: a pinch, or ⌘ and a wheel. Taken here, before the views, so that it's the same over
+    /// all of the frame, whatever SwiftUI lays over the picture.
+    func zooms(_ event: NSEvent) -> Bool {
+        guard event.type == .scrollWheel else {
+            // They come here only with PasteClip in front, and don't say for which window. What the watch has seen is done already.
+            return pinches.isOn ? isUnder(Self.pointer()) : pinched(event, at: Self.pointer())
+        }
+        guard event.window === panel else { return false }
+        let spot = event.locationInWindow
+        // Apps that smooth a mouse's wheel send events of their own, now and then without the key that is held.
+        let isHeld = event.modifierFlags.contains(.command) || !Self.isTried && NSEvent.modifierFlags.contains(.command)
+        guard isHeld else {
+            // ⌘ let go of, what is left of the turn doesn't move the picture away.
+            if wheelZooms, !event.momentumPhase.isEmpty { return true }
+            wheelZooms = false
+            return false
+        }
+        let picture = zoomable(at: spot)
+        zoomLog.debug("⌘ wheel by \(event.scrollingDeltaY) precise \(event.hasPreciseScrollingDeltas) phase \(event.phase.rawValue) momentum \(event.momentumPhase.rawValue) picture \(picture != nil)")
+        guard let picture else { return false }
+        wheelZooms = true
+        picture.wheel(by: event.scrollingDeltaY, precise: event.hasPreciseScrollingDeltas, at: spot)
+        return true
+    }
+    private var wheelZooms = false
+
+    /// The picture under a point of the window, or the frame's when it's elsewhere on that.
+    private func zoomable(at spot: NSPoint) -> FramePicture.PictureScroll? {
+        if let picture = picture(at: spot) { return picture }
+        guard isInFrame(spot), !frame.listShown, !isTyping, let picture = frame.zoom.picture, picture.window === panel, !picture.isHiddenOrHasHiddenAncestor else { return nil }
+        return picture
+    }
+
+    /// The picture at a point of the window, unless something lies over it.
+    func picture(at spot: NSPoint) -> FramePicture.PictureScroll? {
+        var view = panel.contentView?.hitTest(spot)
+        while let one = view, !(one is FramePicture.PictureScroll) { view = one.superview }
+        return view as? FramePicture.PictureScroll
+    }
+
+    /// ⌘+, ⌘− and ⌘0. In the small frame, closer makes that large first.
+    private func zoom(_ key: String) {
+        guard let path = frame.picturePath, FileThumbnails.pixelSize(of: path) != nil else { return }
+        guard state.enlarged else { return key == "+" ? state.enlarge(true) : () }
+        switch key {
+        case "0": frame.zoom.picture?.toFit()
+        default: frame.zoom.picture?.step(closer: key == "+")
+        }
+    }
+
     private func installMonitors() {
         removeMonitors()
         guard !Self.isTried else { return }
         installDragSource()
+        pinches.start()
+        zoomMonitor = NSEvent.addLocalMonitorForEvents(matching: [.scrollWheel, .magnify, .smartMagnify]) { [weak self] event in
+            self?.zooms(event) == true ? nil : event
+        }
         keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
             guard let self, self.panel.isKeyWindow else { return event }
             return self.handle(event) ? nil : event
@@ -638,6 +715,9 @@ final class ShelfController {
     }
 
     private func removeMonitors() {
+        pinches.stop()
+        if let zoomMonitor { NSEvent.removeMonitor(zoomMonitor) }
+        zoomMonitor = nil
         if let keyMonitor { NSEvent.removeMonitor(keyMonitor) }
         if let clickMonitor { NSEvent.removeMonitor(clickMonitor) }
         if let localClickMonitor { NSEvent.removeMonitor(localClickMonitor) }
@@ -833,6 +913,8 @@ final class ShelfController {
         case "q":
             NSApp.terminate(nil)
             return true
+        case "+", "=": zoom("+"); return true
+        case "-", "0": zoom(chars); return true
         case "y":
             state.enlarge(!state.enlarged)
             return true
