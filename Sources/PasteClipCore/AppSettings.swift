@@ -211,6 +211,8 @@ public final class AppSettings: ObservableObject {
     @Published public var excludedBundleIDs: [String] { didSet { defaults.set(excludedBundleIDs, forKey: "excludedBundleIDs") } }
     @Published public var playSounds: Bool { didSet { defaults.set(playSounds, forKey: "playSounds") } }
     @Published public var shelfEdge: ShelfEdge { didSet { defaults.set(shelfEdge.rawValue, forKey: "shelfEdge") } }
+    /// How tall the shelf was dragged; what fits the screen it's on is up to the shelf.
+    @Published public var shelfHeight: Double { didSet { defaults.set(shelfHeight, forKey: "shelfHeight") } }
     @Published public var appearance: AppAppearance { didSet { defaults.set(appearance.rawValue, forKey: "appearance") } }
     @Published public var shelfHotKey: KeyCombo? { didSet { store(shelfHotKey, "shelfHotKey") } }
     @Published public var stackHotKey: KeyCombo? { didSet { store(stackHotKey, "stackHotKey") } }
@@ -308,7 +310,7 @@ public final class AppSettings: ObservableObject {
     @Published public var microsoftRegion: String { didSet { defaults.set(microsoftRegion, forKey: "microsoftRegion") } }
 
     // AI
-    /// Off hides AI everywhere: the button on cards, the box in the card panel, the shortcut.
+    /// Off hides AI everywhere: the shelf's field, the panel for selected text, the shortcut.
     @Published public var aiEnabled: Bool { didSet { defaults.set(aiEnabled, forKey: "aiEnabled") } }
     /// Asks AI about the text selected in the front app.
     @Published public var aiHotKey: KeyCombo? { didSet { store(aiHotKey, "aiHotKey") } }
@@ -378,8 +380,8 @@ public final class AppSettings: ObservableObject {
     @Published public var aiAllowed: [String] { didSet { defaults.set(aiAllowed, forKey: "aiAllowed") } }
     /// Where the answer window was left: x, y, width, height on screen; empty until it's moved or resized.
     @Published public var answerWindowFrame: [Double] { didSet { defaults.set(answerWindowFrame, forKey: "aiWindowFrame") } }
-    /// AI was opened once, so the hint about it isn't shown again.
-    @Published public var aiHintSeen: Bool { didSet { defaults.set(aiHintSeen, forKey: "aiHintSeen") } }
+    /// The list of chats beside the answer, as it was left.
+    @Published public var aiShowsChats: Bool { didSet { defaults.set(aiShowsChats, forKey: "aiShowsChats") } }
 
     // Timer
     @Published public var timerEnabled: Bool { didSet { defaults.set(timerEnabled, forKey: "timerEnabled") } }
@@ -483,6 +485,7 @@ public final class AppSettings: ObservableObject {
         excludedBundleIDs = defaults.stringArray(forKey: "excludedBundleIDs") ?? Self.defaultExcluded
         playSounds = defaults.object(forKey: "playSounds") as? Bool ?? false
         shelfEdge = ShelfEdge(rawValue: defaults.string(forKey: "shelfEdge") ?? "") ?? .bottom
+        shelfHeight = defaults.object(forKey: "shelfHeight") as? Double ?? 400
         appearance = AppAppearance(rawValue: defaults.string(forKey: "appearance") ?? "") ?? .system
         shelfHotKey = Self.load(defaults, "shelfHotKey", default: .openShelf)
         stackHotKey = Self.load(defaults, "stackHotKey", default: .toggleStack)
@@ -566,7 +569,7 @@ public final class AppSettings: ObservableObject {
         aiPrompts = needsSamples ? AIPrompt.samples : prompts
         aiAllowed = defaults.stringArray(forKey: "aiAllowed") ?? []
         answerWindowFrame = defaults.array(forKey: "aiWindowFrame") as? [Double] ?? []
-        aiHintSeen = defaults.bool(forKey: "aiHintSeen")
+        aiShowsChats = defaults.object(forKey: "aiShowsChats") as? Bool ?? true
         aiTextSize = (defaults.object(forKey: "aiTextSize") as? Int).flatMap(AITextSize.init(rawValue:)) ?? .standard
         translationTargets = defaults.stringArray(forKey: "translationTargets") ?? Translator.defaultTargets
         translationStandIn = defaults.object(forKey: "translationStandIn") as? Bool ?? true

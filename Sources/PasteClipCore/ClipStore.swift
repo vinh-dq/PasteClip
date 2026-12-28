@@ -95,7 +95,7 @@ public final class ClipStore: ObservableObject {
 
     // MARK: - Capture
 
-    func poll() {
+    public func poll() {
         guard pasteboard.changeCount != lastChangeCount else { return }
         lastChangeCount = pasteboard.changeCount
         guard !paused, !captureSuspended else { return }
@@ -279,12 +279,13 @@ public final class ClipStore: ObservableObject {
     }
 
     /// The clip's text with its formatting, for showing and editing. Slack's own formatting comes
-    /// first, as only it has mentions. HTML is parsed with WebKit, so call this on the main thread.
+    /// first, as only it has mentions.
     public func formattedText(for item: ClipItem) -> NSAttributedString? {
         if let contents = pasteboardContents(for: item), let text = SlackFormatting.attributedString(from: contents) {
             return text
         }
         guard let (data, type) = richData(for: item) else { return nil }
+        if type == "html", let text = Self.toEdit(Self.htmlSource(data)), text.length > 0 { return text }
         return Self.attributedString(from: data, type: type)
     }
 
@@ -340,10 +341,46 @@ public final class ClipStore: ObservableObject {
         return nil
     }
 
-    /// Parses formatted text stored as `rtf` or `html`. HTML is parsed with WebKit, so call that on the main thread.
+    /// Reads formatted text stored as `rtf` or `html`, without a picture fetched for it. In a font other apps know, as it may be
+    /// changed and saved.
     public static func attributedString(from data: Data, type: String) -> NSAttributedString? {
-        type == "rtf" ? NSAttributedString(rtf: data, documentAttributes: nil)
-                      : NSAttributedString(html: data, documentAttributes: nil)
+        guard type != "rtf" else { return NSAttributedString(rtf: data, documentAttributes: nil) }
+        return HTMLLook.text(from: htmlSource(data), size: 13, family: "Helvetica")
+    }
+
+    /// A copied page or message to be changed and saved: AppKit's reader keeps all of it, such as highlights, grey words and tables.
+    /// Whatever it would fetch is taken out first, and an emoji's picture becomes the emoji.
+    private static func toEdit(_ html: String) -> NSAttributedString? {
+        var kept = html
+        if let pictures = try? NSRegularExpression(pattern: #"<img\b[^>]*>"#, options: .caseInsensitive) {
+            for found in pictures.matches(in: kept, range: NSRange(kept.startIndex..., in: kept)).reversed() {
+                if let place = Range(found.range, in: kept) { kept.replaceSubrange(place, with: HTMLLook.words(forPicture: String(kept[place]))) }
+            }
+        }
+        for fetched in [#"(?s)<(script|svg|object|video|audio|iframe)\b.*?</\1\s*>"#, #"<(link|iframe|object|embed|video|audio|source|script|base|input|meta\s[^>]*refresh)\b[^>]*>"#, #"url\([^)]*\)"#, #"@import[^;<]*;?"#, #"\sbackground\s*=\s*("[^"]*"|'[^']*'|[^\s>]+)"#] {
+            kept = kept.replacingOccurrences(of: fetched, with: "", options: [.regularExpression, .caseInsensitive])
+        }
+        // Where the page says nothing: a font other apps know, not the reader's own Times.
+        return NSAttributedString(html: Data(("<style>body{font-family:Helvetica;font-size:13px}</style>" + kept).utf8), options: [.characterEncoding: String.Encoding.utf8.rawValue], documentAttributes: nil)
+    }
+
+    private static func htmlSource(_ data: Data) -> String {
+        // Some apps write UTF-16.
+        if data.starts(with: [0xFF, 0xFE]) || data.starts(with: [0xFE, 0xFF]), let text = String(data: data, encoding: .utf16) { return text }
+        if data.count > 3, data[data.startIndex + 1] == 0, let text = String(data: data, encoding: .utf16LittleEndian) { return text }
+        return String(decoding: data, as: UTF8.self)
+    }
+
+    /// The formatting to read, off the main thread: a clip's file, and what to make of it.
+    public func reading(of item: ClipItem) -> (@Sendable (CGFloat) -> NSAttributedString?)? {
+        guard item.hasFormatting else { return nil }
+        let slack = item.pasteboardFile.map(richDir.appendingPathComponent(_:)), url = richURL(for: item), type = item.richType
+        return { size in
+            if let slack, let data = try? Data(contentsOf: slack), let contents = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [[String: Data]],
+               let text = SlackFormatting.attributedString(from: contents) { return text }
+            guard let url, let data = try? Data(contentsOf: url) else { return nil }
+            return type == "rtf" ? NSAttributedString(rtf: data, documentAttributes: nil) : HTMLLook.text(from: Self.htmlSource(data), size: size)
+        }
     }
 
     static func rtf(of text: NSAttributedString) -> Data? {
@@ -391,7 +428,7 @@ public final class ClipStore: ObservableObject {
     public func readText(in item: ClipItem, completion: @escaping (String?) -> Void) {
         if let text = item.ocrText { return completion(text) }
         guard item.isImage, let url = pictureURL(for: item) else { return completion(nil) }
-        TextRecognizer.recognize(imageAt: url, languages: recognitionLanguages) { [weak self] text in
+        TextRecognizer.recognize(imageAt: url, languages: recognitionLanguages, waitedFor: true) { [weak self] text in
             if let self, let text, let i = self.index(of: item.id) {
                 self.items[i].ocrText = text
                 self.items[i].ocrVersion = TextRecognizer.version

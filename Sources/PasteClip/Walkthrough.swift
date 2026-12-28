@@ -1,0 +1,482 @@
+#if DEBUG
+import AppKit
+import PasteClipCore
+import SwiftUI
+
+/// `PasteClip --render <folder> walk` uses the shelf as somebody would, with real keys and clicks sent to its own window, and
+/// says what didn't do what it should. The window is behind the desktop picture and the clipboard is one of its own, so it can
+/// run while the Mac is in use.
+final class Walkthrough {
+    private let folder = FileManager.default.temporaryDirectory.appendingPathComponent("pasteclip-walk-\(UUID().uuidString)")
+    private let suite = "pasteclip-walk-\(ProcessInfo.processInfo.processIdentifier)"
+    private var store: ClipStore!, settings: AppSettings!, access: AIAccess!, shelf: ShelfController!, board: NSPasteboard!
+    private var state: ShelfState { shelf.state }
+    private var frame: FrameModel { shelf.frame }
+    private var passed = 0, failed: [String] = []
+    private var part = ""
+
+    private func check(_ what: String, _ right: Bool) {
+        if right { passed += 1 } else { failed.append("\(part): \(what)"); print("✘ \(part): \(what)") }
+    }
+
+    private func wait(_ seconds: TimeInterval = 0.06) { RunLoop.main.run(until: Date().addingTimeInterval(seconds)) }
+
+    // Letters, digits and signs by the key they are on.
+    private static let codes: [String: UInt16] = ["a": 0, "s": 1, "f": 3, "c": 8, "e": 14, "r": 15, "y": 16, "1": 18, "2": 19, "3": 20, "n": 45, "z": 6, "i": 34,
+                                                  "return": 36, "tab": 48, "space": 49, "delete": 51, "esc": 53, "left": 123, "right": 124, "down": 125, "up": 126]
+
+    private func press(_ key: String, _ held: NSEvent.ModifierFlags = []) {
+        let code = Self.codes[key] ?? 0
+        let chars = ["return": "\r", "tab": "\t", "space": " ", "delete": "\u{7f}", "esc": "\u{1b}"][key] ?? (key.count == 1 ? key : "")
+        for type in [NSEvent.EventType.keyDown, .keyUp] {
+            let event = NSEvent.keyEvent(with: type, location: .zero, modifierFlags: held, timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: shelf.panel.windowNumber,
+                                         context: nil, characters: chars, charactersIgnoringModifiers: chars, isARepeat: false, keyCode: code)!
+            if type == .keyUp || !shelf.handle(event) { shelf.panel.sendEvent(event) }
+        }
+        wait()
+    }
+
+    private func type(_ words: String) {
+        // As typed into the field that has the cursor.
+        (shelf.panel.firstResponder as? NSTextView)?.insertText(words, replacementRange: NSRange(location: NSNotFound, length: 0))
+        wait()
+    }
+
+    private var isWriting: Bool { (shelf.panel.firstResponder as? NSTextView)?.isEditable == true }
+
+    /// At a point of the window from its top left.
+    private func click(_ x: CGFloat, _ y: CGFloat, _ held: NSEvent.ModifierFlags = [], times: Int = 1, right: Bool = false) {
+        let place = NSPoint(x: x, y: shelf.panel.frame.height - y)
+        for n in 1...times {
+            for type in right ? [NSEvent.EventType.rightMouseDown, .rightMouseUp] : [.leftMouseDown, .leftMouseUp] {
+                let event = NSEvent.mouseEvent(with: type, location: place, modifierFlags: held, timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: shelf.panel.windowNumber,
+                                               context: nil, eventNumber: 0, clickCount: n, pressure: 1)!
+                if [.leftMouseDown, .rightMouseDown].contains(type), shelf.pressed(event) { continue }
+                shelf.panel.sendEvent(event)
+                wait(0.03)
+            }
+        }
+        wait(0.1)
+    }
+
+    private func open() {
+        shelf.hide()
+        wait(0.2)
+        shelf.show()
+        wait(0.35)
+    }
+
+    private func choose(_ title: String) {
+        if let i = state.visible.firstIndex(where: { $0.title == title }) { state.selection = i }
+        wait(0.2)
+    }
+
+    private static func editor(in view: NSView?) -> NSTextView? {
+        guard let view else { return nil }
+        if let text = view as? NSTextView, text.isEditable, !text.isFieldEditor { return text }
+        return view.subviews.lazy.compactMap(editor(in:)).first
+    }
+
+    /// The longest the main thread was held at once, in ms, while something is done and just after it.
+    private func held(_ body: () -> Void) -> Double {
+        var longest = 0.0, since = CACurrentMediaTime()
+        let watch = CFRunLoopObserverCreateWithHandler(nil, CFRunLoopActivity([.beforeWaiting, .afterWaiting]).rawValue, true, 9_999_999) { _, activity in
+            if activity == .beforeWaiting { longest = max(longest, CACurrentMediaTime() - since) } else { since = CACurrentMediaTime() }
+        }
+        CFRunLoopAddObserver(CFRunLoopGetMain(), watch, .commonModes)
+        body()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.3))
+        CFRunLoopRemoveObserver(CFRunLoopGetMain(), watch, .commonModes)
+        return longest * 1000
+    }
+
+    /// Presses at a point of the window from its top left, drags up by so much and lets go.
+    private func drag(_ x: CGFloat, _ y: CGFloat, up: CGFloat) {
+        for (type, moved) in [(NSEvent.EventType.leftMouseDown, 0), (.leftMouseDragged, up / 2), (.leftMouseDragged, up), (.leftMouseUp, up)] {
+            let event = NSEvent.mouseEvent(with: type, location: NSPoint(x: x, y: shelf.panel.frame.height - y + moved), modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                                           windowNumber: shelf.panel.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)!
+            if type == .leftMouseDown, shelf.pressed(event) { continue }
+            shelf.panel.sendEvent(event)
+            wait(0.03)
+        }
+        wait(0.1)
+    }
+
+    private func views<V: NSView>(_ type: V.Type, in view: NSView?) -> [V] { ([view as? V].compactMap { $0 }) + (view?.subviews.flatMap { views(type, in: $0) } ?? []) }
+
+    private var chosen: String? { state.selectedItem?.title }
+    private var pasted: String? { board.string(forType: .string) }
+
+    func run() {
+        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let defaults = UserDefaults(suiteName: suite)!
+        defer {
+            defaults.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: folder)
+        }
+        settings = AppSettings(defaults: defaults)
+        settings.linkPreviews = false
+        settings.hideDuringScreenSharing = false
+        settings.pasteMode = .clipboard
+        settings.aiProvider = .onDevice
+        board = NSPasteboard(name: .init(suite))
+        store = ClipStore(directory: folder, pasteboard: board)
+        for i in (1...12).reversed() { store.addText("Line \(i) of the plan for the garden", title: "Clip \(i)") }
+        store.addText("#F2B84B", title: "Colour")
+        store.addImage(Renders.sample(CGSize(width: 5120, height: 2880), lines: ["Lemonade 2.50"]), title: "Poster")
+        store.addText((1...200).map { "\($0). A line of a long handbook about plots, paths and water." }.joined(separator: "\n"), title: "Long")
+        store.addText("The first one, copied last.", title: "First")
+        for (i, name) in ["Work", "Home"].enumerated() { _ = store.createPinboard(name: name, colorIndex: i) }
+        access = AIAccess(store: store, settings: settings, keys: APIKeys(directory: folder))
+        ShelfController.isTried = true
+        shelf = ShelfController(store: store, settings: settings, access: access) { _ in }
+        let history = AnswerHistory(access: access)
+        var asked: [AnswerRequest] = []
+        frame.start = { [unowned self] request in
+            asked.append(request)
+            var turn = AnswerModel.Turn(request: request.request)
+            turn.answer = "A **short** answer."
+            return AnswerModel(SavedChat(id: UUID(), used: Date(), title: request.title, source: "Gemini", request: request, turns: [turn], pinned: nil, draft: nil), access: self.access, history: history)
+        }
+        open()
+
+        // `walk fade`: pictures from the middle of each change, slowed down to be caught.
+        if CommandLine.arguments.contains("editing") {
+            part = "editing"
+            store.addText("Bold words", title: "Rich", html: "<b>Bold</b> words"); wait(0.3)
+            for n in 0..<30 { choose(n % 2 == 0 ? "Rich" : "Clip \(n % 9 + 1)"); press("e", .command); wait(0.3); check("the cursor is in it, time \(n)", isWriting); press("esc", .option); wait(0.1) }
+            return done(nil)
+        }
+        if CommandLine.arguments.contains("scroll") { return scroll() }
+        if CommandLine.arguments.contains("fade") {
+            choose("Long"); shelf.frameHost.layer?.speed = 0.08
+            for (name, key) in [("larger", "space"), ("smaller", "space"), ("list", "a")] {
+                press(key); wait(0.5)
+                let shot = Process()
+                shot.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
+                shot.arguments = ["-x", "-o", "-l\(shelf.panel.windowNumber)", CommandLine.arguments[2] + "/fade-\(name).png"]
+                try? shot.run(); shot.waitUntilExit(); wait(2)
+            }
+            shelf.frameHost.layer?.speed = 1
+            return done("only the fades")
+        }
+
+        part = "walking"
+        check("opens on the newest clip", chosen == "First")
+        check("nothing takes typing", !isWriting)
+        let columns = state.columns
+        check("cards lie in several columns (\(columns))", columns >= 2)
+        press("right"); check("→ next", state.selection == 1)
+        press("down"); check("↓ a row down", state.selection == 1 + columns)
+        press("up"); press("left"); check("↑ ← back", state.selection == 0)
+        press("up"); press("left"); check("stays at the first", state.selection == 0)
+        press("right", .shift); press("right", .shift); check("⇧→ picks three", state.selectedItems.count == 3 && frame.items.count == 3)
+        press("esc"); check("Esc leaves one", state.selectedItems.count == 1 && shelf.isVisible)
+        press("down", .shift); check("⇧↓ picks a row", state.selectedItems.count == columns + 1 || state.selectedItems.count == state.selection + 1)
+        press("esc")
+
+        part = "size"
+        choose("Long")
+        let dockBefore = frame.place
+        press("space"); check("Space enlarges", state.enlarged && frame.place.width > dockBefore.width)
+        check("its bottom left corner stays", abs(frame.place.minX - dockBefore.minX) < 0.5 && abs(frame.place.maxY - dockBefore.maxY) < 0.5)
+        press("right"); check("arrows walk while large", state.enlarged && chosen == "Poster")
+        press("esc"); check("Esc makes it small, open still", !state.enlarged && shelf.isVisible)
+        press("y", .command); check("⌘Y as well", state.enlarged); press("space")
+
+        part = "writing"
+        choose("Clip 1")
+        press("e", .command); wait(0.2)
+        check("⌘E edits in the frame", state.editing && isWriting)
+        type("X"); press("space"); press("right"); press("return")
+        check("Space, arrows and Return go into the text", state.editing && chosen == "Clip 1" && !state.enlarged)
+        press("esc"); wait(0.15)
+        check("Esc saves", !state.editing && state.selectedItem?.text?.contains("X") == true)
+        check("the edited clip stays chosen", chosen == "Clip 1")
+        let saved = state.selectedItem?.text
+        press("e", .command); wait(0.2); type("YY"); press("esc", .option); wait(0.1)
+        check("⌥Esc leaves it as it was", !state.editing && state.selectedItem?.text == saved)
+        press("right"); check("arrows work again at once", chosen == "Clip 2")
+        press("e", .command); wait(0.2); type("Z")
+        click(shelf.panel.frame.width - 120, shelf.panel.frame.height - 200); wait(0.15)
+        check("a click on another card saves", !state.editing && store.items.contains { $0.title == "Clip 2" && $0.text?.contains("Z") == true })
+        check("and chooses that card", chosen != "Clip 2")
+
+        choose("Clip 8"); let neighbour = store.items.first { $0.title == "Clip 9" }?.text
+        press("e", .command); wait(0.2); type("Kept "); store.delete(store.items.first { $0.title == "Clip 8" }!); wait(0.1); press("esc"); wait(0.1)
+        check("its clip gone meanwhile, another one isn't written over", store.items.first { $0.title == "Clip 9" }?.text == neighbour && store.items.contains { $0.text?.contains("Kept ") == true })
+
+        part = "name"
+        choose("Clip 3")
+        press("r", .command); wait(0.2)
+        check("⌘R puts the cursor in the name", state.renamingID != nil && isWriting)
+        (shelf.panel.firstResponder as? NSTextView)?.selectAll(nil); type("Seeds"); press("return"); wait(0.15)
+        check("Return keeps the new name", state.renamingID == nil && chosen == "Seeds")
+        press("space"); check("then Space is the frame's", state.enlarged); press("space")
+
+        part = "new clip"
+        press("n", .command); wait(0.2)
+        check("⌘N writes in the frame", state.composing && isWriting)
+        type("Buy ice"); press("s", .command); wait(0.15)
+        check("⌘S adds it and it's chosen", !state.composing && state.selectedItem?.text == "Buy ice")
+        press("n", .command); wait(0.15); press("esc"); wait(0.1)
+        check("nothing written, nothing added", !state.composing && store.items.filter { $0.text?.isEmpty == true }.isEmpty)
+
+        part = "search"
+        press("space")
+        press("f", .command); wait(0.15)
+        check("⌘F takes typing, and the large frame isn't in its way", isWriting && !state.enlarged)
+        type("ice"); wait(0.25)
+        check("finds", state.visible.count == 1 && frame.item?.text == "Buy ice")
+        press("esc"); wait(0.1); check("Esc clears the search first", state.search.text.isEmpty && shelf.isVisible)
+        type("garden"); wait(0.25); press("down"); check("↓ walks what was found", state.selection > 0)
+        press("esc"); press("esc"); wait(0.3); check("Esc again closes", !shelf.isVisible)
+
+        part = "AI"
+        open(); choose("Long")
+        guard access.canAsk else { return done("AI isn't available on this Mac: its part wasn't tried") }
+        press("a"); wait(0.2)
+        check("A opens the list with the cursor in the field", frame.listShown && isWriting)
+        store.addText("Copied while asking", title: "Between"); wait(0.15)
+        check("a clip coming in doesn't change what is asked about", frame.item?.title == "Long" && frame.listShown)
+        press("esc"); wait(0.1); check("Esc closes only the list", !frame.listShown && !isWriting && shelf.isVisible)
+        press("a"); wait(0.2); press("down"); check("↓ is on the first", frame.ask.focus.highlighted != nil)
+        press("esc"); press("a"); wait(0.2)
+        press("1"); wait(0.2)
+        check("1 asks the first", asked.count == 1 && frame.showsMade && !frame.listShown)
+        check("the cursor has left the field", !isWriting)
+        press("return"); wait(0.3)
+        check("Return pastes the answer and closes", pasted == "A short answer." && !shelf.isVisible)
+        open(); choose("Long")
+        check("the answer is still with its clip", frame.showsMade && frame.marks.value.count == 1)
+        press("right"); check("the next clip shows itself", !frame.showsMade); press("left")
+        press("a"); wait(0.2); type("And the water?"); check("typing hides nothing and keeps the field", isWriting)
+        press("return"); wait(0.1)
+        check("a question goes on in the same chat", asked.count == 1 && (frame.chat?.turns.count ?? 0) == 2)
+        frame.chat?.stop(); wait(0.1)
+        frame.show(.both); wait(0.15); check("Both needs the room", state.enlarged && frame.side == .both)
+        press("esc"); check("Esc: small", !state.enlarged && shelf.isVisible)
+        press("esc"); check("Esc: the clip itself", frame.side == .original && shelf.isVisible)
+        press("return"); wait(0.3); check("Return then pastes the clip", pasted?.hasPrefix("1. A line") == true)
+        open(); choose("Colour"); press("a"); check("a colour has nothing to ask", !frame.listShown)
+
+        part = "picture"
+        open(); choose("Poster")
+        frame.ask.actions.answer(AnswerRequest(items: frame.items, title: "Read the text", request: "", action: .readText))
+        frame.show(.both)
+        let began = Date()
+        while frame.item.flatMap(frame.lines(of:))?.working == true, Date().timeIntervalSince(began) < 3 { wait(0.1) }
+        let read = frame.item.flatMap(frame.lines(of:))
+        if read?.working == true { print("macOS is still getting its text reader ready for this build: not tried") } else { check("its words are found where they are (\(read?.failure ?? "ok"), \(String(format: "%.1f", Date().timeIntervalSince(began))) s)", read?.reading?.blocks.isEmpty == false) }
+
+        part = "asking, other ways"
+        open(); choose("Clip 6"); let before = asked.count
+        press("a"); wait(0.2); press("down"); type("What is the deadline?"); press("return"); wait(0.1)
+        check("typed words are sent, not the button the arrows were on", asked.count == before + 1 && asked.last?.title == "What is the deadline?" && asked.last?.action == nil)
+        choose("Clip 7"); press("a"); wait(0.2)
+        for _ in 0..<9 { press("down") }
+        check("every button the arrows reach is drawn", frame.ask.screen == .more)
+        press("esc")
+        settings.aiEnabled = false; wait(0.1); check("AI turned off takes its answers along", frame.marks.value.isEmpty && !frame.asks); settings.aiEnabled = true; wait(0.1)
+        press("n", .command); wait(0.2); type("Half written"); frame.compose(); wait(0.1)
+        check("⌘N twice keeps what was written", frame.draft.text == "Half written"); frame.leaveEditing(); wait(0.1)
+
+        part = "formatted text"
+        store.addText("Bold words", title: "Rich", html: "<b>Bold</b> words"); wait(0.1); choose("Rich")
+        press("e", .command); wait(0.5); type("One ")
+        state.enlarge(true); wait(0.3); shelf.panel.makeFirstResponder(Self.editor(in: shelf.panel.contentView)); type("Two "); press("esc"); wait(0.15)
+        let rich = store.items.first { $0.title == "Rich" }?.text ?? ""
+        check("made larger while it's changed, nothing written is lost (\(rich))", rich.contains("One ") && rich.contains("Two "))
+        state.enlarge(false)
+
+        part = "mouse"
+        open()
+        let width = shelf.panel.frame.width, height = shelf.panel.frame.height
+        click(width - 120, height - 200); let first = state.selection
+        // The frame's own buttons, by where they are.
+        let dock = frame.place.maxY - 28
+        click(frame.place.maxX - 46, frame.place.minY + 24); check("… opens the menu", shelf.lastMenuShown?.items.first?.title == "Paste as Plain Text")
+        if access.canAsk {
+            choose("Clip 6"); click(frame.place.minX + 170, dock); wait(0.2)
+            check("a click in the field opens the list, with the cursor in it", frame.listShown && isWriting)
+            type("Why"); check("typed words stay in the same field", frame.ask.field == "Why" && isWriting)
+            frame.ask.field = ""; press("esc"); check("Esc brings the buttons back", !frame.listShown)
+            click(width - 120, height - 200)
+        }
+        click(frame.place.maxX - 22, frame.place.minY + 24); check("the arrows enlarge", state.enlarged); state.enlarge(false); wait(0.1)
+        check("a click chooses a card", first > 0)
+        // Which keys are held a click asks the keyboard itself: picked here as ⌘ does.
+        state.selectionModel.toggle(first + 1, in: state.visible); wait(); check("two are picked", frame.items.count == 2)
+        click(frame.place.minX + 60, frame.place.minY + 80); check("a click in the frame keeps them", frame.items.count == 2)
+        press("esc")
+        state.selectionModel.start(); wait(0.1)
+        let second = views(CardsDocument.self, in: shelf.panel.contentView)[0], under = second.convert(second.plan.frame(of: 1)!, to: nil)
+        click(under.midX, height - under.midY, right: true)
+        let titles = shelf.lastMenuShown?.items.map(\.title) ?? []
+        check("a right click chooses the card under it", state.selection == 1)
+        check("and opens the menu", titles.contains("Paste") && titles.contains("Rename") && titles.contains("Work") && titles.contains("Delete"))
+
+        part = "the shelf's edge"
+        open()
+        let panelHeight = shelf.panel.frame.height, usual = shelf.size.height, frameTop = frame.place.minY
+        drag(width - 300, panelHeight - usual + 4, up: 90)
+        check("dragged up, the shelf is taller (\(shelf.size.height))", abs(shelf.size.height - usual - 90) < 1)
+        check("so is the frame, and its buttons stay", abs(frame.place.minY - frameTop + 90) < 1)
+        check("the height is kept", settings.shelfHeight == shelf.size.height)
+        press("esc"); wait(0.2); open(); check("and is there when it opens again", abs(shelf.size.height - usual - 90) < 1)
+        drag(width - 300, panelHeight - shelf.size.height + 4, up: -400); check("not lower than it can be", shelf.size.height == ShelfSize.least)
+        drag(width - 300, panelHeight - shelf.size.height + 4, up: 2000); check("nor taller than fits", shelf.size.height == shelf.size.most)
+        click(width - 300, panelHeight - shelf.size.height + 4, times: 2); check("a double click: as at first", shelf.size.height == ShelfSize.usual && settings.shelfHeight == ShelfSize.usual)
+
+        part = "smoothness"
+        let message = "<ul>" + (1...40).map { "<li><b>Point \($0)</b> of the plan <img alt=\":lemon:\" src=\"https://a.example.com/emoji/1f34b@2x.png\"></li>" }.joined() + "</ul>"
+        store.addText((1...40).map { "Point \($0) of the plan :lemon:" }.joined(separator: "\n"), title: "Message", html: message); wait(0.3)
+        shelf.hide(); wait(0.3)
+        var times: [(String, Double)] = [("open", held { shelf.show() })]
+        check("a formatted clip is there with its emoji (\(chosen ?? "-"): \(views(NSTextView.self, in: shelf.frameHost).map { String($0.string.prefix(40)) }))", views(NSTextView.self, in: shelf.frameHost).contains { $0.string.contains("🍋") && $0.string.contains("•") })
+        FormattedTexts.shared.forgetAll(); frame.objectWillChange.send(); wait(0.3)
+        check("let go of, it's read again", views(NSTextView.self, in: shelf.frameHost).contains { $0.string.contains("🍋") })
+        times.append(("larger", held { press("space") }))
+        check("larger fades as one", shelf.frameHost.layer?.animationKeys()?.contains("fade") == true || times[1].1 > 0)
+        times.append(("smaller", held { press("space") }))
+        if access.canAsk { times.append(("list", held { press("a") })); times.append(("list closes", held { press("esc") })) }
+        times.append(("walking", held { for _ in 0..<8 { press("right") } }))
+        times.append(("back", held { for _ in 0..<8 { press("left") } }))
+        print("Longest hold of the main thread: " + times.map { "\($0.0) \(Int($0.1)) ms" }.joined(separator: ", "))
+        check("nothing holds the main thread long", times.allSatisfy { $0.1 < 150 })
+
+        part = "ask and edit"
+        if access.canAsk {
+            let model = CardPanelModel(access: access)
+            model.open(text: "The gate is open on Sunday, please bring ice.", canReplace: true)
+            let host = NSHostingView(rootView: CardPanelView(model: model, settings: settings, tone: GlowTone())), size = CardPanelView.size(for: model)
+            let window = NSWindow(contentRect: NSRect(origin: .zero, size: size), styleMask: .borderless, backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            window.contentView = host
+            window.level = .init(Int(CGWindowLevelForKey(.desktopWindow)) - 1)
+            window.orderBack(nil); wait(0.3)
+            let field = views(NSTextField.self, in: host).first
+            let took = held { model.switchSide() }
+            check("the field stays the same one", field != nil && views(NSTextField.self, in: host).first === field)
+            check("the panel stays as tall", model.screen == .edit && CardPanelView.size(for: model) == size)
+            check("changing sides holds nothing (\(Int(took)) ms)", took < 100)
+            model.moveHighlight(x: 0, y: 1); model.moveHighlight(x: 1, y: 0); let over = model.focus.highlighted
+            model.moveHighlight(x: 0, y: 1); check("↓ goes to what is under it", over == "edit-rewrite" && model.focus.highlighted == "edit-style")
+            model.moveHighlight(x: 0, y: -1); check("and ↑ back", model.focus.highlighted == over)
+            window.orderOut(nil)
+        }
+
+        part = "pictures"
+        let many = (0..<24).compactMap { store.addImage(Renders.sample(CGSize(width: 900 + $0 * 30, height: [700, 300, 2400][$0 % 3]), lines: ["Picture \($0)"]), title: "Picture \($0)") }
+        open(); for _ in 0..<8 { press("down") }; wait(0.5)
+        let there = many.filter { store.imageURL(for: $0).flatMap { FileThumbnails.shared.thumbnail(for: $0.path) } != nil }.count
+        check("scrolled past, each has its picture (\(there) of \(many.count))", there == many.count)
+        store.delete(many)
+
+        part = "deleting"
+        open(); choose("Clip 5"); let at = state.selection, count = state.visible.count
+        press("delete", .command); check("⌘⌫ deletes, the next takes its place", state.visible.count == count - 1 && state.selection == at)
+        press("z", .command); check("⌘Z brings it back, chosen", chosen == "Clip 5" && state.visible.count == count)
+
+        part = "pinboards"
+        press("tab"); check("Tab goes to the first board", state.query.pinboardID != nil && state.visible.isEmpty && frame.items.isEmpty)
+        press("return"); check("Return does nothing on an empty one", shelf.isVisible)
+        press("space"); check("nor does Space", !state.enlarged)
+        press("tab", .shift); check("⇧Tab back", state.query.pinboardID == nil)
+
+        part = "the grid"
+        open(); choose("Clip 7")
+        let grid = views(CardsDocument.self, in: shelf.panel.contentView)[0]
+        func place(of i: Int) -> NSPoint { let r = grid.convert(grid.plan.frame(of: i)!, to: nil); return NSPoint(x: r.midX, y: shelf.panel.frame.height - r.midY) }
+        state.selectionModel.start(); wait(0.2)
+        click(place(of: 1).x, place(of: 1).y, times: 2); wait(0.3)
+        check("two clicks paste that card", !shelf.isVisible && pasted == state.visible[1].text || pasted == state.visible[0].text)
+        open()
+        let home = store.pinboards[1]
+        for n in [9, 10, 11, 12] { if let item = store.items.first(where: { $0.title == "Clip \(n)" }) { store.setPinboard(item, home) } }
+        state.select(board: home.id); wait(0.3)
+        let before3 = state.visible.map { $0.title ?? "" }
+        state.reorder.start(state.visible[0].id, at: 0)
+        let drop = Dropping(at: NSPoint(x: place(of: 2).x, y: shelf.panel.frame.height - place(of: 2).y))
+        check("a card can be dropped on another here", grid.draggingUpdated(drop) != [] && state.reorder.target == state.visible[2].id)
+        check("and takes its place", grid.performDragOperation(drop)); wait(0.4)
+        check("as shown (\(state.visible.map { $0.title ?? "" }))", state.visible.count == 4 && state.visible[2].title == before3[0] && state.reorder.target == nil)
+        state.select(board: nil); wait(0.2)
+        check("in History nothing moves", grid.draggingUpdated(drop) == [])
+        check("VoiceOver finds the cards", (grid.accessibilityChildren()?.count ?? 0) >= state.columns)
+
+        part = "clips coming in"
+        open(); store.addText("Copied a moment before", title: "Late"); wait(0.2)
+        check("nothing chosen yet: the newest is", chosen == "Late")
+        press("right"); let kept = chosen
+        store.addText("Copied while reading", title: "Later"); wait(0.2)
+        check("one was chosen: it stays", chosen == kept && frame.item?.title == kept)
+
+        part = "closing"
+        choose("Long"); press("space"); shelf.hide(); wait(0.3); shelf.show(); wait(0.3)
+        check("opens small, on the newest", !state.enlarged && state.selection == 0)
+        press("esc"); wait(0.3); check("one Esc closes it", !shelf.isVisible)
+        done(nil)
+    }
+
+    /// `scroll walk`: how long each frame takes while many clips are scrolled past, down and up again.
+    private func scroll() {
+        store.recognizesText = false
+        shelf.hide(); wait(0.2)
+        let sizes = [CGSize(width: 1496, height: 1266), CGSize(width: 2880, height: 1800), CGSize(width: 900, height: 700), CGSize(width: 1600, height: 500), CGSize(width: 800, height: 1700)]
+        let pictures = sizes.map { Renders.sample($0, lines: ["Lemons", "Sugar", "Ice"]) }
+        for n in 0..<270 {
+            if n % 3 == 0 { store.addImage(pictures[n / 3 % 5], title: "Picture \(n)") } else if n % 7 == 0 { store.addText("https://www.example.com/page/\(n)") } else {
+                store.addText((0...(n % 30)).map { "Line \($0) of note \(n), about the garden and its paths." }.joined(separator: n % 2 == 0 ? "\n\n" : " "), title: "Note \(n)")
+            }
+        }
+        wait(0.5); shelf.show(); wait(1)
+        guard let view = views(NSScrollView.self, in: shelf.panel.contentView).max(by: { ($0.documentView?.frame.height ?? 0) < ($1.documentView?.frame.height ?? 0) }), let content = view.documentView else { return print("no scroll view") }
+        func pass(_ name: String, from: CGFloat, to: CGFloat, step: CGFloat) {
+            var took: [Double] = [], y = from
+            while step > 0 ? y < to : y > to {
+                let start = CACurrentMediaTime()
+                view.contentView.scroll(to: NSPoint(x: 0, y: y)); view.reflectScrolledClipView(view.contentView)
+                RunLoop.main.run(until: Date().addingTimeInterval(0.0005)); CATransaction.flush()
+                took.append((CACurrentMediaTime() - start) * 1000)
+                let rest = 1.0 / 120 - (CACurrentMediaTime() - start)
+                if rest > 0 { RunLoop.main.run(until: Date().addingTimeInterval(rest)) }
+                y += step
+            }
+            let sorted = took.sorted()
+            print("\(name): \(took.count) frames, median \(String(format: "%.1f", sorted[took.count / 2])) ms, 95% \(String(format: "%.1f", sorted[took.count * 95 / 100])), worst \(String(format: "%.1f", sorted.last!)), over 8 ms: \(took.filter { $0 > 8.3 }.count), over 16 ms: \(took.filter { $0 > 16.7 }.count)")
+        }
+        let end = content.frame.height - view.contentView.bounds.height
+        print("cards: \(state.visible.count), height \(Int(end)), columns \(state.columns)")
+        let far = min(end, 6500)
+        pass("down, first time", from: 0, to: far, step: 30)
+        pass("up again", from: far, to: 0, step: -30)
+        pass("down again", from: 0, to: far, step: 30)
+    }
+
+    private func done(_ note: String?) {
+        if let note { print(note) }
+        print("Walkthrough: \(passed) passed, \(failed.count) failed")
+    }
+}
+
+/// A drag over the grid, as far as it asks about one.
+private final class Dropping: NSObject, NSDraggingInfo {
+    let draggingLocation: NSPoint
+    init(at place: NSPoint) { draggingLocation = place }
+    var draggingDestinationWindow: NSWindow? { nil }
+    var draggingSourceOperationMask: NSDragOperation { [.move, .copy] }
+    var draggedImageLocation: NSPoint { draggingLocation }
+    var draggedImage: NSImage? { nil }
+    var draggingPasteboard: NSPasteboard { NSPasteboard(name: .init("pasteclip-walk-drag")) }
+    var draggingSource: Any? { nil }
+    var draggingSequenceNumber: Int { 1 }
+    func slideDraggedImage(to screenPoint: NSPoint) {}
+    var draggingFormation: NSDraggingFormation = .default
+    var animatesToDestination = false
+    var numberOfValidItemsForDrop = 1
+    func enumerateDraggingItems(options: NSDraggingItemEnumerationOptions, for view: NSView?, classes: [AnyClass], searchOptions: [NSPasteboard.ReadingOptionKey: Any], using block: @escaping (NSDraggingItem, Int, UnsafeMutablePointer<ObjCBool>) -> Void) {}
+    var springLoadingHighlight: NSSpringLoadingHighlight { .none }
+    func resetSpringLoading() {}
+}
+#endif

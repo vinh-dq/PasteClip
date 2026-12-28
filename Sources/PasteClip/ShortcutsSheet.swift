@@ -3,7 +3,7 @@ import PasteClipCore
 import SwiftUI
 
 /// The shortcuts as they are set now (a cleared one is left out): the ones that work from any app,
-/// then the ones of the open shelf. Glass like the preview popup, with the shelf's top-lit rim.
+/// then the ones of the open shelf. Glass, with the shelf's top-lit rim.
 struct ShortcutsSheet: View {
     @ObservedObject var settings: AppSettings
     let tone: GlowTone
@@ -19,7 +19,8 @@ struct ShortcutsSheet: View {
     }
 
     private var inShelf: [(String, String?)] {
-        [("Paste", "↩"), ("Preview", "Space"), ("AI and actions for the clip", settings.aiEnabled ? "A" : nil), ("Move, extend selection", "← →  ⇧← ⇧→"),
+        [("Paste", "↩"), ("Larger or smaller", "Space"), ("Ask AI, then a number", settings.aiEnabled ? "A" : nil), ("Edit, rename", "⌘E  ⌘R"),
+         ("Move, extend selection", "← → ↑ ↓  with ⇧"),
          ("Next pinboard", settings.nextPinboardKey?.display), ("Quick paste", "\(settings.quickPasteModifier.symbol)1…9"),
          ("Search", "⌘F"), ("Delete", "⌘⌫"), ("Undo delete", "⌘Z")]
     }
@@ -81,10 +82,10 @@ final class ShortcutsSheetController {
         panel.setContentSize(host.fittingSize)
     }
 
-    func show(over shelf: NSPanel, atTop: Bool, sharingType: NSWindow.SharingType) {
+    func show(over shelf: NSPanel, at place: NSRect, atTop: Bool, sharingType: NSWindow.SharingType) {
         let size = panel.frame.size
-        let x = shelf.frame.midX - size.width / 2
-        let y = atTop ? shelf.frame.minY - 10 - size.height : shelf.frame.maxY + 10
+        let x = place.midX - size.width / 2
+        let y = atTop ? place.minY - 10 - size.height : place.maxY + 10
         panel.setFrameOrigin(NSPoint(x: x, y: y))
         panel.sharingType = sharingType
         if panel.parent == nil { shelf.addChildWindow(panel, ordered: .above) }

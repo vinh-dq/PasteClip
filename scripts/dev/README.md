@@ -16,8 +16,12 @@ $T/key 53                                  # Esc
 To check only the look, without touching the Mac being used (debug build; made-up clips, windows behind the desktop picture):
 
 ```sh
-.build/debug/PasteClip --render $TMPDIR/look light     # or dark: the card's panel, shelf, Ask AI, translation as PNGs
+.build/debug/PasteClip --render $TMPDIR/look light     # or dark: the shelf, the panels, Ask AI, translation as PNGs
 ```
+
+`--render <folder> shelf [--only long,both] light` draws only the shelf, in every state of its frame, and `… chat light` the AI window.
+`--render <folder> walk` uses the shelf as somebody would, with keys and clicks sent to a window behind the desktop and a clipboard of
+its own, and lists what didn't do what it should.
 
 `--render <folder> search` instead times the typing in the search field with 1,000 clips (build with `-c release -Xswiftc -DDEBUG`).
 

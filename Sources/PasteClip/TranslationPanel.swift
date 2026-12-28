@@ -1666,6 +1666,8 @@ struct PanelBarButton: View {
     var symbol: String?
     var key: String?
     var prominent = false
+    /// Its key is always there to see, beside its name.
+    var showsKey = false
     let help: String
     let action: () -> Void
     @StateObject private var hovering = ViewState(false)
@@ -1676,7 +1678,7 @@ struct PanelBarButton: View {
             HStack(spacing: 6) {
                 if symbol == AIColors.symbol { AISymbol() } else if let symbol { Image(systemName: symbol).font(.system(size: 12, weight: .medium)) }
                 if let title { Text(title).font(.system(size: 13, weight: .semibold)) }
-                if prominent, let key { Text(key).font(.system(size: 11, weight: .medium, design: .rounded)).opacity(0.75) }
+                if prominent || showsKey, let key { Text(key).font(.system(size: 11, weight: .medium, design: .rounded)).opacity(prominent ? 0.75 : 0.55) }
             }
             .foregroundStyle(!isEnabled ? .faint : prominent ? Color.onInk : Color.primary)
             .padding(.horizontal, title == nil ? 10 : 14)
@@ -1687,7 +1689,7 @@ struct PanelBarButton: View {
                     Capsule().fill(Color.primary.opacity(prominent ? 0.07 : hovering.value && isEnabled ? 0.09 : 0))
                 }
             }
-            .overlay(alignment: .topTrailing) { if !prominent { KeyBadge(key: key) } }
+            .overlay(alignment: .topTrailing) { if !prominent, !showsKey { KeyBadge(key: key) } }
             .contentShape(Capsule())
         }
         .buttonStyle(PressedStyle()).focusable(false).fixedSize()

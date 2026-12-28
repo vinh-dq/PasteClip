@@ -27,6 +27,8 @@ final class CardDragMonitor: NSObject, NSDraggingSource {
     var provider: (() -> [ClipItem]?)?
     var store: ClipStore?
     var shelfWindow: () -> NSWindow? = { nil }
+    /// The shelf itself, whose window is taller.
+    var shelfFrame: () -> NSRect = { .zero }
     var didBegin: ([ClipItem]) -> Void = { _ in }
     var didEnd: () -> Void = {}
     var didLeaveShelf: () -> Void = {}
@@ -192,8 +194,8 @@ final class CardDragMonitor: NSObject, NSDraggingSource {
 
     func draggingSession(_ session: NSDraggingSession, movedTo screenPoint: NSPoint) {
         hint.follow(screenPoint)
-        guard !left, let window = shelfWindow() else { return }
-        if !window.frame.insetBy(dx: -60, dy: -60).contains(screenPoint) {
+        guard !left, shelfWindow() != nil else { return }
+        if !shelfFrame().insetBy(dx: -60, dy: -60).contains(screenPoint) {
             left = true
             didLeaveShelf()
         }

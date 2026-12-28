@@ -10,14 +10,8 @@ struct SourceApp: Identifiable, Equatable {
     let name: String
 }
 
-/// Frame of the selected card while the preview popup is open. Kept outside `ShelfState`
-/// so that scrolling doesn't redraw the whole shelf.
-final class CardFrameTracker: ObservableObject {
-    @Published var frame: CGRect?
-}
-
-/// Which card is selected. Separate from `ShelfState` so that selecting a card only
-/// redraws the card row, not the whole shelf.
+/// Which card is selected. Separate from `ShelfState` so that selecting a card doesn't
+/// redraw the whole shelf.
 final class SelectionModel: ObservableObject {
     /// The card the keyboard is on.
     @Published var index = 0
@@ -25,6 +19,8 @@ final class SelectionModel: ObservableObject {
     @Published private(set) var picked: Set<UUID> = []
     /// Bumped when the row should scroll to the selection (keyboard moves, not clicks).
     @Published private(set) var scrollRequest = 0
+    /// The row is there at once rather than scrolling: the shelf opens, or shows other clips.
+    private(set) var jumps = false
     /// Where a ⇧ range starts: the last card selected without ⇧.
     private var anchor = 0
 
@@ -33,11 +29,19 @@ final class SelectionModel: ObservableObject {
         if self.index != index { self.index = index }
         if !picked.isEmpty { picked = [] }
         anchor = index
+        jumps = false
         if scroll { scrollRequest += 1 }
     }
 
+    /// The first one, without scrolling there: what is shown is another list, or the shelf has just opened.
+    func start() {
+        select(0, scroll: false)
+        jumps = true
+        scrollRequest += 1
+    }
+
     /// Brings the selected card into view, keeping what's picked.
-    func reveal() { scrollRequest += 1 }
+    func reveal() { jumps = false; scrollRequest += 1 }
 
     /// The selected clip moved along the row (a new clip came in before it): goes with it.
     func follow(to index: Int) {
@@ -129,31 +133,43 @@ final class ReorderModel: ObservableObject {
 /// UI state for the shelf, shared with the panel controller for keyboard handling.
 final class ShelfState: ObservableObject {
     /// The card under the pointer. Not published: only read when a drag starts.
+    /// The card at a point of the shelf's window, or the one being pressed there. Asked when it's needed: cards move under a pointer that is still.
+    var cardAt: (NSPoint) -> UUID? = { _ in nil }
+    var pressedCard: () -> UUID? = { nil }
     var hoveredCardID: UUID?
     @Published var query = ClipQuery()
     @Published var focusToken = UUID()
-    @Published var previewing = false
+    /// The frame is larger, over the cards.
+    @Published private(set) var enlarged = false
     @Published var shortcutsShown = false
+    /// The chosen clip's text is being changed in the frame.
     @Published var editing = false
-    /// Writing a new text clip.
+    /// A new text clip is being written there.
     @Published var composing = false
-    /// A text field inside the preview or composer has focus, so typing should reach it.
-    @Published var textInputActive = false
-    /// The clip whose title is being edited on its card. Keys go to the title field meanwhile.
+    /// The clip whose name is being changed there. Keys go to its field meanwhile.
     @Published var renamingID: UUID?
+    /// The cursor is in the field for AI.
+    var typesQuestion = false
     /// A pinboard's name is being typed in its popover (new, edit or delete). Keys go there.
     var pinboardFormOpen = false
-    /// Saves the text being edited in the popup; set while editing.
+    /// Asks for a new pinboard, for the clips to go on once it's there.
+    @Published var newBoardFor: [ClipItem]?
+    /// Saves the text being changed or written; set while it is.
     var commitEdit: (() -> Void)?
-    /// Moves to the previous (-1) or next (1) file of a clip with several files; set while its
-    /// preview shows one.
-    var stepFile: ((Int) -> Void)?
     /// Clips matching the query. Recomputed only when the clips or the query change.
     @Published private(set) var visible: [ClipItem] = []
+    /// Them by the day they were copied, in History; a pinboard keeps its own order, in one group.
+    @Published private(set) var days: [Day] = []
+    struct Day: Identifiable, Equatable {
+        let date: Date?
+        var clips: Range<Int>
+        var id: Date { date ?? .distantPast }
+    }
+    /// How many cards lie side by side.
+    @Published var columns = 3
     /// Apps that clips came from, sorted by name.
     @Published private(set) var sourceApps: [SourceApp] = []
 
-    let cardFrame = CardFrameTracker()
     /// Sends true each time the shelf comes on screen. Kept for views made only after the first time.
     let opened = CurrentValueSubject<Bool, Never>(false)
     let heldKeys = HeldKeys()
@@ -164,37 +180,20 @@ final class ShelfState: ObservableObject {
     let search = SearchText()
     private var searching: DispatchWorkItem?
     var onPaste: (ClipItem, Bool) -> Void = { _, _ in }
-    /// Copies a clip and closes the shelf, as ⌘C does.
-    var onCopy: (ClipItem) -> Void = { _ in }
-    /// Pastes several clips together.
-    var onPasteMany: ([ClipItem], Bool) -> Void = { _, _ in }
-    /// Translates a clip, into the given language or the first one it isn't in.
-    var onTranslate: (ClipItem, String?) -> Void = { _, _ in }
     var onOpenSettings: () -> Void = {}
+    /// The AI window: about what the frame shows, the cards chosen, or anything.
+    var onAskAI: () -> Void = {}
     /// With the clips to ask about, if any.
     var onOpenChats: ([ClipItem]) -> Void = { _ in }
-    /// Opens an image clip in the image editor.
-    var onEditImage: (ClipItem) -> Void = { _ in }
-    /// Floats image clips on the screen.
-    var onFloatImages: ([ClipItem]) -> Void = { _ in }
-    /// Floats images with their text translated where it is.
-    var onTranslateImages: ([ClipItem]) -> Void = { _ in }
-    /// Makes a note of the text of clips.
-    var onSaveAsNote: ([ClipItem]) -> Void = { _ in }
-    /// Opens the card panel over the selected card, with the cursor in its AI field.
-    var onAskAI: () -> Void = {}
-    /// The card panel is about to open over the selected card, once the card says where it is.
-    @Published var panelPending = false
-    /// ✦ on the selected card says what it is. Settled when the shelf opens: the words going while
-    /// it's open would slide the button beside it under the pointer.
-    @Published var showsAIHint = false
-    /// How many clips were just deleted, while Undo is offered. Of its own, so only the hint redraws.
-    let deletedHint = ViewState(0)
+    /// What was just done, for some seconds. Of its own, so that only its line redraws.
+    let news = ViewState<ShelfNews.News?>(nil)
     var onUndoDelete: () -> Void = {}
-    /// The card panel is up, about the selected clips.
-    var panelOpen = false
-    /// The card's translate button: an image is translated where its text is, anything else in the translation panel.
-    var onTranslateClip: (ClipItem) -> Void = { _ in }
+    /// Says what was done, for a moment.
+    var onTell: (String) -> Void = { _ in }
+    /// The menu of the chosen cards.
+    var onMenu: () -> Void = {}
+    /// Something was asked about the clip or is being made of it, so it stays the chosen one.
+    var isBusy: () -> Bool = { false }
     private var subscriptions = Set<AnyCancellable>()
 
     init(store: ClipStore) {
@@ -202,13 +201,14 @@ final class ShelfState: ObservableObject {
         store.$items.combineLatest($query)
             .sink { [weak self] items, query in
                 guard let self else { return }
-                // A clip being read or edited stays the selected one when the row changes: copying
-                // from its text adds a clip in front of it, and the edit went with the popup. So does
-                // saving an answer from the card panel.
-                let current = self.panelOpen || (self.previewing && !self.composing) ? self.selectedItem?.id : nil
+                // A clip that was chosen, or is being read or changed, stays the chosen one when another comes in before it.
+                // With nothing chosen yet the newest is: copied just before the shelf opened, it may come a moment after.
+                let current = self.choseCard || self.enlarged || self.editing || self.isBusy() ? self.selectedItem?.id : nil
                 let found = query.apply(items, index: self.searchIndex)
                 // Another letter often finds the same clips: the row needn't be drawn again for it.
                 if found != self.visible { self.visible = found }
+                let days = Self.days(of: found, history: query.pinboardID == nil)
+                if days != self.days { self.days = days }
                 if let current, let i = self.visible.firstIndex(where: { $0.id == current }) { self.selectionModel.follow(to: i) }
             }
             .store(in: &subscriptions)
@@ -221,7 +221,8 @@ final class ShelfState: ObservableObject {
             .store(in: &subscriptions)
         // A new search, filter or tab starts a new selection.
         $query.removeDuplicates()
-            .sink { [weak self] _ in self?.selectionModel.clearPicks() }
+            // Here rather than once the view has seen it: by then another card may have been chosen (Undo, an arrow key).
+            .dropFirst().sink { [weak self] _ in self?.selectionModel.start() }
             .store(in: &subscriptions)
         store.$items
             .sink { [weak self] items in
@@ -256,6 +257,20 @@ final class ShelfState: ObservableObject {
         if !search.text.isEmpty { search.text = "" }
     }
 
+    private static func days(of items: [ClipItem], history: Bool) -> [Day] {
+        guard history else { return items.isEmpty ? [] : [Day(date: nil, clips: items.indices)] }
+        var days: [Day] = [], day: DateInterval?
+        // Newest first: the calendar is asked once for each day, not for each of a thousand clips at every letter searched.
+        for (i, item) in items.enumerated() {
+            if let day, item.date >= day.start, item.date < day.end { days[days.count - 1].clips = days[days.count - 1].clips.lowerBound..<i + 1; continue }
+            day = Calendar.current.dateInterval(of: .day, for: item.date)
+            let start = day?.start ?? item.date
+            // Out of order (a clock set back): the same day isn't headed twice.
+            if let known = days.last, known.date == start || days.contains(where: { $0.date == start }) { days[days.count - 1].clips = known.clips.lowerBound..<i + 1 } else { days.append(Day(date: start, clips: i..<i + 1)) }
+        }
+        return days
+    }
+
     private static func apps(in items: [ClipItem]) -> [SourceApp] {
         var seen = Set<String>()
         var apps: [SourceApp] = []
@@ -285,8 +300,8 @@ final class ShelfState: ObservableObject {
     /// ⇧← / ⇧→: grows or shrinks the selection one card at a time.
     func extend(_ delta: Int) {
         guard !visible.isEmpty else { return }
+        choseCard = true
         selectionModel.extend(to: min(max(selection + delta, 0), visible.count - 1), in: visible, scroll: true)
-        if editing { editing = false }
     }
 
     /// The selected card was chosen, not just the first one, which always is when the shelf opens.
@@ -299,7 +314,14 @@ final class ShelfState: ObservableObject {
         let count = visible.count
         guard count > 0 else { return }
         selection = min(max(selection + delta, 0), count - 1)
-        if editing { editing = false }
+    }
+
+    /// ↑ ↓: the card a row up or down; `extending` the selection to it with ⇧.
+    func moveRow(down: Bool, extending: Bool = false) {
+        guard !visible.isEmpty else { return }
+        choseCard = true
+        let next = GridWalk.step(from: selection, down: down, groups: days.map(\.clips.count), columns: columns)
+        if extending { selectionModel.extend(to: next, in: visible, scroll: true) } else { selection = next }
     }
 
     /// Selecting with the mouse: the card is already in view, so don't scroll.
@@ -315,14 +337,12 @@ final class ShelfState: ObservableObject {
         }
         // Assigning a @Published value notifies even when it doesn't change, which would
         // redraw the whole shelf on every click.
-        if editing { editing = false }
         if renamingID != nil, renamingID != visible[safe: index]?.id { renamingID = nil }
     }
 
-    /// Edits the title on the card itself.
+    /// Changes the clip's name, in the frame.
     func startRenaming(_ index: Int) {
-        guard let item = visible[safe: index] else { return }
-        if previewing { closePreview() }
+        guard let item = visible[safe: index], !editing, !composing else { return NSSound.beep() }
         selectionModel.select(index, scroll: false)
         renamingID = item.id
     }
@@ -332,12 +352,12 @@ final class ShelfState: ObservableObject {
         let ids: [UUID?] = [nil] + store.pinboards.map(\.id)
         let current = ids.firstIndex(of: query.pinboardID) ?? 0
         query.pinboardID = ids[(current + delta + ids.count) % ids.count]
-        selection = 0
+        selectionModel.start()
     }
 
     func select(board: UUID?) {
         query.pinboardID = board
-        selection = 0
+        selectionModel.start()
         choseCard = false
     }
 
@@ -346,32 +366,24 @@ final class ShelfState: ObservableObject {
         query.type = query.type == .image ? .all : .image
     }
 
-    func togglePreview() {
-        if previewing { closePreview() } else if selectedItem != nil { previewing = true }
-    }
-
-    func startComposing() {
-        previewing = false
-        editing = false
-        composing = true
-    }
-
-    func closePreview() {
-        cardFrame.frame = nil
-        previewing = false
-        editing = false
-        composing = false
-        textInputActive = false
-        renamingID = nil
-        commitEdit = nil
+    func enlarge(_ on: Bool) {
+        guard on != enlarged, !on || selectedItem != nil || composing else { return }
+        enlarged = on
     }
 
     func reset() {
         reorder.end()
         clearQuery()
-        selection = 0
+        selectionModel.start()
         choseCard = false
-        closePreview()
+        if enlarged { enlarged = false }
+        if editing { editing = false }
+        if composing { composing = false }
+        if renamingID != nil { renamingID = nil }
+        if newBoardFor != nil { newBoardFor = nil }
+        news.value = nil
+        commitEdit = nil
+        typesQuestion = false
     }
 }
 
@@ -415,13 +427,132 @@ private struct SearchField<Filters: View>: View {
     }
 }
 
+/// How tall the shelf is and what there's room for on the screen it's on.
+final class ShelfSize: ObservableObject {
+    /// The usual one holds two whole rows of cards. Lower than the least the list for AI would lie over the bar.
+    static let usual: CGFloat = 400, least: CGFloat = 340
+    @Published var height = usual
+    /// How tall the enlarged frame may be.
+    @Published var frameRoom = ClipFrameView.tallest
+    /// How tall the shelf may be dragged.
+    var most: CGFloat = 640
+
+    var frameHeight: CGFloat { height - 2 * ShelfView.edge - ShelfView.barHeight - ShelfView.gap }
+    var largeHeight: CGFloat { max(frameRoom, frameHeight) }
+
+    func set(_ wanted: CGFloat) {
+        let new = min(max(wanted.rounded(), Self.least), most)
+        if new != height { height = new }
+    }
+}
+
+/// The shelf's free edge, dragged to make it taller or lower; a double click makes it as it was at first.
+struct ResizeEdge: View {
+    static let height: CGFloat = 9
+    let size: ShelfSize
+    let settings: AppSettings
+    let atTop: Bool
+    @StateObject private var active = ViewState(false)
+
+    var body: some View {
+        Handle(size: size, settings: settings, atTop: atTop, active: active).frame(height: Self.height)
+            .overlay { Capsule().fill(Color.primary.opacity(0.32)).frame(width: 44, height: 4).opacity(active.value ? 1 : 0).animation(.easeOut(duration: 0.15), value: active.value).allowsHitTesting(false) }
+            .padding(.horizontal, 26)
+            .help("Drag to change the shelf's height. Double-click for the usual one")
+    }
+
+    fileprivate struct Handle: NSViewRepresentable {
+        let size: ShelfSize, settings: AppSettings, atTop: Bool, active: ViewState<Bool>
+        func makeNSView(context: Context) -> Grip { Grip() }
+        func updateNSView(_ view: Grip, context: Context) { view.handle = self }
+    }
+
+    final class Grip: NSView {
+        fileprivate var handle: Handle?
+        private var start: (y: CGFloat, height: CGFloat)?
+        private var isInside = false
+        override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+        override var mouseDownCanMoveWindow: Bool { false }
+
+        override func updateTrackingAreas() {
+            super.updateTrackingAreas()
+            trackingAreas.forEach(removeTrackingArea)
+            addTrackingArea(NSTrackingArea(rect: .zero, options: [.activeAlways, .inVisibleRect, .mouseEnteredAndExited, .mouseMoved, .cursorUpdate], owner: self))
+        }
+
+        private func show(_ on: Bool) { if let handle, handle.active.value != on { handle.active.value = on } }
+        private func point(_ event: NSEvent) {
+            guard start != nil || isUnder(event) else { return }
+            NSCursor.resizeUpDown.set()
+            show(true)
+        }
+        override func cursorUpdate(with event: NSEvent) { point(event) }
+        override func mouseMoved(with event: NSEvent) { point(event) }
+        override func mouseEntered(with event: NSEvent) { isInside = true; point(event) }
+        override func mouseExited(with event: NSEvent) {
+            isInside = false
+            guard start == nil else { return }
+            NSCursor.arrow.set()
+            show(false)
+        }
+
+        override func mouseDown(with event: NSEvent) {
+            guard let handle else { return }
+            if event.clickCount == 2 {
+                handle.size.set(ShelfSize.usual)
+                handle.settings.shelfHeight = ShelfSize.usual
+                return
+            }
+            start = (event.locationInWindow.y, handle.size.height)
+        }
+
+        override func mouseDragged(with event: NSEvent) {
+            guard let start, let handle else { return }
+            NSCursor.resizeUpDown.set()
+            handle.size.set(start.height + (event.locationInWindow.y - start.y) * (handle.atTop ? -1 : 1))
+        }
+
+        override func mouseUp(with event: NSEvent) {
+            if let start, let handle, handle.size.height != start.height { handle.settings.shelfHeight = handle.size.height }
+            start = nil
+            if !isInside { NSCursor.arrow.set(); show(false) }
+        }
+    }
+}
+
+/// The frame in its place in the shelf's window, over the shelf: larger, it reaches past the shelf's own edge.
+struct FrameLayer: View {
+    static let width = ShelfView.edge + ClipFrameView.largeWidth + ShelfView.shadowRoom
+    let frame: FrameModel
+    let state: ShelfState
+    let store: ClipStore
+    @ObservedObject var settings: AppSettings
+    let actions: FrameActions
+    @ObservedObject var size: ShelfSize
+
+    var body: some View {
+        let atTop = settings.shelfEdge == .top
+        ClipFrameView(frame: frame, ask: frame.ask, state: state, store: store, settings: settings, actions: actions, height: size.frameHeight, largeHeight: size.largeHeight)
+            .padding(.leading, ShelfView.edge)
+            .padding(atTop ? .top : .bottom, atTop ? ShelfView.edge + ShelfView.barHeight + ShelfView.gap : ShelfView.edge)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: atTop ? .topLeading : .bottomLeading)
+    }
+}
+
 struct ShelfView: View {
     /// From the shelf's sides to what's in it.
-    static let inset: CGFloat = 22
+    static let inset: CGFloat = 16
+    /// From the shelf's edge to the frame, on the side of the screen's edge.
+    static let edge: CGFloat = 12
+    static let barHeight: CGFloat = 32, gap: CGFloat = 10
+    /// Around the enlarged frame, for its shadow to fade out in.
+    static let shadowRoom: CGFloat = 44
     @ObservedObject var state: ShelfState
     @ObservedObject var store: ClipStore
     @ObservedObject var settings: AppSettings
+    let frame: FrameModel
     let tone: GlowTone
+    @ObservedObject var size: ShelfSize
     @Environment(\.colorScheme) private var colorScheme
     @FocusState private var searchFocused: Bool
     @StateObject private var newBoardShown = ViewState(false)
@@ -433,39 +564,37 @@ struct ShelfView: View {
     @StateObject private var dropTarget = ViewState<String?>(nil)
 
     var body: some View {
-        VStack(spacing: 12) {
+        let atTop = settings.shelfEdge == .top
+        shelf
+            .frame(height: size.height)
+            .overlay(alignment: atTop ? .bottom : .top) { ResizeEdge(size: size, settings: settings, atTop: atTop) }
+            // Over the cards: the frame, larger, lies over the shelf's middle.
+            .overlay(alignment: .bottom) { ShelfNews(news: state.news) { state.onUndoDelete() }.padding(.bottom, 14).padding(.leading, Self.edge + ClipFrameView.width) }
+            .frame(maxHeight: .infinity, alignment: atTop ? .top : .bottom)
+            .onChange(of: state.focusToken) { searchFocused = true }
+            .onChange(of: newBoardShown.value) { syncPinboardForm() }
+            .onChange(of: editingBoard.value?.id) { syncPinboardForm() }
+            .onChange(of: deletingBoard.value?.id) { syncPinboardForm() }
+            .onChange(of: state.newBoardFor?.count) { if state.newBoardFor != nil { newBoardShown.value = true } }
+            .onChange(of: dropTarget.value) { CardDragMonitor.shared.hint.show(dropHint) }
+    }
+
+    private var shelf: some View {
+        VStack(spacing: 0) {
             topBar
                 // Over the bar's end (its actions and the last tabs) rather than over the cards.
-                .overlay(alignment: .trailing) {
-                    ShelfKeysHint(keys: state.heldKeys, selection: state.selectionModel,
-                                  translateKey: settings.activeTranslateKey?.display)
-                }
-            Group {
-                if state.composing {
-                    ComposeView(state: state, store: store)
-                } else {
-                    CardsRow(state: state, selection: state.selectionModel, store: store, settings: settings)
-                        .overlay(alignment: .bottom) {
-                            DeletedHint(count: state.deletedHint, selection: state.selectionModel, undo: { state.onUndoDelete() })
-                        }
-                }
-            }
-            .transition(.opacity)
+                .overlay(alignment: .trailing) { ShelfKeysHint(keys: state.heldKeys, translateKey: settings.activeTranslateKey?.display) }
+                .padding(.horizontal, Self.inset)
+            // Cards run on to the shelf's own edge, whose corners cut them; at the bar they fade.
+            CardsGrid(state: state, store: store, settings: settings, marks: frame.marks)
+                .padding(.leading, Self.edge + ClipFrameView.width + 5).padding(.trailing, Self.edge - 4)
         }
-        .padding(.horizontal, Self.inset)
-        .padding(.top, 12)
-        .padding(.bottom, 14)
+        .padding(.top, Self.edge)
         .lightRim(cornerRadius: 26, tone: tone)
         .background(ShelfTint())
-        .background(GlassBackground(cornerRadius: 26).ignoresSafeArea())
+        .background(GlassBackground(cornerRadius: 26))
         .clipShape(RoundedRectangle(cornerRadius: 26, style: .continuous))
         .glassEdge(cornerRadius: 26)
-        .onChange(of: state.focusToken) { searchFocused = true }
-        .onChange(of: newBoardShown.value) { syncPinboardForm() }
-        .onChange(of: editingBoard.value?.id) { syncPinboardForm() }
-        .onChange(of: deletingBoard.value?.id) { syncPinboardForm() }
-        .onChange(of: state.query) { state.selection = 0 }
-        .onChange(of: dropTarget.value) { CardDragMonitor.shared.hint.show(dropHint) }
     }
 
     /// What letting go of the dragged clip here does; nil where it changes nothing.
@@ -579,13 +708,14 @@ struct ShelfView: View {
 
     /// While a pinboard popover is open, the shelf lets its keys through (Space, Return…).
     private func syncPinboardForm() {
+        if !newBoardShown.value, state.newBoardFor != nil { state.newBoardFor = nil }
         state.pinboardFormOpen = newBoardShown.value || editingBoard.value != nil || deletingBoard.value != nil
     }
 
     /// The AI window: a new chat, and the earlier ones. First in the bar and named, in the colour of
     /// AI: small among the quiet buttons at the other end it was missed.
     private var chatsButton: some View {
-        Button { state.onOpenChats(state.chosenItems) } label: {
+        Button { state.onAskAI() } label: {
             HStack(spacing: 6) {
                 AITwinkle(size: 12.5, hovering: askHovering.value, opened: state.opened)
                 Text("Ask AI").font(.system(size: 12.5, weight: .semibold))
@@ -650,7 +780,11 @@ struct ShelfView: View {
         .popover(isPresented: $newBoardShown.value) {
             PinboardEditor(board: nil) { name, color in
                 let board = store.createPinboard(name: name, colorIndex: color)
-                state.select(board: board.id)
+                if let clips = state.newBoardFor {
+                    // Asked for from a clip's menu: the clip goes there, and stays in sight here.
+                    clips.compactMap { store.item(withID: $0.id) }.forEach { store.setPinboard($0, board) }
+                    state.onTell("Pinned to \(name)")
+                } else { state.select(board: board.id) }
                 newBoardShown.value = false
             }
         }
@@ -771,7 +905,7 @@ struct ShelfView: View {
 
     private var moreMenu: some View {
         Menu {
-            Button("New Text Item") { state.startComposing() }
+            Button("New Text Item") { frame.compose() }
                 .keyboardShortcut("n")
             if settings.stackEnabled { Button(store.stackMode ? "Stop Paste Stack" : "Start Paste Stack") { store.stackMode.toggle() } }
             Divider()
@@ -793,77 +927,6 @@ struct ShelfView: View {
         .modifier(BarControl(plain: true))
     }
 
-}
-
-/// Writes a new text clip. It lands in the current pinboard when one is selected. Looks like the
-/// preview while editing: the text on a soft sheet ringed in the accent colour, the name in a capsule.
-struct ComposeView: View {
-    @ObservedObject var state: ShelfState
-    let store: ClipStore
-    @FocusState private var focused: Bool
-    @StateObject private var title = ViewState("")
-    @StateObject private var text = ViewState("")
-
-    private var isEmpty: Bool { text.value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
-
-    var body: some View {
-        HStack(spacing: 14) {
-            TextEditor(text: $text.value)
-                .font(.system(size: 13))
-                .lineSpacing(2)
-                .scrollContentBackground(.hidden)
-                .scrollIndicators(.never)
-                .padding(12)
-                .focused($focused)
-                .background(Color(nsColor: .textBackgroundColor).opacity(0.72))
-                .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(Color.accentColor, lineWidth: 1.4))
-            VStack(alignment: .leading, spacing: 10) {
-                TextField("Name this clip", text: $title.value)
-                    .textFieldStyle(.plain)
-                    .font(.system(size: 12.5, weight: .semibold))
-                    .padding(.horizontal, 12)
-                    .frame(height: 28)
-                    .background(Capsule().fill(Color(nsColor: .windowBackgroundColor).opacity(0.7)))
-                    .overlay(Capsule().strokeBorder(Color.primary.opacity(0.06), lineWidth: 0.5))
-                Text(destination)
-                    .font(.system(size: 11))
-                    .foregroundStyle(.quiet)
-                    .fixedSize(horizontal: false, vertical: true)
-                Spacer()
-                HStack(spacing: 6) {
-                    CapsuleButton(title: "Discard", key: "⌥esc", help: "Discard (⌥Esc)") { state.closePreview() }
-                    Spacer()
-                    CapsuleButton(title: "Save", key: "esc", prominent: true, help: "Save (Esc or ⌘S)", action: save)
-                        .keyboardShortcut("s", modifiers: .command)
-                        .disabled(isEmpty)
-                }
-            }
-            .frame(width: 250)
-        }
-        .onAppear {
-            focused = true
-            state.textInputActive = true
-            state.commitEdit = save
-        }
-    }
-
-    private var destination: String {
-        if let id = state.query.pinboardID, let board = store.pinboard(withID: id) { return "Saved to \(board.name)." }
-        return "Saved to History, ready to paste like anything you copied."
-    }
-
-    /// Saves the clip, or just closes when nothing was written.
-    private func save() {
-        guard !isEmpty else { return state.closePreview() }
-        let t = title.value.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let item = store.addText(text.value, title: t.isEmpty ? nil : t) else { return }
-        if let id = state.query.pinboardID, let board = store.pinboard(withID: id) {
-            store.setPinboard(item, board)
-        }
-        state.closePreview()
-        state.selection = 0
-    }
 }
 
 struct VisualEffect: NSViewRepresentable {

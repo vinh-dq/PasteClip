@@ -8,7 +8,7 @@ import SwiftUI
 /// round looked cheap; a shade or sheen over the glass turned it milky. Light or dark with the system's appearance, so it stays the same wherever
 /// the window is.
 enum GlowKind {
-    /// A glass panel: the shelf, the preview, the translation panel, the screenshot card.
+    /// A glass panel: the shelf, the translation panel, the screenshot card.
     case panel
     /// A floating image, which gets less: a picture is busier than glass.
     case picture
@@ -55,7 +55,7 @@ final class GlowHalo {
     /// Told whether what's behind is light, for the inner light drawn by the window itself.
     let tone: GlowTone
 
-    /// Edges of the window the panel doesn't reach, such as the preview's arrow.
+    /// Edges of the window the panel doesn't reach, such as the room the shelf's frame grows in.
     var insets = NSEdgeInsetsZero { didSet { layout() } }
     /// Fades the halo with what it's around, as a floating image made fainter.
     var intensity: CGFloat = 1 { didSet { syncAlpha() } }
@@ -199,6 +199,9 @@ final class GlowHalo {
         shape.path = mask
         CATransaction.commit()
     }
+
+    /// Goes along with what it's around while that moves within its window.
+    func move(with animation: CAAnimation, forKey key: String) { host.add(animation, forKey: key) }
 
     private func syncAlpha() {
         window.alphaValue = (parent?.alphaValue ?? 1) * intensity

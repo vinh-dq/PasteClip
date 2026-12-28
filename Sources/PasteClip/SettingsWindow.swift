@@ -545,7 +545,7 @@ private struct AIPage: View {
     var body: some View {
         AIPreview(provider: settings.aiProvider.usesKey(hasKey: service != nil, macIsReady: state.value == .ready)
                   ? service?.title ?? "My key" : "On this Mac")
-        SettingsGroup(footer: "In the shelf, click ✦ on a card, press A, or right-click a card.") {
+        SettingsGroup(footer: "In the shelf, press A on a clip, then a number, or type what you want.") {
             SettingRow("Ask AI", "In any app: about the selected text, or a new chat when none is. Press it again to change the text instead.") {
                 ShortcutField(combo: $settings.aiHotKey, settings: settings)
             }

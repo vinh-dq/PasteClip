@@ -3,7 +3,7 @@ import AppKit
 import PasteClipCore
 import SwiftUI
 
-/// `PasteClip --render <folder> light|dark` takes pictures of the card's panel and the shelf and quits. Their windows are
+/// `PasteClip --render <folder> light|dark` takes pictures of the shelf and the panels and quits. Their windows are
 /// behind the desktop picture, and it never reads the clipboard or takes a key: a look can be checked while the Mac is in use.
 /// Made-up clips, and settings of its own. Pictures come from `screencapture`: a view drawn into one by itself has its
 /// shadows upside down.
@@ -15,6 +15,7 @@ enum Renders {
         try? FileManager.default.createDirectory(at: out, withIntermediateDirectories: true)
         NSApplication.shared.setActivationPolicy(.accessory)
         NSApp.finishLaunching()
+        if args.last == "walk" { Walkthrough().run(); exit(0) }
         if args.last == "search" { timeSearch() } else { draw(into: out, dark: args.last == "dark") }
         exit(0)
     }
@@ -37,8 +38,9 @@ enum Renders {
         try? JSONEncoder().encode(clips).write(to: folder.appendingPathComponent("history.json"))
         let store = ClipStore(directory: folder, pasteboard: NSPasteboard(name: .init("pasteclip-render-search")))
         let settings = AppSettings(defaults: UserDefaults(suiteName: "pasteclip-render-search")!)
-        let state = ShelfState(store: store), size = NSSize(width: 1500, height: 330)
-        let host = NSHostingView(rootView: ShelfView(state: state, store: store, settings: settings, tone: GlowTone()))
+        let state = ShelfState(store: store), size = NSSize(width: 1500, height: ShelfSize.usual)
+        let frame = FrameModel(state: state, store: store, settings: settings, access: AIAccess(store: store, settings: settings, keys: APIKeys(directory: folder)))
+        let host = NSHostingView(rootView: WholeShelf(state: state, store: store, settings: settings, frame: frame, tone: GlowTone(), size: ShelfSize()))
         host.sizingOptions = []
         let window = NSWindow(contentRect: NSRect(origin: .zero, size: size), styleMask: .borderless, backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
@@ -62,13 +64,32 @@ enum Renders {
             CFRunLoopRemoveObserver(CFRunLoopGetMain(), watch, .commonModes)
             print("\"\(typed)\"".padding(toLength: 14, withPad: " ", startingAt: 0), String(format: "letter %6.1f ms   row %6.1f ms", letter, row), " \(state.visible.count) clips")
         }
+        // The same for walking with the arrows, held: each press is one step.
+        state.clearQuery()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.8))
+        for (name, walk) in [("→", { state.move(1) }), ("↓", { state.moveRow(down: true) })] as [(String, () -> Void)] {
+            var took: [Double] = []
+            for _ in 0..<40 {
+                let start = CACurrentMediaTime()
+                walk()
+                RunLoop.main.run(until: Date().addingTimeInterval(0.001))
+                window.displayIfNeeded()
+                CATransaction.flush()
+                took.append((CACurrentMediaTime() - start) * 1000 - 1)
+                RunLoop.main.run(until: Date().addingTimeInterval(0.03))
+            }
+            // The slowest ones, by the clip they came to.
+            print("slowest", took.enumerated().sorted { $0.element > $1.element }.prefix(4).map { String(format: "%d: %.0f ms", $0.offset, $0.element) })
+            took.sort()
+            print("walk \(name)", String(format: "middle %5.1f ms   19 of 20 under %5.1f ms   longest %5.1f ms", took[20], took[37], took[39]))
+        }
     }
 
     private static func draw(into out: URL, dark: Bool) {
         let look = dark ? "dark" : "light"
         NSApp.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("pasteclip-render-\(UUID().uuidString)")
-        let suite = "pasteclip-render-\(look)"
+        let suite = "pasteclip-render-\(look)-\(ProcessInfo.processInfo.processIdentifier)"
         let defaults = UserDefaults(suiteName: suite)!
         defaults.removePersistentDomain(forName: suite)
         defer {
@@ -88,7 +109,8 @@ enum Renders {
         file.date = Date().addingTimeInterval(-8000)
         try? JSONEncoder().encode([text, link, mail, color, file]).write(to: folder.appendingPathComponent("history.json"))
 
-        let store = ClipStore(directory: folder, pasteboard: NSPasteboard(name: .init(suite)))
+        board = NSPasteboard(name: .init(suite))
+        let store = ClipStore(directory: folder, pasteboard: board)
         for (i, name) in ["Work", "Recipes", "Garden plans", "Travel", "Reading list"].enumerated() { _ = store.createPinboard(name: name, colorIndex: i) }
         let settings = AppSettings(defaults: defaults)
         settings.linkPreviews = false
@@ -97,40 +119,26 @@ enum Renders {
         let tone = GlowTone()
         tone.light = !dark
         func item(_ kind: ClipKind) -> ClipItem { store.items.first { $0.kind == kind }! }
-        func panel(_ name: String, _ items: [ClipItem], text: String? = nil, editing: Bool = false, set up: (CardPanelModel) -> Void = { _ in }) {
+        if CommandLine.arguments.contains("shelf") { return shelf(into: out, dark: dark, store: store, settings: settings, access: access, tone: tone) }
+        func panel(_ name: String, text: String, editing: Bool = false, set up: (CardPanelModel) -> Void = { _ in }) {
             let model = CardPanelModel(access: access)
-            model.open(items, text: text, typing: false, editing: editing, canReplace: true)
+            model.open(text: text, editing: editing, canReplace: true)
             up(model)
             save(CardPanelView(model: model, settings: settings, tone: tone), CardPanelView.size(for: model), to: out.appendingPathComponent("\(name)-\(look).png"), dark: dark)
         }
-        store.items.first.map { store.setPinboard($0, store.pinboards[0]) }
-        panel("home", [item(.text)])
-        panel("home-keys", [item(.text)]) { $0.focus.showsKeys = true; $0.focus.highlighted = "copy" }
-        panel("home-link", [item(.link)])
-        panel("home-file", [item(.file)])
-        panel("home-color", [item(.color)])
-        panel("home-several", Array(store.items.prefix(3)))
-        panel("more", [item(.text)]) { $0.show(.more) }
-        panel("more-link", [item(.link)]) { $0.show(.more) }
-        panel("board", [item(.text)]) { $0.show(.newBoard) }
         let words = "Thanks for the quick turnaround! The new sign looks great."
-        panel("ask-text", [], text: words)
-        panel("edit-text", [], text: words, editing: true)
+        if !CommandLine.arguments.contains("chat"), !CommandLine.arguments.contains("settings") {
+        panel("ask-text", text: words)
+        panel("edit-text", text: words, editing: true)
         // What fits the text takes Return: one of the buttons there, or one more over them.
-        panel("ask-error", [], text: "2026-05-04 09:12:02 ERROR could not save the order\nPermissionError: [Errno 13] Permission denied: '/orders/today.txt'")
-        panel("home-message", [store.items.first { $0.text == mail.text }!])
-        panel("ask-message", [], text: mail.text)
-        var shot = ClipItem(kind: .image, imageFile: "none.png")
-        shot.ocrText = "Lemonade stand\nHTTP 502 Bad Gateway"
-        panel("more-picture-error", [shot]) { $0.show(.more) }
-        panel("style", [], text: words, editing: true) { $0.show(.style) }
-        panel("prompt", [], text: words) { $0.show(.newPrompt) }
+        panel("ask-error", text: "2026-05-04 09:12:02 ERROR could not save the order\nPermissionError: [Errno 13] Permission denied: '/orders/today.txt'")
+        panel("ask-message", text: mail.text!)
+        panel("style", text: words, editing: true) { $0.show(.style) }
+        panel("prompt", text: words) { $0.show(.newPrompt) }
         settings.aiProvider = .key
-        panel("setup", [item(.text)])
+        panel("setup", text: words)
         settings.aiProvider = .automatic
-        settings.aiEnabled = false
-        panel("no-ai", [item(.text)])
-        settings.aiEnabled = true
+        }
 
         // Answered on this Mac, so nothing is sent.
         settings.aiProvider = .onDevice
@@ -141,6 +149,9 @@ enum Renders {
             save(AnswerDeskView(desk: desk, access: access, tone: tone, reader: reader), AnswerWindow.defaultSize, to: out.appendingPathComponent("\(name)-\(look).png"), dark: dark)
         }
         answers("chat")
+        settings.aiShowsChats = false
+        answers("chat-alone")
+        settings.aiShowsChats = true
         chat.attach { [.success(.text(mail.text!))] }
         RunLoop.main.run(until: Date().addingTimeInterval(0.4))
         answers("chat-text")
@@ -161,7 +172,10 @@ enum Renders {
             answers("answer")
             desk.copied.tell()
             save(AnswerDeskView(desk: desk, access: access, tone: tone, reader: reader), NSSize(width: 1180, height: 460), to: out.appendingPathComponent("answer-wide-\(look).png"), dark: dark)
+            save(AnswerDeskView(desk: desk, access: access, tone: tone, reader: reader), AnswerWindow.minSize, to: out.appendingPathComponent("answer-small-\(look).png"), dark: dark)
         }
+        // `--render <folder> chat light|dark`: only the AI window.
+        if CommandLine.arguments.contains("chat") { return }
         if access.canAsk {
             let keys = APIKeys(directory: folder), translation = TranslationModel(settings: settings, keys: keys, access: access)
             translation.start(mail.text!, target: "vi", withAI: true)
@@ -213,8 +227,160 @@ enum Renders {
         settings.usesAboutYou = true
         save(ShortcutsSheet(settings: settings, tone: tone), NSSize(width: 760, height: 520), to: out.appendingPathComponent("shortcuts-\(look).png"), dark: dark)
 
-        let state = ShelfState(store: store)
-        save(ShelfView(state: state, store: store, settings: settings, tone: tone), NSSize(width: 1120, height: 330), to: out.appendingPathComponent("shelf-\(look).png"), dark: dark)
+        shelf(into: out, dark: dark, store: store, settings: settings, access: access, tone: tone)
+    }
+
+    /// `--render <folder> shelf light|dark`: only the shelf, with what its frame can show; `--only long,tall` before the look for some of it.
+    private static func shelf(into out: URL, dark: Bool, store: ClipStore, settings: AppSettings, access: AIAccess, tone: GlowTone) {
+        for (i, words) in ["The seeds are in the shed, second shelf.", "func total(_ items: [Item]) -> Int {\n    items.reduce(0) { $0 + $1.price }\n}", "Bread, olives, two lemons, a bag of ice", "Gate code for Sunday: 4 2 7"].enumerated() {
+            store.addText(words, title: i == 0 ? "Seeds" : nil)
+        }
+        let big = store.addImage(sample(CGSize(width: 5120, height: 2880), lines: ["Summer stand", "Lemonade 2.50", "Ice tea 3.00", "Open Saturday from nine"]), title: "Poster")!
+        let tall = store.addImage(sample(CGSize(width: 1170, height: 6390), lines: (1...34).map { "\($0). Step \($0) of the recipe" }), title: "Recipe")!
+        let long = store.addText((1...60).map { "\($0). Every plot is four metres by three, and the paths between them are shared. Please keep them free of pots and hoses, and close the gate behind you in the evening." }.joined(separator: "\n\n"), title: "Garden handbook")!
+        let state = ShelfState(store: store), frame = FrameModel(state: state, store: store, settings: settings, access: access)
+        let tallness = ShelfSize(), size = NSSize(width: 1492, height: ShelfView.edge + ClipFrameView.tallest + ShelfView.shadowRoom)
+        func shot(_ name: String, _ clip: ClipItem? = nil, large: Bool = false, wait: TimeInterval = 0.3, _ set: () -> Void = {}) {
+            // `--only long,tall` for some of them.
+            if let i = CommandLine.arguments.firstIndex(of: "--only"), !CommandLine.arguments[i + 1].split(separator: ",").contains(Substring(name)) { return }
+            state.reset()
+            if let clip, let i = state.visible.firstIndex(where: { $0.id == clip.id }) { state.selection = i }
+            frame.follow()
+            state.enlarge(large)
+            set()
+            RunLoop.main.run(until: Date().addingTimeInterval(wait))
+            save(WholeShelf(state: state, store: store, settings: settings, frame: frame, tone: tone, size: tallness), size, to: out.appendingPathComponent("shelf-\(name)-\(dark ? "dark" : "light").png"), dark: dark, wait: 0.7)
+        }
+        let history = AnswerHistory(access: access)
+        func answer(_ clip: ClipItem, _ title: String, _ action: AIAction, _ words: String) -> AnswerModel {
+            var turn = AnswerModel.Turn(request: "")
+            turn.answer = words
+            return AnswerModel(SavedChat(id: UUID(), used: Date(), title: title, source: "Gemini", request: AnswerRequest(items: [clip], title: title, request: "", action: action), turns: [turn], pinned: nil, draft: nil), access: access, history: history)
+        }
+        settings.aiProvider = .onDevice
+        access.refresh()
+        // As a chat has it on the clipboard: emoji are pictures from the network, its font is its own.
+        let emoji = { (code: String, name: String) in "<img data-stringify-type=\"emoji\" data-stringify-emoji=\":\(name):\" alt=\":\(name):\" src=\"https://a.example.com/standard-emoji-assets/14.0/\(code)@2x.png\">" }
+        let chat = store.addText("Hello all, the stand opens on Saturday :lemon:\n• Mai brings 40 cups :white_check_mark:\n• An writes the sign, prices as in price-list\n• Who has the big freezer box? :pray:\nThanks!", title: "Chat message",
+                                 html: "<meta charset='utf-8'><span style=\"color: rgb(29, 28, 29); font-family: Slack-Lato, sans-serif; font-size: 15px; background-color: rgb(248, 248, 248)\">Hello all, the stand opens on <b data-stringify-type=\"bold\">Saturday</b> \(emoji("1f34b", "lemon"))</span><ul><li><a href=\"https://example.com/mai\">@Mai</a> brings <b>40 cups</b> \(emoji("2705", "white_check_mark"))</li><li><a href=\"https://example.com/an\">@An</a> writes the sign, prices as in <code>price-list</code></li><li>Who has the <i>big freezer box</i>? \(emoji("1f64f", "pray"))</li></ul><span>Thanks!</span>")!
+        let names = ["Stand.png", "Price list.pdf", "Shopping.txt", "Garden.png", "Notes from Saturday.txt"].map { FileManager.default.temporaryDirectory.appendingPathComponent("pasteclip-samples").appendingPathComponent($0) }
+        try? FileManager.default.createDirectory(at: names[0].deletingLastPathComponent(), withIntermediateDirectories: true)
+        for (i, url) in names.enumerated() { try? (url.pathExtension == "png" ? sample(CGSize(width: 900, height: i == 0 ? 600 : 1100), lines: ["Stand", "Open"]) : Data("Lemons, sugar, ice".utf8)).write(to: url) }
+        func files(_ urls: [URL]) -> ClipItem? {
+            board.clearContents()
+            board.writeObjects(urls as [NSURL])
+            store.poll()
+            return store.items.first
+        }
+        let several = files(names), pair = files([names[0], names[3]])
+        let wide = store.addImage(sample(CGSize(width: 1600, height: 260), lines: ["One long, low picture of a sign"]), title: "Sign")
+        RunLoop.main.run(until: Date().addingTimeInterval(0.6))
+        // Many pictures, scrolled to: each must have its picture once it's in sight.
+        if CommandLine.arguments.contains("pictures") {
+            let shapes = [CGSize(width: 1496, height: 1266), CGSize(width: 2400, height: 1500), CGSize(width: 900, height: 700), CGSize(width: 1600, height: 500), CGSize(width: 800, height: 1700)]
+            let made = (0..<45).compactMap { store.addImage(sample(shapes[$0 % 5], lines: ["Picture \($0)"]), title: "Picture \($0)") }
+            shot("pictures", made[44], wait: 0.5)
+            let paths = made.compactMap { store.imageURL(for: $0)?.path }
+            print("pictures ready:", paths.filter { FileThumbnails.shared.thumbnail(for: $0) != nil }.count)
+        }
+        shot("chat", chat)
+        shot("chat-large", chat, large: true)
+        shot("found", chat) { state.type("cups"); RunLoop.main.run(until: Date().addingTimeInterval(0.2)); state.selection = 0; frame.follow() }
+        shot("files", several)
+        shot("files-large", several, large: true)
+        shot("pair", pair)
+        for (size, name) in [(CGSize(width: 1170, height: 2532), "Phone"), (CGSize(width: 1000, height: 1000), "Square"), (CGSize(width: 1536, height: 2048), "Page")] { store.addImage(sample(size, lines: (1...8).map { "\($0). A line of it" }), title: name) }
+        let strip = store.addImage(sample(CGSize(width: 196, height: 668), lines: (1...7).map { "Line \($0)" }), title: "Strip")
+        RunLoop.main.run(until: Date().addingTimeInterval(0.4))
+        shot("wide", wide)
+        let little = store.addImage(sample(CGSize(width: 282, height: 316), lines: (1...5).map { "Line \($0)" }), title: "Little")
+        shot("little", little)
+        shot("little-large", little, large: true)
+        shot("strip-large", strip, large: true)
+        shot("strip", strip) { state.heldKeys.quickPaste = true }
+        state.heldKeys.quickPaste = false
+        tallness.set(500)
+        shot("taller", long)
+        tallness.set(ShelfSize.least)
+        shot("lowest", chat) { frame.listShown = true }
+        tallness.set(ShelfSize.usual)
+        shot("long", long)
+        shot("long-large", long, large: true)
+        shot("tall", tall)
+        shot("tall-large", tall, large: true)
+        shot("big", big)
+        shot("big-large", big, large: true)
+        shot("big-actual", big, large: true) { frame.zoomed = true }
+        shot("list", long) { frame.listShown = true }
+        let summary = answer(long, "Summarize", .summarize, "How the shared garden is run, in short.\n\n- **Plots:** four by three metres, with shared paths\n- **Gate:** closed in the evening\n- **Paths:** free of pots and hoses")
+        frame.start = { _ in summary }
+        if let wide { store.setTitle(wide, "Screenshot") }
+        let described = answer(wide ?? big, "Describe", .describe, "A long, low sign with one line of words on it.")
+        frame.start = { _ in described }
+        shot("described", wide) { frame.ask.actions.answer(described.request) }
+        frame.start = { _ in summary }
+        shot("answer", long) { frame.ask.actions.answer(summary.request) }
+        shot("both", long, large: true) { frame.show(.both) }
+        let read = answer(big, "Read the text", .readText, "Summer stand\nLemonade 2.50\nIce tea 3.00\nOpen Saturday from nine")
+        frame.start = { _ in read }
+        shot("both-picture", big, large: true, wait: 4) {
+            frame.ask.actions.answer(read.request)
+            frame.show(.both)
+        }
+        // Read and translated for real; the first time after a build macOS takes up to a minute to make its reader ready.
+        if CommandLine.arguments.contains("translated") {
+            settings.aiEnabled = false
+            RunLoop.main.run(until: Date().addingTimeInterval(0.2))
+            shot("translated", big, large: true) {
+                frame.translate(into: "vi")
+                let end = Date().addingTimeInterval(48)
+                while frame.working, Date() < end { RunLoop.main.run(until: Date().addingTimeInterval(0.2)) }
+                if case .picture(let picture) = frame.made { print("translated:", !frame.working, picture.failure ?? "ok", picture.reading?.blocks.map(\.text) ?? []) }
+                frame.show(.both)
+            }
+            settings.aiEnabled = true
+        }
+        shot("color", store.items.first { $0.kind == .color })
+        shot("link", store.items.first { $0.kind == .link })
+        shot("file", store.items.first { $0.kind == .file })
+        shot("edit", long) { frame.edit() }
+        frame.leaveEditing()
+        shot("compose") { frame.compose() }
+        frame.leaveEditing()
+        shot("several") { state.extend(1); state.extend(1) }
+        shot("rename", tall) { state.startRenaming(state.selection) }
+        settings.shelfEdge = .top
+        shot("top", long)
+        shot("top-large", long, large: true)
+        settings.shelfEdge = .bottom
+    }
+
+    /// One of its own, never the user's.
+    private static var board = NSPasteboard(name: .init("pasteclip-render"))
+
+    /// The shelf with the frame over it, as `ShelfController` lays them.
+    private struct WholeShelf: View {
+        let state: ShelfState, store: ClipStore, settings: AppSettings, frame: FrameModel, tone: GlowTone, size: ShelfSize
+
+        var body: some View {
+            ShelfView(state: state, store: store, settings: settings, frame: frame, tone: tone, size: size)
+                .overlay(alignment: .leading) { FrameLayer(frame: frame, state: state, store: store, settings: settings, actions: FrameActions(), size: size).frame(width: FrameLayer.width) }
+        }
+    }
+
+    /// A made-up picture with a few lines on it.
+    static func sample(_ size: CGSize, lines: [String]) -> Data {
+        let context = CGContext(data: nil, width: Int(size.width), height: Int(size.height), bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = NSGraphicsContext(cgContext: context, flipped: false)
+        NSColor(srgbRed: 1, green: 0.96, blue: 0.86, alpha: 1).setFill()
+        NSRect(origin: .zero, size: size).fill()
+        let step = size.height / CGFloat(lines.count + 1), points = min(step * 0.5, size.width / 14)
+        for (i, line) in lines.enumerated() {
+            (line as NSString).draw(at: NSPoint(x: size.width * 0.08, y: size.height - step * (CGFloat(i) + 1) - points / 2), withAttributes: [.font: NSFont.systemFont(ofSize: points, weight: i == 0 ? .bold : .medium), .foregroundColor: NSColor(srgbRed: 0.25, green: 0.18, blue: 0.1, alpha: 1)])
+        }
+        NSGraphicsContext.restoreGraphicsState()
+        return MarkupRenderer.pngData(context.makeImage()!)!
     }
 
     /// Draws its switches as in the window being used, in their colour, though it never takes the keys.
@@ -225,7 +391,7 @@ enum Renders {
         @objc(_hasActiveAppearance) var looksActive: Bool { true }
     }
 
-    private static func save<V: View>(_ view: V, _ size: NSSize, to url: URL, dark: Bool) {
+    private static func save<V: View>(_ view: V, _ size: NSSize, to url: URL, dark: Bool, wait: TimeInterval = 0.35) {
         let margin: CGFloat = 14
         let host = NSHostingView(rootView: view.frame(width: size.width, height: size.height).padding(margin)
             .background(dark ? Color(white: 0.2) : Color(red: 0.8, green: 0.84, blue: 0.9)))
@@ -236,7 +402,7 @@ enum Renders {
         window.contentView = host
         window.level = .init(Int(CGWindowLevelForKey(.desktopWindow)) - 1)
         window.orderBack(nil)
-        RunLoop.main.run(until: Date().addingTimeInterval(0.35))
+        RunLoop.main.run(until: Date().addingTimeInterval(wait))
         let shot = Process()
         shot.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
         shot.arguments = ["-x", "-o", "-l\(window.windowNumber)", url.path]

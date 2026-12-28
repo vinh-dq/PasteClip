@@ -36,7 +36,8 @@ public struct PageText: Codable, Equatable, Sendable {
 
     /// The link a copied text is, when it's nothing else.
     public static func link(in text: String) -> URL? {
-        guard text.count < 4000 else { return nil }
+        // The bytes first, whose number is known: counting the letters of a megabyte takes 15 ms, and this is asked often.
+        guard text.utf8.count < 16_000, text.count < 4000 else { return nil }
         let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
         return ClipKind.isLink(text) ? URL(string: text) : isBareAddress(text) ? URL(string: "https://" + text) : nil
     }

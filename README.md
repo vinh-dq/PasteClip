@@ -10,20 +10,21 @@ one shortcut: press **⌃V**, pick a card, and it is pasted into the app you wer
 ## Highlights
 
 ### Your clipboard history, one shortcut away
-Press **⌃V**: every recent clip is there as a card, from text and links to images and colours.
-Arrow through them, Space for a large preview, Tab through your pinboards, type to search,
+Press **⌃V**: every recent clip is there as a card, and the chosen one stands beside them, ready to
+read, change, translate or ask AI about. Arrow through them, Space to look closer, ⌘F to search,
 Return to paste.
 
-<img src="docs/media/shelf.svg" width="760" alt="Animation: the shelf opens over a mail window, a card is previewed, a search finds a clip and Return pastes it">
+<img src="docs/media/shelf.svg" width="760" alt="Animation: the shelf opens over a mail window, the frame shows the chosen clip and grows with Space, a search finds a clip and Return pastes it">
 
 ### Ask AI about anything you copied
-Press **⌃Space** on a clip, on text selected in any app, or on nothing for a new chat. Ask about a
+Press **A** on a clip and the answer appears right there, or **⌃Space** on text selected in any app, or
+on nothing for a new chat. Ask about a
 screenshot, a PDF or a spreadsheet, get tables and code that paste cleanly, and go on with it later:
 chats are kept on your Mac, searchable, and pinned if you like. It runs on Apple Intelligence, or
 with your own key for Gemini, Claude, OpenAI and others, or with any service or local model that is
 compatible with OpenAI's API.
 
-<img src="docs/media/ask-ai.svg" width="760" alt="Animation: a screenshot of test results is asked about, and the answer comes with a table of next steps, ready to paste">
+<img src="docs/media/ask-ai.svg" width="760" alt="Animation: A opens the list of what can be asked about a screenshot of a chart, a question is typed, the answer appears in its place and Return pastes it into a note">
 
 ### Translate what you select
 Select text in any app and press **⌥Space**: the translation appears by the pointer. Number keys
@@ -120,24 +121,26 @@ Skipped one? PasteClip offers it when you need it, or open **Settings → Genera
 ### Clipboard history
 
 - **History** of text, formatted text (RTF/HTML), links, colours, images and files, with the app each clip came from
-- **Shelf**: ⌃V slides in a panel of cards from the bottom (or top) of the screen
+- **Shelf**: ⌃V slides in a panel from the bottom (or top) of the screen: your clips as cards in rows, day by day, and beside them a frame with the chosen one. Drag its top edge to make it taller and see more clips; double-click the edge to go back.
+- **One frame, two sizes**: the frame shows the clip with Paste, Copy and Edit always in the same place. Space makes it larger, over the cards: a long text to read through, a page-long screenshot as wide as it was, a 5K picture whole or at 100% (click, drag or pinch). Files through Quick Look
 - **Search** across text, titles, file paths, source apps and text found in images (Vision), with or without accents (`da nang` finds Đà Nẵng), plus filters by type, app and date
 - **Undo a deletion**: ⌘Z in the shelf brings back the clips you just deleted, for 5 minutes
 - **Pinboards**: named, coloured collections for clips you want to keep
 - **Paste stack**: copy several things, then paste them one by one in the same order
-- **Preview and edit**: Space for a large preview (Quick Look for images and files) with copy, translate and edit at hand, give clips a title, edit text clips. Esc saves an edit everywhere, ⌥Esc discards it
+- **Change a clip where it is**: ⌘E edits its text in the frame, ⌘R (or a click on the name) names it, ⌘N writes a new one. Esc saves an edit everywhere, ⌥Esc discards it
+- **Everything else in one menu**: … in the frame, or a right click on any card: plain text, float, note, stack, pin, delete
 - **Direct paste** into the current app, or paste as plain text (needs Accessibility permission)
 
 ### AI
 
-- **Ask AI about a clip**: click ✦ on a card, press A, or right-click it. Summarize, translate, rewrite, fix grammar, explain, key points or a reply for text; read the text (tables stay tables), describe, explain or alt text for a picture; several clips together can be merged or compared. Key points end with what there is to do, if anything. Or type what you want, alone or before picking one of these: “say Thursday works”, then Reply. The answer opens in a window that floats over your work and that you can move, resize and pin: make it shorter or more natural, read the text in a picture, or keep asking as you would on the web, then paste. Stop an answer, ask the next question while one is being written, and go back to earlier answers in the list beside it, or copy it and keep it as a clip. Your clip stays as it was
-- **Chat about anything**: press ⌃Space with nothing selected, or Ask AI in the shelf (the same shortcut) or the menu bar. Paste a picture or a text with ⌘V, drop a card or a file (PDF, Word, Excel, PowerPoint, text), or pick a recent clip, and ask. Answers take the form the question needs: a plain sentence for a yes or no, numbered steps for a how-to, the cause and the fix for an error, points and tables for more; links can be clicked, and all of it pastes cleanly. Earlier chats are listed beside it, kept on your Mac to go on with later: a month after you last used them unless you choose otherwise, and pinned ones for good (can be turned off); ⌘F searches them. Type / for your saved prompts, make the words larger or smaller with ⌘+ and ⌘− (⌘0 for the standard size), and pick Fast or Thorough under the name of the AI
+- **Ask AI about a clip**: press A in the shelf and pick by number, or type what you want. Summarize, translate, rewrite, fix grammar, explain, key points or a reply for text; read the text (tables stay tables), describe, explain or alt text for a picture; several clips together can be merged or compared. Key points end with what there is to do, if anything. The answer takes the clip's place in the frame, Return pastes it, and **Both** puts it beside the original; for a picture, pointing at a line shows where it is. Ask on, or have it shorter, right there; **Chat** goes on in the AI window with everything said so far. Answers stay with their clip (✦ on the card) until PasteClip quits, and in the list of chats after that
+- **Chat about anything**: press ⌃Space with nothing selected, or Ask AI in the shelf (the same shortcut) or the menu bar. Paste a picture or a text with ⌘V, drop a card or a file (PDF, Word, Excel, PowerPoint, text), or pick a recent clip, and ask. Answers take the form the question needs: a plain sentence for a yes or no, numbered steps for a how-to, the cause and the fix for an error, points and tables for more; links can be clicked, and all of it pastes cleanly. Earlier chats are listed beside it (⌃⌘S hides or shows the list, and it stays that way), kept on your Mac to go on with later: a month after you last used them unless you choose otherwise, and pinned ones for good (can be turned off); ⌘F searches them. Type / for your saved prompts, make the words larger or smaller with ⌘+ and ⌘− (⌘0 for the standard size), and pick Fast or Thorough under the name of the AI
 - **In any app**: select text and press ⌃Space. **Ask** opens an answer in a window: summarize, explain, translate, key points with what there is to do, a reply, a table, or your own question
 - **Change text where it is**: press ⌃Space once more (or Tab) for **Edit**: fix the spelling, rewrite, make it shorter or more natural, write it in your own style, or translate it, and the result takes the place of what you selected. ⌘Z brings the old text back. Text that can't be changed, such as a web page, shows the result to copy instead
 - **About you**: say once who you are, and pick how you like your answers: Short or In depth, Plain words, Examples, Be frank (says when you're wrong instead of agreeing), Say how sure (tells facts from guesses), Ask me first (one question when yours could mean different things), Fewer lists, or your own words. How you write goes there too, as a description or two or three messages you wrote: My style and replies follow it. Kept on your Mac and sent only with a question to the service that answers; off for one chat in the menu under the name of the AI, or for all in Settings → AI. The model on this Mac isn't told, as it answers worse with it
-- **Number keys** start every action, shown on its tile
+- **Number keys** start every action, shown beside it
 - **My prompts**: save the prompts you use often and run them with one click or a number key. Two are there to start with: Meeting notes and Check my message
-- **Ask about a link**: paste one in the chat, or right-click a link in the shelf, and PasteClip reads the page: summarize it, get its key points, or ask anything about it. Pages drawn by scripts are opened in a hidden browser without your cookies or accounts. A page that needs signing in or can't be read says so rather than being guessed at.
+- **Ask about a link**: paste one in the chat, or press A on a link in the shelf, and PasteClip reads the page: summarize it, get its key points, or ask anything about it. Pages drawn by scripts are opened in a hidden browser without your cookies or accounts. A page that needs signing in or can't be read says so rather than being guessed at.
 - **Change a question** you already asked: the pencil beside it, or ⌘E for the last one. The text it was about can be changed in the same box, without touching the clip. The new answer replaces what followed; ⌘Z brings it back.
 - **What fits comes first**: an error offers Find the cause (what went wrong, how to fix it, how to check), a message Reply, data Table, a long text Summarize, another language Translate. On text selected in an app Return does it, and on a card it is the first button beside the field; every other button keeps its place and its number. It's told on your Mac, before anything is sent
 - **Ask about one part**: select words in an answer and press Ask about this.
@@ -266,22 +269,22 @@ These work with the pointer over the image, without clicking it first.
 
 | Key | Action |
 |---|---|
-| ← → | Select a card |
-| ⇧← ⇧→ / ⇧-click | Select several cards in a row |
+| ← → ↑ ↓ | Select a card |
+| ⇧ with an arrow / ⇧-click | Select several cards in a row |
 | Drag a card (several picked) | Drags all picked clips into another app or Finder: files by reference (never copied), pictures as files named by date |
-| ⌥← ⌥→ (in a preview of several files) | Previous / next file of the clip |
+| ⌥← ⌥→ (on a clip of several files) | Previous / next file of the clip |
 | ⌘-click | Add a card to the selection, or take it out |
 | ⌘A | Select every card (when the search is empty; otherwise the search text) |
-| Return / double-click | Paste into the app you were using (hold ⇧ for plain text). With several cards selected, Return pastes them together, a line apart; pictures go in all at once |
-| ⌘R / double-click a card's label | Name the clip; the name shows on the card instead of the time (Return or Esc saves, ⌥Esc cancels, empty removes it) |
+| Return / double-click | Paste what the frame shows, the clip or an answer, into the app you were using (hold ⇧ for plain text). With several cards selected, Return pastes them together, a line apart; pictures go in all at once |
+| ⌘R / click the name in the frame | Name the clip (Return or Esc saves, ⌥Esc cancels, empty removes it) |
 | ⌘1…⌘9 | Paste a card quickly (hold ⌘ to see the numbers; hold it a moment longer to see the shelf's keys) |
-| Space / ⌘Y | Preview in a popup above the card; ← → move it to the next clip (Space works when the search field is empty) |
-| A | Ask AI about the selected clips |
+| Space / ⌘Y | Make the frame larger or smaller; the arrows go on walking (Space works when the search field is empty) |
+| A | Ask AI about the selected clips: then a number, the arrows, or your own words |
 | ⌘E | Edit a text clip (Esc or ⌘S saves, ⌥Esc discards), or mark up an image (also a single copied image file) |
 | ⌃F | Float the selected images on the screen (configurable) |
-| ⌘C | Copy without pasting, and close (several cards: copied together; text selected in the search or the preview is copied as text) |
+| ⌘C | Copy without pasting, and close (several cards: copied together; text selected in the search or the frame is copied as text) |
 | ⌘V ⌘X ⌘Z | Edit the search text |
-| ⌥Space (the translate shortcut) | Translate the selected clips: text opens the translation panel, images are floated and translated where their text is |
+| ⌥Space (the translate shortcut) | Translate the selected clips in the frame: a text, or a picture where its text is |
 | ⌘I | Show only images (the Images button), or every type again |
 | ? | List every shortcut, as set now (also the ? button in the shelf header) |
 | ⌘⌫ | Delete (every selected card) |
@@ -290,11 +293,11 @@ These work with the pointer over the image, without clicking it first.
 | ⌘N | New text item (Esc saves, ⌥Esc discards) |
 | ⌘F | Search |
 | ⌘, | Settings |
-| Esc / click outside | Clear a selection of several cards, then close |
+| Esc | One step back: stop an answer, make the frame small, back to the clip, one card, no search, then close |
+| Click outside | Close; an edit is saved |
 
-Right-click a card for everything it can do in one panel: paste, copy, AI, translate, pin, edit, float, stack, delete. The arrow keys
-and Return work there too, letters start the AI actions, and holding ⌘ shows the keys. Right-click a pinboard tab to edit or delete it.
-Drag a pinboard tab onto another to reorder the pinboards, and drag cards within a pinboard to arrange them.
+Right-click a card for everything it can do: paste, copy, edit, AI, translate, name, float, note, stack, pin, delete. Right-click a
+pinboard tab to edit or delete it. Drag a pinboard tab onto another to reorder the pinboards, and drag cards within a pinboard to arrange them.
 
 ## Architecture
 
@@ -330,9 +333,13 @@ Sources/
     AppDelegate.swift     Menu bar item, hotkeys, wiring
     ShelfPanel.swift      Non-activating NSPanel and keyboard handling
     ShelfView.swift       Toolbar, pinboard tabs, filters, cards
-    CardsRow.swift        Row of cards: selection, clicks, drag, the buttons in a card's corner
-    CardPanel.swift       The panel of a card (right click, ✦, A): its window, keys and view
-    CardPanelModel.swift  What the panel offers
+    CardsGrid.swift       The cards in rows under their days: selection, clicks, drag, scrolling
+    CardPainter.swift     Paints each card once, away from the main thread
+    ClipFrameView.swift   The frame beside them, in both sizes: header, content, field for AI, buttons
+    FrameModel.swift      What the frame shows: the chosen clip, and the answer or translation kept with it
+    FrameContent.swift    Long text, pictures (whole, as wide, 100%), files
+    CardPanel.swift       The panel for text selected in another app: its window, keys and view
+    CardPanelModel.swift  What can be asked about it, or about the clips in the frame
     AnswerWindow.swift    The floating window an answer opens in: keys, resizing and view
     AnswerModel.swift     One conversation: the answer, the changes asked for, consent and failures
     AnswerBlocksView.swift  Code and tables in an answer
@@ -345,10 +352,9 @@ Sources/
     AIAccess.swift        Who can answer, what's kept ready, and the menu to choose
     SelectedText.swift    Reads the text selected in the front app, leaving the clipboard as it was
     CardDrag.swift        Dragging cards out of the shelf, one or several picked (native drag: files by reference, pictures as file promises)
-    ClipCard.swift        Card (content edge to edge, name label, wash of the app's colour, details), drag provider, colour swatch, pinboard editor
+    ClipCard.swift        A card (name, time, the start of the clip, wash of the app's colour), pinboard editor
     PageBrowser.swift     Pages that need a browser to be read (WebKit, never on screen)
     LinkPreviews.swift    Page titles and images for links (LinkPresentation)
-    PreviewPopup.swift    Preview popup above the selected card: title, editing, Quick Look
     StackPanel.swift      Floating paste stack list
     ScreenTextCapture.swift  Copy text from the screen: system area picker, Vision, confirmation toast
     SettingsWindow.swift  Settings window, its pages and the shortcut recorder

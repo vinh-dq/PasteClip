@@ -111,7 +111,7 @@ final class PickedWords: ObservableObject {
     }
 }
 
-private extension NSView {
+extension NSView {
     /// Whether the pointer is on this view and not on something lying over it.
     func isUnder(_ event: NSEvent) -> Bool {
         guard let root = window?.contentView, let hit = root.hitTest(root.superview?.convert(event.locationInWindow, from: nil) ?? event.locationInWindow) else { return false }

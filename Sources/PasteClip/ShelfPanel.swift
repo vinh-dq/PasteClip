@@ -22,24 +22,28 @@ final class ShelfPanel: NSPanel {
         hasShadow = true
     }
 
-    override var canBecomeKey: Bool { true }
+    /// Tried out by `Walkthrough`: it must never take the keys from the app in use, and acts as if it had them.
+    var isTried = false
+    override var canBecomeKey: Bool { !isTried }
+    override var isKeyWindow: Bool { isTried || super.isKeyWindow }
 }
 
 final class ShelfController {
-    private let panel = ShelfPanel()
-    private let state: ShelfState
+    let panel = ShelfPanel()
+    let state: ShelfState
     private let store: ClipStore
     private let settings: AppSettings
     private var keyMonitor: Any?
     private var clickMonitor: Any?
     private var localClickMonitor: Any?
-    private var scrollMonitor: Any?
     private var flagsMonitor: Any?
-    private let height: CGFloat = 340
     /// Gap between the floating shelf and the screen edges.
     private let margin: CGFloat = 10
-    private let popup: PreviewPopupController
-    private let cardPanel: CardPanelController
+    /// What the frame shows besides the clip.
+    let frame: FrameModel
+    let size = ShelfSize()
+    /// The frame, in a view of its own over the shelf's.
+    let frameHost: FrameHost
     private let shortcutsSheet: ShortcutsSheetController
     private let toast = Toast()
     private let tone = GlowTone()
@@ -47,21 +51,15 @@ final class ShelfController {
     private var subscriptions = Set<AnyCancellable>()
 
     var onPasted: () -> Void = {}
-    var onTranslate: (ClipItem, String?) -> Void = { _, _ in }
-    /// Translates clips: their text, or the text in images.
-    var onTranslateItems: ([ClipItem]) -> Void = { _ in }
     var onEditImage: (ClipItem) -> Void = { _ in }
     var onFloatImages: ([ClipItem]) -> Void = { _ in }
-    /// Floats images with their text translated in place.
-    var onTranslateImages: ([ClipItem]) -> Void = { _ in }
-    /// Floats a picture with its text translated into the given language.
-    var onTranslateImage: (ClipItem, String) -> Void = { _, _ in }
-    /// Translates clips in the translation panel, into the given language, with AI or the usual service.
-    var onTranslateInto: ([ClipItem], String, Bool) -> Void = { _, _, _ in }
-    /// Opens an answer window for what was picked in the card panel.
-    var onAnswer: (AnswerRequest) -> Void = { _ in }
-    /// Opens the AI window.
+    /// Translates clips in the panel for translations, which can have languages downloaded.
+    var onTranslateInto: ([ClipItem], String) -> Void = { _, _ in }
+    /// Opens the AI window about some clips, or goes on with a chat in it.
     var onOpenChats: ([ClipItem]) -> Void = { _ in }
+    var onOpenChat: (AnswerModel) -> Void = { _ in }
+    /// Tried out by `Walkthrough`: behind the desktop, without taking the keys or watching clicks.
+    static var isTried = false
     /// Asked as the shelf opens: what takes the clipboard instead of the app in front, if one of
     /// PasteClip's own windows is being typed in.
     var receiver: () -> AnswerWindow? = { nil }
@@ -75,25 +73,12 @@ final class ShelfController {
         self.store = store
         self.settings = settings
         state = ShelfState(store: store)
-        popup = PreviewPopupController(state: state, store: store, settings: settings)
+        frame = FrameModel(state: state, store: store, settings: settings, access: access)
         shortcutsSheet = ShortcutsSheetController(settings: settings)
-        cardPanel = CardPanelController(access: access)
+        var actions = FrameActions()
+        frameHost = FrameHost(rootView: FrameLayer(frame: frame, state: state, store: store, settings: settings, actions: actions, size: size))
+        state.isBusy = { [weak frame] in frame.map { $0.showsMade || $0.listShown || !$0.ask.field.isEmpty || $0.state.renamingID != nil } ?? false }
         state.onPaste = { [weak self] item, plain in self?.paste([item], plainText: plain) }
-        state.onCopy = { [weak self] item in self?.copy([item]) }
-        state.onPasteMany = { [weak self] items, plain in self?.paste(items, plainText: plain) }
-        state.onTranslate = { [weak self] item, target in
-            guard let self else { return }
-            self.hide()
-            self.onTranslate(item, target)
-        }
-        state.onEditImage = { [weak self] item in self?.editImage(item) }
-        state.onFloatImages = { [weak self] items in self?.floatImages(items) }
-        state.onTranslateImages = { [weak self] items in self?.translateImages(items) }
-        state.onSaveAsNote = { [weak self] items in self?.onSaveAsNote(items) }
-        state.onTranslateClip = { [weak self] item in
-            guard let self else { return }
-            if item.isImage { self.translateImages([item]) } else { self.state.onTranslate(item, nil) }
-        }
         state.onOpenSettings = { [weak self] in
             self?.hide()
             openSettings(nil)
@@ -102,215 +87,246 @@ final class ShelfController {
             self?.hide()
             self?.onOpenChats(items)
         }
-        state.onAskAI = { [weak self] in self?.openCardPanel() }
+        state.onAskAI = { [weak self] in self?.askAI() }
         state.onUndoDelete = { [weak self] in self?.undoDelete() }
-        cardPanel.model.actions.openSettings = { [weak self] in
+        state.onTell = { [weak self] in self?.tell($0) }
+        state.onMenu = { [weak self] in self?.showMenu(forCard: true) }
+        frame.openChat = { [weak self] model in
+            self?.hide()
+            self?.onOpenChat(model)
+        }
+        let settingsForAI = { [weak self] in
             self?.hide()
             openSettings(.ai)
         }
-        installCardActions()
-        panel.contentView = HostingView(rootView: ShelfView(state: state, store: store, settings: settings, tone: tone))
-        observePreview()
+        frame.ask.actions.openSettings = settingsForAI
+        actions.paste = { [weak self] in self?.pasteShown(plainText: $0) }
+        actions.copy = { [weak self] in self?.copyShown() }
+        actions.edit = { [weak self] in self?.edit() }
+        actions.open = { [weak self] in self?.open($0) }
+        actions.menu = { [weak self] in self?.showMenu(forCard: false) }
+        actions.floatMade = { [weak self] in self?.floatMade() }
+        actions.openSettings = settingsForAI
+        actions.translateElsewhere = { [weak self] items, language in
+            self?.hide()
+            self?.onTranslateInto(items, language)
+        }
+        // Its size is the window's: a view that asked for its own would have the window follow it.
+        let hosting = HostingView(rootView: ShelfView(state: state, store: store, settings: settings, frame: frame, tone: tone, size: size))
+        hosting.sizingOptions = []
+        hosting.isCovered = { [weak self] in self?.isInFrame($0) == true }
+        frameHost.rootView = FrameLayer(frame: frame, state: state, store: store, settings: settings, actions: actions, size: size)
+        frameHost.sizingOptions = []
+        frameHost.isDrawn = { [weak self] in self?.holds($0) == true }
+        let content = NSView(frame: NSRect(x: 0, y: 0, width: 1200, height: 700))
+        content.wantsLayer = true
+        hosting.frame = content.bounds
+        hosting.autoresizingMask = [.width, .height]
+        frameHost.frame = NSRect(x: 0, y: 0, width: FrameLayer.width, height: content.bounds.height)
+        frameHost.autoresizingMask = [.height]
+        content.addSubview(hosting)
+        content.addSubview(frameHost)
+        panel.contentView = content
+        fadeWithChanges()
+        size.$height.removeDuplicates().dropFirst().receive(on: DispatchQueue.main).sink { [weak self] _ in self?.fitHalo() }.store(in: &subscriptions)
+        state.$shortcutsShown.receive(on: DispatchQueue.main).sink { [weak self] in self?.updateShortcuts($0) }.store(in: &subscriptions)
     }
 
-    // MARK: - Card panel
+    /// Whatever swaps what the frame shows fades it there as one: made larger, a side of it, the list, the editor. Each says so
+    /// just before it changes. Another clip is there at once.
+    private func fadeWithChanges() {
+        func changing<P: Publisher<Bool, Never>>(_ one: P) -> AnyPublisher<Void, Never> { one.removeDuplicates().dropFirst().map { _ in }.eraseToAnyPublisher() }
+        Publishers.MergeMany([changing(state.$enlarged), changing(state.$editing), changing(state.$composing), changing(state.$renamingID.map { $0 != nil }), changing(frame.$listShown),
+                              changing(frame.$zoomed), changing(frame.ask.$field.map(\.isEmpty)), frame.changes.eraseToAnyPublisher()])
+            .sink { [weak self] in self?.frameHost.fade() }.store(in: &subscriptions)
+    }
 
-    private func installCardActions() {
-        let model = cardPanel.model
-        model.actions.paste = { [weak self] in self?.paste($0, plainText: $1) }
-        model.actions.copy = { [weak self] in self?.copy($0) }
-        model.actions.answer = { [weak self] request in
-            self?.hide()
-            self?.onAnswer(request)
-        }
-        model.actions.translate = { [weak self] items, _, language, withAI in
-            self?.hide()
-            self?.onTranslateInto(items, language, withAI)
-        }
-        model.actions.delete = { [weak self] items in
-            guard let self else { return }
-            self.cardPanel.hide()
-            self.delete(items)
-        }
-        model.actions.float = { [weak self] in self?.floatImages($0) }
-        model.actions.note = { [weak self] items in
-            self?.cardPanel.hide()
-            self?.onSaveAsNote(items)
-        }
-        model.actions.translateImage = { [weak self] item, language in
-            self?.hide()
-            self?.onTranslateImage(item, language)
-        }
-        // These go on in the shelf, with the clip selected there.
-        model.actions.preview = { [weak self] item in
-            self?.cardPanel.hide()
-            if self?.select(item) == true { self?.state.previewing = true }
-        }
-        model.actions.edit = { [weak self] item in
-            guard let self else { return }
-            self.cardPanel.hide()
-            guard !item.isImage else { return self.editImage(item) }
-            guard self.select(item) else { return }
-            self.state.previewing = true
-            self.state.editing = true
-        }
-        model.actions.rename = { [weak self] item in
-            guard let self else { return }
-            self.cardPanel.hide()
-            if let index = self.state.visible.firstIndex(where: { $0.id == item.id }) { self.state.startRenaming(index) }
+    // MARK: - What is done with what the frame shows
+
+    /// Pastes what is on screen: the clip, or what was made of it.
+    private func pasteShown(plainText: Bool) {
+        frame.follow()
+        guard frame.showsMade else { return paste(state.selectedItems, plainText: plainText) }
+        switch frame.usable {
+        case .words(let words):
+            store.copyWithoutSaving(words.plain, html: plainText || settings.alwaysPlainText ? nil : words.html)
+            hide()
+            sendPaste()
+        case .picture(_, let picture): picture.clip(in: store).map { paste([$0], plainText: false) }
+        case nil: NSSound.beep()
         }
     }
+
+    private func copyShown() {
+        frame.follow()
+        guard frame.showsMade else { return copy(state.selectedItems) }
+        switch frame.usable {
+        case .words(let words):
+            // Kept as a clip, as a copied answer is in the AI window.
+            if case .answer(let model) = frame.made { model.copy(words) } else if let item = store.addText(words.plain, source: "Translation") { store.copyToPasteboard(item) } else { store.copyWithoutSaving(words.plain) }
+            hide()
+        case .picture(_, let picture): picture.clip(in: store).map { copy([$0]) }
+        case nil: NSSound.beep()
+        }
+    }
+
+    private func edit() {
+        frame.follow()
+        guard let item = frame.item else { return NSSound.beep() }
+        if item.isImage { return editImage(item) }
+        guard item.isTextual else { return NSSound.beep() }
+        // It's the clip that is changed, not an answer about it.
+        if frame.showsMade { frame.show(.original) }
+        frame.edit()
+    }
+
+    private func open(_ item: ClipItem) {
+        if item.kind == .link, let url = URL(string: item.text ?? "") { NSWorkspace.shared.open(url) } else if let paths = item.filePaths {
+            NSWorkspace.shared.activateFileViewerSelecting(paths.map { URL(fileURLWithPath: $0) })
+        }
+        hide()
+    }
+
+    private func floatMade() {
+        guard case .picture(_, let picture) = frame.usable, let clip = picture.clip(in: store) else { return NSSound.beep() }
+        floatImages([clip])
+    }
+
+    /// Says what was done, for a moment.
+    private func tell(_ words: String, undoes: Bool = false) {
+        state.news.value = .init(words: words, undoes: undoes)
+        newsCount += 1
+        let count = newsCount
+        DispatchQueue.main.asyncAfter(deadline: .now() + (undoes ? 6 : 1.8)) { [weak self] in
+            if let self, self.newsCount == count { self.state.news.value = nil }
+        }
+    }
+    private var newsCount = 0
 
     /// Deletes clips, and offers Undo for a few seconds (⌘Z goes on working for some minutes).
     private func delete(_ items: [ClipItem]) {
         guard !items.isEmpty else { return }
         store.deleteForNow(items)
-        state.selectionModel.clearPicks()
-        state.deletedHint.value = items.count
-        deletionHints += 1
-        let hint = deletionHints
-        DispatchQueue.main.asyncAfter(deadline: .now() + 6) { [weak self] in
-            if let self, self.deletionHints == hint { self.state.deletedHint.value = 0 }
-        }
+        // The one that takes its place is chosen, also after the last ones went.
+        state.selectionModel.select(min(state.selection, max(state.visible.count - 1, 0)), scroll: false)
+        tell(items.count == 1 ? "Clip deleted" : "\(items.count) clips deleted", undoes: true)
     }
 
-    private var deletionHints = 0
-
     private func undoDelete() {
-        state.deletedHint.value = 0
+        state.news.value = nil
         guard let first = store.undoDelete().first else { return }
         // Deleted under another tab or search: the history shows it.
         if !state.visible.contains(where: { $0.id == first.id }) { state.clearQuery() }
         if let index = state.visible.firstIndex(where: { $0.id == first.id }) { state.selectionModel.select(index, scroll: true) }
     }
 
-    private func select(_ item: ClipItem) -> Bool {
-        guard let index = state.visible.firstIndex(where: { $0.id == item.id }) else { return false }
-        state.selectionModel.select(index, scroll: false)
+    private func pin(_ items: [ClipItem], to board: Pinboard) {
+        let on = items.allSatisfy { $0.pinboardID == board.id }
+        items.forEach { store.setPinboard($0, on ? nil : board) }
+        tell(on ? "Unpinned from \(board.name)" : "Pinned to \(board.name)")
+    }
+
+    // MARK: - The menu
+
+    /// All that is done with the clips now and then: the … button and a right click on a card open the same. From a card,
+    /// away from the frame's buttons, it begins with what those do.
+    private func showMenu(forCard: Bool) {
+        frame.follow()
+        let items = state.selectedItems
+        guard let first = items.first, let view = panel.contentView else { return }
+        let one = items.count == 1 ? first : nil, menu = NSMenu()
+        menu.autoenablesItems = false
+        func add(_ title: String, _ symbol: String?, _ key: String = "", _ held: NSEvent.ModifierFlags = .command, on: Bool = false, _ action: @escaping () -> Void) {
+            let item = ActionItem(title, key: key, held: held, action: action)
+            if let symbol { item.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil) }
+            item.state = on ? .on : .off
+            menu.addItem(item)
+        }
+        if forCard {
+            add(one == nil ? "Paste \(items.count)" : "Paste", "doc.on.clipboard", "\r", []) { [weak self] in self?.paste(items, plainText: false) }
+            add("Copy", "doc.on.doc", "c") { [weak self] in self?.copy(items) }
+            if one?.isTextual == true || one?.isImage == true { add("Edit", "pencil", "e") { [weak self] in self?.edit() } }
+            if frame.asks { add("Ask AI…", AIColors.symbol, "a", []) { [weak self] in self?.frame.openList() } }
+            if frame.translates { add("Translate", "translate") { [weak self] in self?.frame.translate() } }
+            menu.addItem(.separator())
+        }
+        add("Paste as Plain Text", "textformat", "\r", Self.flag(settings.plainTextModifier)) { [weak self] in self?.paste(items, plainText: true) }
+        if one != nil { add("Rename", "character.cursor.ibeam", "r") { [weak self] in self.map { $0.state.startRenaming($0.state.selection) } } }
+        if let one, one.isImage, let text = one.ocrText, !text.isEmpty {
+            add("Copy Text in Image", "text.viewfinder") { [weak self] in
+                guard let self else { return }
+                if let item = self.store.addText(text, source: "Screen Text") { self.store.copyToPasteboard(item) } else { self.store.copyWithoutSaving(text) }
+                self.hide()
+            }
+        }
+        if let one, one.kind == .link { add("Open in Browser", "safari") { [weak self] in self?.open(one) } }
+        if let one, one.kind == .file { add("Show in Finder", "folder") { [weak self] in self?.open(one) } }
+        if settings.floatEnabled, items.contains(where: \.isImage) { add("Float on Screen", "pip") { [weak self] in self?.floatImages(items) } }
+        if settings.notesEnabled, items.contains(where: \.isTextual) { add("Save as Note", "note.text") { [weak self] in
+            self?.onSaveAsNote(items)
+            self?.tell("Saved as a note")
+        } }
+        if settings.stackEnabled {
+            let stacked = items.allSatisfy { store.stack.contains($0.id) }
+            add(stacked ? "Take off the Paste Stack" : "Add to Paste Stack", "square.stack.3d.up") { [weak self] in items.forEach { stacked ? self?.store.removeFromStack($0) : self?.store.addToStack($0) } }
+        }
+        menu.addItem(.separator())
+        menu.addItem(.sectionHeader(title: "Pin to"))
+        for board in store.pinboards {
+            add(board.name, nil, on: items.allSatisfy { $0.pinboardID == board.id }) { [weak self] in self?.pin(items, to: board) }
+            menu.items.last?.image = Self.dot(NSColor(board.color))
+        }
+        add("New Pinboard…", "plus") { [weak self] in self?.state.newBoardFor = items }
+        menu.addItem(.separator())
+        add("Delete", "trash", "\u{8}") { [weak self] in self?.delete(items) }
+        menu.items.last?.attributedTitle = NSAttributedString(string: "Delete", attributes: [.foregroundColor: NSColor.danger])
+        lastMenu = menu
+        guard !Self.isTried else { return }
+        state.heldKeys.update(false)
+        menu.popUp(positioning: nil, at: view.convert(panel.mouseLocationOutsideOfEventStream, from: nil), in: view)
+    }
+
+    /// The one opened last, for `Walkthrough`.
+    private(set) weak var lastMenuShown: NSMenu?
+    private var lastMenu: NSMenu? { didSet { lastMenuShown = lastMenu } }
+
+    private static func dot(_ color: NSColor) -> NSImage {
+        NSImage(size: NSSize(width: 14, height: 14), flipped: false) { _ in
+            color.setFill()
+            NSBezierPath(ovalIn: NSRect(x: 2.5, y: 2.5, width: 9, height: 9)).fill()
+            return true
+        }
+    }
+
+    /// A menu's item that does something by itself.
+    private final class ActionItem: NSMenuItem {
+        private let perform: () -> Void
+        init(_ title: String, key: String, held: NSEvent.ModifierFlags, action: @escaping () -> Void) {
+            perform = action
+            super.init(title: title, action: #selector(run), keyEquivalent: key)
+            keyEquivalentModifierMask = held
+            target = self
+        }
+        required init(coder: NSCoder) { fatalError() }
+        // Once the menu has gone: what it opens would otherwise lose the keys to it.
+        @objc private func run() { DispatchQueue.main.async(execute: perform) }
+    }
+
+    /// A right click on a card: for all the chosen clips when the card is one of them, else for that card, which becomes the chosen one.
+    private func openMenu(at place: NSPoint) -> Bool {
+        guard !isTyping, let id = state.cardAt(place), let index = state.visible.firstIndex(where: { $0.id == id }) else { return false }
+        if !state.selectionModel.picked.contains(id) { state.click(index) }
+        showMenu(forCard: true)
         return true
     }
 
-    /// Opens the panel over the selected card, ready to type to AI, once the card has said where it is.
-    private func openCardPanel() {
-        guard state.selectedItem != nil, !state.composing, state.renamingID == nil else { return NSSound.beep() }
-        // About the clip as it's written now, and the keys go back to the shelf afterwards.
-        if state.editing {
-            state.commitEdit?()
-            state.editing = false
-        }
-        if let frame = state.cardFrame.frame, state.previewing { return showCardPanel(over: frame) }
-        state.panelPending = true
-        pendings += 1
-        let pending = pendings
-        // A card scrolled out of the row isn't there to say where it is: it's brought back first.
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) { [weak self] in
-            guard let self, self.state.panelPending, self.pendings == pending else { return }
-            self.state.selectionModel.reveal()
-        }
-        // Never left waiting: it would open later, out of nowhere.
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { [weak self] in
-            guard let self, self.state.panelPending, self.pendings == pending else { return }
-            self.stopPending()
-        }
-    }
-
-    /// Counts requests, so what was set up for an earlier one doesn't end a later one.
-    private var pendings = 0
-
-    private func stopPending() {
-        state.panelPending = false
-        if !state.previewing { state.cardFrame.frame = nil }
-    }
-
-    private func showCardPanel(over card: CGRect) {
-        state.panelPending = false
-        let onScreen = NSRect(x: panel.frame.minX + card.minX, y: panel.frame.maxY - card.maxY, width: card.width, height: card.height)
-        cardPanel.show(state.selectedItems, over: onScreen, above: settings.shelfEdge == .bottom, typing: true, in: panel) { [weak self] in self?.takeKeys() }
-        state.panelOpen = true
-        if !state.previewing { state.cardFrame.frame = nil }
-    }
-
-    /// A right click on a card opens the panel at the pointer: for all the selected clips when the
-    /// card is one of them, else for that card, which becomes the selected one.
-    private func openCardPanelAtPointer() -> Bool {
-        guard state.renamingID == nil, !state.composing, let id = state.hoveredCardID,
-              let index = state.visible.firstIndex(where: { $0.id == id }) else { return false }
-        if state.previewing {
-            state.commitEdit?()
-            state.closePreview()
-        }
-        stopPending()
-        if !state.selectionModel.picked.contains(id) { state.selectionModel.select(index, scroll: false) }
-        cardPanel.show(state.selectedItems, over: nil, above: true, typing: false, in: panel) { [weak self] in self?.takeKeys() }
-        state.panelOpen = true
-        return true
-    }
-
-    /// Back to the shelf's own keys when the card panel closes.
-    private func takeKeys() {
-        state.panelOpen = false
-        guard panel.isVisible, !state.editing else { return }
-        panel.makeKey()
-    }
-
-    // MARK: - Preview popup
-
-    private func observePreview() {
-        state.$shortcutsShown
-            .receive(on: DispatchQueue.main)
-            .sink { [weak self] shown in self?.updateShortcuts(shown) }
-            .store(in: &subscriptions)
-        Publishers.CombineLatest3(state.$previewing, state.selectionModel.$index, state.cardFrame.$frame)
-            .receive(on: DispatchQueue.main)
-            .sink { [weak self] previewing, _, frame in self?.updatePopup(previewing: previewing, cardFrame: frame) }
-            .store(in: &subscriptions)
-
-        state.cardFrame.$frame
-            .receive(on: DispatchQueue.main)
-            .sink { [weak self] frame in
-                guard let self, let frame, self.state.panelPending, self.panel.isVisible,
-                      // Still on its way in from outside the row: the next frame says more.
-                      frame.minX > -ClipCard.size.width / 2, frame.midX < self.panel.frame.width else { return }
-                self.showCardPanel(over: frame)
-            }
-            .store(in: &subscriptions)
-
-        // The popup takes keyboard focus while editing, and hands it back afterwards.
-        state.$editing
-            .removeDuplicates()
-            .receive(on: DispatchQueue.main)
-            .sink { [weak self] editing in
-                guard let self, self.panel.isVisible else { return }
-                if editing { self.popup.panel.makeKey() } else { self.panel.makeKey() }
-            }
-            .store(in: &subscriptions)
-
-        // Close the popup if its clip goes away.
-        store.$items
-            .receive(on: DispatchQueue.main)
-            .sink { [weak self] _ in
-                guard let self, self.state.previewing, self.state.selectedItem == nil else { return }
-                self.state.closePreview()
-            }
-            .store(in: &subscriptions)
-    }
+    /// Something is being written in the frame.
+    private var isTyping: Bool { state.renamingID != nil || state.editing || state.composing }
 
     private func updateShortcuts(_ shown: Bool) {
         guard shown, panel.isVisible else { return shortcutsSheet.hide() }
-        shortcutsSheet.show(over: panel, atTop: settings.shelfEdge == .top,
+        shortcutsSheet.show(over: panel, at: shelfFrame, atTop: settings.shelfEdge == .top,
                             sharingType: settings.hideDuringScreenSharing ? .none : .readOnly)
-    }
-
-    private func updatePopup(previewing: Bool, cardFrame: CGRect?) {
-        guard previewing, panel.isVisible, let cardFrame, let item = state.selectedItem else {
-            if popup.isKey { panel.makeKey() }
-            popup.hide()
-            return
-        }
-        popup.show(item, over: cardFrame, in: panel,
-                   sharingType: settings.hideDuringScreenSharing ? .none : .readOnly)
-        // ⌘E on the shelf opens the popup already editing; it can only take focus once shown.
-        if state.editing, !popup.isKey { popup.panel.makeKey() }
     }
 
     func toggle() {
@@ -319,20 +335,46 @@ final class ShelfController {
         chat?.regainKeys()
     }
 
-    func showPreview() { state.togglePreview() }
+    func showLarger() { state.enlarge(true) }
+    func openList() { frame.openList() }
 
-    func showCardPanel() { openCardPanel() }
+    /// The AI shortcut, as the Ask AI button: goes on with the answer the frame shows, else a chat about the cards chosen, if any.
+    func askAI() {
+        frame.follow()
+        if let chat = frame.chat { return frame.openChat(chat) }
+        state.onOpenChats(state.chosenItems)
+    }
 
-    /// The AI shortcut, as the Ask AI button: a chat about the cards chosen, if any.
-    func askAI() { state.onOpenChats(state.chosenItems) }
+    /// The shelf itself: its window is taller, for the frame to grow in.
+    private var shelfFrame: NSRect {
+        let frame = panel.frame, height = size.height
+        return NSRect(x: frame.minX, y: settings.shelfEdge == .top ? frame.maxY - height : frame.minY, width: frame.width, height: height)
+    }
+
+    /// Whether something of the shelf is drawn at a point of its window; the rest is see-through.
+    private func isDrawn(_ point: NSPoint) -> Bool {
+        let onScreen = NSPoint(x: panel.frame.minX + point.x, y: panel.frame.minY + point.y)
+        return shelfFrame.contains(onScreen) || isInFrame(point)
+    }
+
+    private func isInFrame(_ point: NSPoint) -> Bool { holds(NSPoint(x: point.x, y: panel.frame.height - point.y)) }
+
+    /// Whether the frame, or its list, is at a point of the window from its top left.
+    private func holds(_ fromTop: CGPoint) -> Bool { frame.place.contains(fromTop) || frame.listShown && frame.listPlace.contains(fromTop) }
+
+    /// The glow and the shadow are around the shelf itself, not its window.
+    private func fitHalo() {
+        let top = settings.shelfEdge == .top, over = panel.frame.height - size.height
+        halo.insets = NSEdgeInsets(top: top ? 0 : over, left: 0, bottom: top ? over : 0, right: 0)
+    }
 
     func show() {
         hides += 1
         let opens = !panel.isVisible
         if opens { chat = receiver() }
         state.reset()
-        let hint = settings.aiEnabled && !settings.aiHintSeen
-        if state.showsAIHint != hint { state.showsAIHint = hint }
+        frame.follow()
+        frame.access.refresh()
         // No screen at all (a closed lid with no display attached): nothing to show on.
         guard let screen = NSScreen.screens.first(where: { NSMouseInRect(NSEvent.mouseLocation, $0.frame, false) })
                 ?? NSScreen.main ?? NSScreen.screens.first else { return }
@@ -340,15 +382,26 @@ final class ShelfController {
         // above the Dock's); at the top it stays below the menu bar.
         let frame = screen.frame
         let top = settings.shelfEdge == .top
+        // Over the frame there's room for it to grow, up to the menu bar.
+        let from = top ? ShelfView.edge + ShelfView.barHeight + ShelfView.gap : ShelfView.edge
+        let all = screen.visibleFrame.maxY - (top ? screen.visibleFrame.minY : frame.minY) - margin
+        let tallest = min(ClipFrameView.tallest, all - from - 10)
+        if size.frameRoom != tallest { size.frameRoom = tallest }
+        size.most = max(ShelfSize.least, min(640, (all * 0.72).rounded()))
+        size.set(settings.shelfHeight)
+        // Tall enough for whatever either may become, so that neither has the window follow it.
+        let height = min(max(size.most, from + tallest) + ShelfView.shadowRoom, all)
         let target = NSRect(x: frame.minX + margin, y: top ? screen.visibleFrame.maxY - height - margin : frame.minY + margin,
                             width: frame.width - margin * 2, height: height)
         // Only the window's opacity animates. Animating its frame would re-layout the
         // whole SwiftUI view on every frame, which is what made opening feel slow.
         if panel.frame != target { panel.setFrame(target, display: false) }
+        fitHalo()
         panel.alphaValue = 0
         panel.sharingType = settings.hideDuringScreenSharing ? .none : .readOnly
         CardDragMonitor.shared.hint.sharingType = panel.sharingType
-        panel.makeKeyAndOrderFront(nil)
+        panel.isTried = Self.isTried
+        if Self.isTried { panel.level = .init(Int(CGWindowLevelForKey(.desktopWindow)) - 1); panel.orderFront(nil) } else { panel.makeKeyAndOrderFront(nil) }
         // The search field waits for a click (or ⌘F): typing doesn't search until then.
         panel.makeFirstResponder(nil)
         halo.syncVisibility()
@@ -375,19 +428,19 @@ final class ShelfController {
         spring.damping = 22
         spring.duration = spring.settlingDuration
         layer.add(spring, forKey: "rise")
+        // Its glow and shadow are a window of their own.
+        halo.move(with: spring, forKey: "rise")
     }
 
     func hide() {
         guard panel.isVisible else { return }
         removeMonitors()
         // However the shelf closes (a click in another app, its shortcut, pasting), an edit in
-        // progress is saved, as a click outside the popup saves it.
+        // progress is saved, as a click outside the frame saves it.
         state.commitEdit?()
-        state.closePreview()
+        state.renamingID = nil
+        frame.closeList()
         state.shortcutsShown = false
-        state.panelPending = false
-        cardPanel.hide()
-        popup.hide()
         hides += 1
         let hide = hides
         NSAnimationContext.runAnimationGroup({ ctx in
@@ -397,18 +450,20 @@ final class ShelfController {
             // Opened again while fading out: it stays.
             guard let self, self.hides == hide else { return }
             self.panel.orderOut(nil)
+            // Out of sight: it opens small, on the newest clip.
+            self.state.enlarge(false)
         })
     }
 
     /// Counts hides, so a fade-out that ends after the shelf was opened again leaves it up.
     private var hides = 0
 
-    /// The shelf, its popup, or a window of theirs (a pinboard's popover).
+    /// The shelf, or a window of its own (a pinboard's popover).
     private func isShelf(_ window: NSWindow) -> Bool {
         if window.className.contains("Popover") { return true }
         var current: NSWindow? = window
         while let w = current {
-            if w === panel || w === popup.panel { return true }
+            if w === panel { return true }
             current = w.parent
         }
         return false
@@ -485,29 +540,39 @@ final class ShelfController {
     // MARK: - Keyboard
 
     /// A click anywhere but the focused text field takes the focus off it, so Space and the arrow
-    /// keys work on the cards again instead of typing into the search.
-    private func dropSearchFocus(for event: NSEvent) {
-        guard let editor = panel.firstResponder as? NSTextView, let content = panel.contentView else { return }
+    /// keys work on the cards again instead of typing into it.
+    private func dropFocus(for event: NSEvent) {
+        guard let editor = panel.firstResponder as? NSTextView, editor.isEditable, let content = panel.contentView else { return }
+        // The list belongs to the field it's over: gone with the press, there'd be nothing under its release.
+        let place = event.locationInWindow, fromTop = NSPoint(x: place.x, y: panel.frame.height - place.y)
+        if frame.listShown, frame.listPlace.contains(fromTop) { return }
+        // The frame's own buttons (Save, Larger) don't end the writing by themselves.
+        if state.editing || state.composing, isInFrame(place) { return }
         let owner = (editor.delegate as? NSView) ?? editor
         // `hitTest` takes the point in the superview's coordinates.
-        let point = content.superview?.convert(event.locationInWindow, from: nil) ?? event.locationInWindow
-        if let hit = content.hitTest(point), hit.isDescendant(of: owner) || hit.isDescendant(of: editor) { return }
+        if let hit = content.hitTest(content.superview?.convert(place, from: nil) ?? place), hit.isDescendant(of: owner) || hit.isDescendant(of: editor) { return }
         panel.makeFirstResponder(nil)
     }
 
     /// The clips a drag that starts on the card under the pointer takes: the picked ones if that
     /// card is one of several, else just that card. Nothing while a card's name is being typed.
     private func dragClips() -> [ClipItem]? {
-        guard state.renamingID == nil, let id = state.hoveredCardID,
+        guard !isTyping, !isInFrame(panel.mouseLocationOutsideOfEventStream), !isOnEdge(panel.mouseLocationOutsideOfEventStream), let id = state.pressedCard() ?? state.cardAt(panel.mouseLocationOutsideOfEventStream),
               let clip = state.visible.first(where: { $0.id == id }) else { return nil }
         let picked = state.selectionModel.picked
         return picked.count > 1 && picked.contains(id) ? state.selectedItems : [clip]
+    }
+
+    /// On the shelf's free edge, which is dragged itself; at the top of the screen the cards run on under it.
+    private func isOnEdge(_ point: NSPoint) -> Bool {
+        settings.shelfEdge == .top ? point.y < panel.frame.height - size.height + ResizeEdge.height : point.y > size.height - ResizeEdge.height
     }
 
     private func installDragSource() {
         let drag = CardDragMonitor.shared
         drag.store = store
         drag.shelfWindow = { [weak self] in self?.panel }
+        drag.shelfFrame = { [weak self] in self?.shelfFrame ?? .zero }
         drag.provider = { [weak self] in self?.dragClips() }
         drag.didBegin = { [weak self] clips in
             guard let self, clips.count == 1, let i = self.state.visible.firstIndex(where: { $0.id == clips[0].id }) else { return }
@@ -521,9 +586,10 @@ final class ShelfController {
 
     private func installMonitors() {
         removeMonitors()
+        guard !Self.isTried else { return }
         installDragSource()
         keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
-            guard let self, self.panel.isKeyWindow || self.popup.isKey else { return event }
+            guard let self, self.panel.isKeyWindow else { return event }
             return self.handle(event) ? nil : event
         }
         // Close when the user clicks anywhere outside the shelf.
@@ -532,23 +598,9 @@ final class ShelfController {
         }
         // The global monitor only sees other apps' windows: a click on another of PasteClip's
         // (a floating image, the translation panel, the image editor) closes the shelf too.
-        // Close the popup when the user clicks the shelf (or another card) outside it, keeping any edit.
         localClickMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] event in
             guard let self else { return event }
-            if self.state.shortcutsShown { self.state.shortcutsShown = false }
-            // The card panel's own clicks; it closes itself on any other.
-            if event.window === self.cardPanel.panel { return event }
-            if let window = event.window, !self.isShelf(window) {
-                self.hide()
-                return event
-            }
-            if event.window === self.panel { self.dropSearchFocus(for: event) }
-            let secondary = event.type == .rightMouseDown || event.modifierFlags.contains(.control)
-            if event.window === self.panel, secondary, self.openCardPanelAtPointer() { return nil }
-            guard self.state.previewing, event.window !== self.popup.panel else { return event }
-            self.state.commitEdit?()
-            self.state.closePreview()
-            return event
+            return self.pressed(event) ? nil : event
         }
         // The cards show their quick-paste numbers while its modifier is held.
         flagsMonitor = NSEvent.addLocalMonitorForEvents(matching: .flagsChanged) { [weak self] event in
@@ -564,47 +616,34 @@ final class ShelfController {
             self.state.heldKeys.update(flags == wanted)
             return event
         }
-        // The card row scrolls a little faster than a plain scroll view. The popup keeps normal speed.
-        scrollMonitor = NSEvent.addLocalMonitorForEvents(matching: .scrollWheel) { [weak self] event in
-            if let self, event.window === self.panel { Self.scrollFurther(for: event, in: self.panel) }
-            return event
-        }
     }
 
-    /// How far the card row scrolls compared with a plain scroll view.
-    private static let scrollSpeed: CGFloat = 1.5
-
-    /// Adds the extra distance to the horizontal scroll view under the pointer. The event itself is
-    /// left alone: the scroll view follows the original trackpad gesture, and a rebuilt copy of the
-    /// event made it ignore most of the gesture.
-    private static func scrollFurther(for event: NSEvent, in window: NSWindow) {
-        guard let hit = window.contentView?.hitTest(event.locationInWindow) else { return }
-        var view: NSView? = hit
-        while let v = view, !(v is NSScrollView) { view = v.superview }
-        guard let scroll = view as? NSScrollView, let document = scroll.documentView else { return }
-        let clip = scroll.contentView
-        let maxX = document.frame.width - clip.bounds.width
-        guard maxX > 0 else { return }
-        // A mouse wheel scrolls the row with its vertical wheel, in lines rather than points.
-        var delta = abs(event.scrollingDeltaX) >= abs(event.scrollingDeltaY) ? event.scrollingDeltaX : event.scrollingDeltaY
-        if !event.hasPreciseScrollingDeltas { delta *= scroll.horizontalLineScroll }
-        var origin = clip.bounds.origin
-        let x = min(max(origin.x - delta * (scrollSpeed - 1), 0), maxX)
-        guard x != origin.x else { return }
-        origin.x = x
-        clip.scroll(to: origin)
-        scroll.reflectScrolledClipView(clip)
+    /// A press on the shelf, before it goes on to what's there; true when it has been dealt with.
+    func pressed(_ event: NSEvent) -> Bool {
+        if state.shortcutsShown { state.shortcutsShown = false }
+        guard let window = event.window else { return false }
+        guard isShelf(window), window !== panel || isDrawn(event.locationInWindow) else {
+            hide()
+            return false
+        }
+        guard window === panel else { return false }
+        dropFocus(for: event)
+        let inFrame = isInFrame(event.locationInWindow)
+        // A click beside the frame ends what is written there, and keeps it.
+        if !inFrame, state.editing || state.composing { state.commitEdit?() }
+        if !inFrame, state.renamingID != nil { state.renamingID = nil }
+        let secondary = event.type == .rightMouseDown || event.modifierFlags.contains(.control)
+        if secondary, !inFrame, openMenu(at: event.locationInWindow) { return true }
+        return false
     }
 
     private func removeMonitors() {
         if let keyMonitor { NSEvent.removeMonitor(keyMonitor) }
         if let clickMonitor { NSEvent.removeMonitor(clickMonitor) }
         if let localClickMonitor { NSEvent.removeMonitor(localClickMonitor) }
-        if let scrollMonitor { NSEvent.removeMonitor(scrollMonitor) }
         keyMonitor = nil
         clickMonitor = nil
         localClickMonitor = nil
-        scrollMonitor = nil
         if let flagsMonitor { NSEvent.removeMonitor(flagsMonitor) }
         flagsMonitor = nil
         CardDragMonitor.shared.provider = nil
@@ -612,7 +651,7 @@ final class ShelfController {
     }
 
     /// Returns true when the key was handled and shouldn't reach the focused text field.
-    private func handle(_ event: NSEvent) -> Bool {
+    func handle(_ event: NSEvent) -> Bool {
         // The shortcuts sheet closes on the next key (? included, which opened it).
         if state.shortcutsShown, event.type == .keyDown, !event.modifierFlags.contains(.command) || event.keyCode == 53 {
             state.shortcutsShown = false
@@ -620,19 +659,52 @@ final class ShelfController {
         }
         // Naming a pinboard in its popover: every key is for its field and buttons.
         if state.pinboardFormOpen { return EditCommands.perform(event) }
-        let typing = state.renamingID != nil || state.composing || state.textInputActive
-        if typing, EditCommands.perform(event) { return true }
-        // Renaming a card: every key goes to its title field (Return saves, Esc cancels).
-        if state.renamingID != nil { return false }
-        if state.composing {
-            // Esc saves the new clip, ⌥Esc discards it, as in every editor.
+        // Letters being put together (Vietnamese, Japanese…) keep every key.
+        let editor = (panel.firstResponder as? NSTextView).flatMap { $0.isEditable ? $0 : nil }
+        if editor?.hasMarkedText() == true { return false }
+        if isTyping {
+            if EditCommands.perform(event) { return true }
+            // Return and Esc in a name are its field's own.
+            if state.renamingID != nil { return false }
+            // Esc saves, ⌥Esc leaves all as it was, as in every editor.
             if event.keyCode == 53 {
-                if flags(event).contains(.option) { state.closePreview() } else { state.commitEdit?() ?? state.closePreview() }
+                if flags(event).contains(.option) { frame.leaveEditing() } else { frame.save() }
                 return true
             }
+            if flags(event) == .command, event.charactersIgnoringModifiers?.lowercased() == "s" { frame.save(); return true }
             return false
         }
-        return state.previewing ? handlePreviewKey(event) : handleShelfKey(event)
+        frame.follow()
+        if state.typesQuestion, editor != nil { return handleQuestionKey(event) }
+        return handleShelfKey(event, typing: editor != nil)
+    }
+
+    /// In the field for AI. With nothing typed yet, a number is one of the list, and the arrows walk it.
+    private func handleQuestionKey(_ event: NSEvent) -> Bool {
+        let ask = frame.ask, flags = flags(event), chars = event.charactersIgnoringModifiers?.lowercased() ?? ""
+        let isEmpty = ask.field.isEmpty
+        // A held Return would go on to paste what the first one asked for.
+        if event.isARepeat, [36, 76, 53].contains(event.keyCode) { return true }
+        if isEmpty, flags.isEmpty, !event.isARepeat, let button = ask.numbered(chars) {
+            button.perform()
+            return true
+        }
+        switch event.keyCode {
+        // What was typed stays in the field.
+        case 53: frame.closeList(); return true
+        case 36, 76: frame.submit(); return true
+        case 125 where isEmpty: ask.moveHighlight(x: 0, y: 1); return true
+        case 126 where isEmpty: ask.moveHighlight(x: 0, y: -1); return true
+        case 123 where isEmpty && ask.focus.highlighted != nil: ask.moveHighlight(x: -1, y: 0); return true
+        case 124 where isEmpty && ask.focus.highlighted != nil: ask.moveHighlight(x: 1, y: 0); return true
+        case 48: frame.closeList(); return true
+        default: break
+        }
+        guard flags.contains(.command) else { return false }
+        if EditCommands.perform(event) { return true }
+        // ⌘F, ⌘E and the like are the shelf's.
+        frame.closeList()
+        return handleShelfKey(event, typing: false)
     }
 
     private func flags(_ event: NSEvent) -> NSEvent.ModifierFlags {
@@ -666,76 +738,25 @@ final class ShelfController {
     /// Key codes of 1…9 on the number row.
     private static let digitKeys: [UInt16] = [18, 19, 20, 21, 23, 22, 26, 28, 25]
 
-    private func handlePreviewKey(_ event: NSEvent) -> Bool {
-        let cmd = event.modifierFlags.contains(.command)
-        if event.keyCode == 53 {                                       // Esc
-            if state.editing {
-                // Saves, as in every editor; ⌥Esc discards.
-                if !flags(event).contains(.option) { state.commitEdit?() }
-                state.editing = false
-            } else {
-                state.closePreview()
-            }
-            return true
-        }
-        // Let typing reach the title field or the text editor.
-        if state.textInputActive { return false }
-
-        // ⌥← / ⌥→: the previous or next file of a clip with several files.
-        if flags(event) == .option, event.keyCode == 123 || event.keyCode == 124, let step = state.stepFile {
-            step(event.keyCode == 123 ? -1 : 1)
-            return true
-        }
-        let chars = event.charactersIgnoringModifiers?.lowercased()
-        switch event.keyCode {
-        case 49: state.closePreview(); return true                    // Space
-        case 123: state.move(-1); return true                         // ←
-        case 124: state.move(1); return true                          // →
-        case 36, 76:                                                   // Return
-            if let item = state.selectedItem { paste([item], plainText: isHeld(settings.plainTextModifier, in: event)) }
-            return true
-        default: break
-        }
-        if cmd, chars == "y" { state.closePreview(); return true }
-        if flags(event) == .command, chars == "c" {
-            // Text selected in the popup is copied as such; otherwise the clip, as on the shelf.
-            if let field = popup.panel.firstResponder as? NSTextView, field.selectedRange().length > 0 {
-                field.copy(nil)
-            } else if let item = state.selectedItem {
-                copy([item])
-            }
-            return true
-        }
-        if matches(settings.activeFloatKey, event), let item = state.selectedItem { floatImages([item]); return true }
-        if cmd, chars == "e", let item = state.selectedItem {
-            if item.isTextual { state.editing = true } else { editImage(item) }
-            return true
-        }
-        if flags(event).isEmpty, chars == "a", settings.aiEnabled { openCardPanel(); return true }
-        // Swallow plain typing so it doesn't land in the hidden search field.
-        return !cmd
-    }
-
-    /// The card menu's "Translate on the Image": the images, floated and translated where their text is.
-    private func translateImages(_ items: [ClipItem]) {
-        let images = items.filter(\.isImage)
-        guard !images.isEmpty else { return NSSound.beep() }
-        hide()
-        onTranslateImages(images)
-    }
-
-    /// For the translate shortcut while the shelf is open: closes it, translates the selected
-    /// images where their text is and hands the clips with text to the translation panel.
+    /// For the translate shortcut while the shelf is open: the chosen clips are translated in the frame.
     func translateSelection() {
-        let images = state.selectedItems.filter(\.isImage)
-        let texts = state.selectedItems.filter { !$0.isImage && $0.translatableText?.isEmpty == false }
-        guard !images.isEmpty || !texts.isEmpty else { return NSSound.beep() }
-        hide()
-        if !images.isEmpty { onTranslateImages(images) }
-        if !texts.isEmpty { onTranslateItems(texts) }
+        guard !isTyping else { return NSSound.beep() }
+        frame.follow()
+        frame.translate()
     }
 
-    private func handleShelfKey(_ event: NSEvent) -> Bool {
+    /// Esc: one step back, and the shelf closes when there's none.
+    private func goBack() {
+        if frame.stop() { return }
+        if state.enlarged { return state.enlarge(false) }
+        if frame.showsMade { return frame.show(.original) }
+        if !state.selectionModel.picked.isEmpty { return state.selectionModel.clearPicks() }
+        if !state.search.text.isEmpty { return state.type("") }
+        hide()
+        chat?.regainKeys()
+    }
+
+    private func handleShelfKey(_ event: NSEvent, typing: Bool) -> Bool {
         let cmd = event.modifierFlags.contains(.command)
         let shift = event.modifierFlags.contains(.shift)
         let plain = isHeld(settings.plainTextModifier, in: event)
@@ -753,30 +774,32 @@ final class ShelfController {
             return true
         }
 
-        let picking = !state.selectionModel.picked.isEmpty
+        // ⌥← / ⌥→: the previous or next file of a clip with several files.
+        if flags(event) == .option, event.keyCode == 123 || event.keyCode == 124, frame.files.count > 1 {
+            frame.showFile(frame.file + (event.keyCode == 123 ? -1 : 1))
+            return true
+        }
         switch event.keyCode {
-        case 53:                                                       // Esc: clear a selection, then close
-            if picking { state.selectionModel.clearPicks() } else {
-                hide()
-                chat?.regainKeys()
-            }
+        case 53:
+            if !event.isARepeat { goBack() }
             return true
         case 123 where shift && !cmd: state.extend(-1); return true    // ⇧←
         case 124 where shift && !cmd: state.extend(1); return true     // ⇧→
         case 123: state.move(-1); return true                         // ←
         case 124: state.move(1); return true                          // →
+        case 125, 126: state.moveRow(down: event.keyCode == 125, extending: shift && !cmd); return true
         case 48: state.cycleBoard(shift ? -1 : 1); return true        // Tab / ⇧Tab
-        case 44 where shift && !cmd && !(panel.firstResponder is NSText):  // ? with the search unfocused
+        case 44 where shift && !cmd && !typing:                        // ? with the search unfocused
             state.shortcutsShown.toggle()
             return true
-        case 49 where state.search.text.isEmpty || !(panel.firstResponder is NSText):  // Space, unless typing a search
-            state.togglePreview()
+        case 49 where state.search.text.isEmpty || !typing:            // Space, unless typing a search
+            if !event.isARepeat { state.enlarge(!state.enlarged) }
             return true
         case 36, 76:                                                   // Return / Enter
-            paste(state.selectedItems, plainText: plain)
+            if !event.isARepeat { pasteShown(plainText: plain) }
             return true
         // ⌘⌫ deletes the clips; in a search being typed it clears that, as in any text field.
-        case 51 where cmd && (state.search.text.isEmpty || !(panel.firstResponder is NSText)):
+        case 51 where cmd && (state.search.text.isEmpty || !typing):
             // Held down (clearing the search, say), it stops there rather than deleting clip after clip.
             guard !event.isARepeat else { return true }
             delete(state.selectedItems)
@@ -787,47 +810,44 @@ final class ShelfController {
         guard cmd, let chars = event.charactersIgnoringModifiers?.lowercased() else {
             // Typing goes to the search field once it's been clicked (or ⌘F); before that it's
             // let go quietly, without a beep.
-            let typing = flags(event).isDisjoint(with: [.control, .option, .command])
-            if flags(event).isEmpty, !(panel.firstResponder is NSText), event.charactersIgnoringModifiers?.lowercased() == "a", settings.aiEnabled {
-                openCardPanel()
+            if flags(event).isEmpty, !typing, event.charactersIgnoringModifiers?.lowercased() == "a", settings.aiEnabled {
+                frame.openList()
                 return true
             }
-            return typing && !(panel.firstResponder is NSText)
+            return flags(event).isDisjoint(with: [.control, .option, .command]) && !typing
         }
         // Editing keys belong to the search field, which takes the shelf's typing.
-        if chars == "z", !shift, store.canUndoDelete, state.search.text.isEmpty || !(panel.firstResponder is NSText) {
+        if chars == "z", !shift, store.canUndoDelete, state.search.text.isEmpty || !typing {
             undoDelete()
             return true
         }
-        let searchSelection = (panel.firstResponder as? NSTextView)?.selectedRange().length ?? 0
-        if ["v", "x", "z"].contains(chars) || (chars == "c" && searchSelection > 0) || (chars == "a" && !state.search.text.isEmpty) {
+        // Words picked in the frame, or in the search, are copied as such; otherwise what is shown.
+        let picked = (panel.firstResponder as? NSTextView)?.selectedRange().length ?? 0
+        if ["v", "x", "z"].contains(chars) || (chars == "c" && picked > 0) || (chars == "a" && !state.search.text.isEmpty) {
             return EditCommands.perform(event)
         }
         switch chars {
         case "n":
-            state.startComposing()
+            frame.compose()
             return true
         case "q":
             NSApp.terminate(nil)
             return true
         case "y":
-            state.togglePreview()
+            state.enlarge(!state.enlarged)
             return true
         case "e":
-            if state.selectedItem?.isTextual == true {
-                state.previewing = true
-                state.editing = true
-            } else if let item = state.selectedItem {
-                editImage(item)
-            }
+            edit()
             return true
         case "c":
-            copy(state.selectedItems)
+            copyShown()
             return true
         case "a":
             state.selectionModel.selectAll(state.visible)
             return true
         case "f":
+            // The large frame lies over the field.
+            state.enlarge(false)
             state.focusToken = UUID()
             return true
         case "i":

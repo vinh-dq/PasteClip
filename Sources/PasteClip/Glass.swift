@@ -260,6 +260,9 @@ final class OverlayScrollView: NSScrollView {
         }
     }
     private let fade = CAGradientLayer()
+    /// Told, when it changes, whether there's more than fits.
+    var overflows: ((Bool) -> Void)?
+    private var didOverflow: Bool?
 
     override func layout() {
         super.layout()
@@ -271,6 +274,11 @@ final class OverlayScrollView: NSScrollView {
         let shown = contentView.bounds, flipped = layer.isGeometryFlipped || isFlipped
         let above = shown.minY > 1, below = document.frame.height - shown.maxY > 1
         let edge = NSNumber(value: min(0.4, 22 / bounds.height)), other = NSNumber(value: 1 - edge.doubleValue)
+        let more = document.frame.height > bounds.height + 6
+        if more != didOverflow {
+            didOverflow = more
+            DispatchQueue.main.async { [weak self] in if let self, let more = self.didOverflow { self.overflows?(more) } }
+        }
         let faint = CGColor(gray: 0, alpha: 0.1), full = CGColor(gray: 0, alpha: 1)
         CATransaction.begin()
         CATransaction.setDisableActions(true)
@@ -289,7 +297,7 @@ final class OverlayScrollView: NSScrollView {
         scroll.drawsBackground = false
         scroll.hasVerticalScroller = true
         scroll.autohidesScrollers = true
-        let view = NSTextView(frame: .zero)
+        let view = CoveredTextView(frame: .zero)
         view.isVerticallyResizable = true
         view.isHorizontallyResizable = false
         view.autoresizingMask = [.width]
@@ -298,6 +306,28 @@ final class OverlayScrollView: NSScrollView {
         scroll.documentView = view
         return (scroll, view)
     }
+}
+
+/// Text that something may lie over (a list, a button): there the pointer is an arrow. A text view hears of the pointer under
+/// them as well, and made it the one for text.
+final class CoveredTextView: NSTextView {
+    /// Takes the cursor, at its end, as soon as it's in a window.
+    var takesCursor = false
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        guard takesCursor, window != nil else { return }
+        takesCursor = false
+        // Once SwiftUI is done putting it up, which may still move the keys elsewhere.
+        DispatchQueue.main.async { [weak self] in
+            guard let self, let window = self.window else { return }
+            window.makeFirstResponder(self)
+            self.setSelectedRange(NSRange(location: self.string.utf16.count, length: 0))
+        }
+    }
+
+    override func mouseMoved(with event: NSEvent) { if isUnder(event) { super.mouseMoved(with: event) } else { NSCursor.arrow.set() } }
+    override func cursorUpdate(with event: NSEvent) { if isUnder(event) { super.cursorUpdate(with: event) } else { NSCursor.arrow.set() } }
+    override func mouseEntered(with event: NSEvent) { if isUnder(event) { super.mouseEntered(with: event) } }
 }
 
 /// Light checkerboard behind images so transparent areas are visible. Tiled from one small image.
@@ -350,7 +380,8 @@ final class FileThumbnails {
         return slot
     }
 
-    private static var sizes: [String: CGSize] = [:]
+    /// Nil for what isn't a picture, so that it isn't looked into again.
+    private static var sizes: [String: CGSize?] = [:]
     private static var icons: [String: NSImage] = [:]
 
     /// Pixel size from the image file's header, without decoding the image.
@@ -359,8 +390,13 @@ final class FileThumbnails {
         guard let source = CGImageSourceCreateWithURL(URL(fileURLWithPath: path) as CFURL, nil),
               let props = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
               let w = props[kCGImagePropertyPixelWidth] as? Int,
-              let h = props[kCGImagePropertyPixelHeight] as? Int else { return nil }
-        let size = CGSize(width: w, height: h)
+              let h = props[kCGImagePropertyPixelHeight] as? Int else {
+            if FileManager.default.fileExists(atPath: path) { sizes[path] = .some(nil) }
+            return nil
+        }
+        // A photo taken with the phone upright is kept lying down, with a note to turn it.
+        let turned = (props[kCGImagePropertyOrientation] as? Int).map { (5...8).contains($0) } ?? false
+        let size = turned ? CGSize(width: h, height: w) : CGSize(width: w, height: h)
         sizes[path] = size
         return size
     }
@@ -414,14 +450,39 @@ final class FileThumbnails {
         return icon
     }
 
-    func load(_ path: String, size: CGSize = CGSize(width: 480, height: 380)) {
+    /// Pictures are decoded here, a few at a time. Quick Look, a service of its own, answered late or not at all when a whole shelf
+    /// of them was asked for, and those cards stayed empty.
+    private static let decoding: OperationQueue = {
+        let queue = OperationQueue()
+        queue.maxConcurrentOperationCount = 4
+        queue.qualityOfService = .userInitiated
+        return queue
+    }()
+
+    /// How many pixels the longer side needs for a card to show it, or its start if it's far longer or wider, sharp.
+    private static func cardPixels(_ own: CGSize) -> Int {
+        let factor = min(1, own.width > own.height * 2.3 ? max(560 / own.width, 170 / own.height) : max(560 / own.width, 270 / own.height))
+        return max(1, Int(min(max(own.width, own.height) * factor, 6000).rounded(.up)))
+    }
+
+    func load(_ path: String) {
         guard requested.insert(path).inserted else { return }
-        let request = QLThumbnailGenerator.Request(fileAt: URL(fileURLWithPath: path), size: size,
-                                                   scale: NSScreen.main?.backingScaleFactor ?? 2,
-                                                   representationTypes: .thumbnail)
+        guard let own = Self.pixelSize(of: path), own.width > 0, own.height > 0 else { return look(at: path, again: true) }
+        Self.decoding.addOperation {
+            let image = Self.image(at: path, maxPixels: Self.cardPixels(own))
+            DispatchQueue.main.async { if let image { self.slot(for: path).image = image } else { self.look(at: path, again: true) } }
+        }
+    }
+
+    /// What isn't a picture is drawn by Quick Look. Asked once more when that fails, and again the next time its card is in sight.
+    private func look(at path: String, again: Bool) {
+        let request = QLThumbnailGenerator.Request(fileAt: URL(fileURLWithPath: path), size: CGSize(width: 480, height: 380), scale: NSScreen.main?.backingScaleFactor ?? 2, representationTypes: .thumbnail)
         QLThumbnailGenerator.shared.generateBestRepresentation(for: request) { [weak self] rep, _ in
-            guard let image = rep?.nsImage else { return }
-            DispatchQueue.main.async { self?.slot(for: path).image = image }
+            let image = rep?.nsImage
+            DispatchQueue.main.async {
+                guard let self else { return }
+                if let image { self.slot(for: path).image = image } else if again { DispatchQueue.main.asyncAfter(deadline: .now() + 1) { self.look(at: path, again: false) } } else { self.requested.remove(path) }
+            }
         }
     }
 }
