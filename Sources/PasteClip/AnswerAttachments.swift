@@ -343,19 +343,20 @@ struct AnswerStart: View {
         .background(WindowDragArea())
     }
 
+    private func clips(_ count: Int) -> some View {
+        HStack(spacing: 10) { ForEach(AttachMenu.recent(in: access.store, count: count)) { StartClip(item: $0, store: access.store, model: model).frame(minWidth: 150, idealWidth: 168, maxWidth: 210) } }.padding(.horizontal, 6)
+    }
+
     private func content(full: Bool) -> some View {
         VStack(spacing: 14) {
-            if full { AISymbol(size: 22) }
             if access.canAsk {
                 VStack(spacing: 4) {
-                    Text("Ask anything").font(.system(size: 16, weight: .semibold))
-                    Text("Paste a link, a picture or text with ⌘V, or start from a recent clip.")
+                    Text("What do you want to do with your clips?").font(.system(size: 17, weight: .semibold))
+                    Text("Pick one, paste a link, a picture or text with ⌘V, or just ask.")
                         .font(.system(size: 12.5)).foregroundStyle(.quiet).multilineTextAlignment(.center)
                 }
                 if full {
-                    HStack(spacing: 8) {
-                        ForEach(AttachMenu.recent(in: access.store, count: 3)) { StartClip(item: $0, store: access.store, model: model) }
-                    }
+                    ViewThatFits(in: .horizontal) { clips(4); clips(3); clips(2) }
                 }
             } else {
                 Text("Set up AI to start").font(.system(size: 16, weight: .semibold))
@@ -365,28 +366,19 @@ struct AnswerStart: View {
     }
 }
 
+/// A clip as it looks in the shelf, to ask about.
 private struct StartClip: View {
     let item: ClipItem
     let store: ClipStore
-    let model: AnswerModel
+    @ObservedObject var model: AnswerModel
     @StateObject private var hovering = ViewState(false)
 
     var body: some View {
         Button { model.attach(item) } label: {
-            HStack(spacing: 7) {
-                if item.isImage, let url = store.pictureURL(for: item), let picture = FileThumbnails.image(at: url.path, maxPixels: 120) {
-                    Image(nsImage: picture).resizable().aspectRatio(contentMode: .fill).frame(width: 30, height: 24)
-                        .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
-                } else {
-                    Image(systemName: AttachMenu.symbol(item)).font(.system(size: 11, weight: .medium)).foregroundStyle(.quiet)
-                }
-                Text(AttachMenu.name(item, length: 40)).font(.system(size: 12)).lineLimit(1)
-            }
-            .padding(.horizontal, 10).frame(maxWidth: 170).frame(height: 36)
-            .background(RaisedFill(shape: RoundedRectangle(cornerRadius: 11, style: .continuous), hovering: hovering.value, dark: 0.055))
-            .contentShape(Rectangle())
+            ClipCard(item: item, store: store, showLinkPreview: model.access.settings.linkPreviews)
+                .overlay(RoundedRectangle(cornerRadius: ClipCard.cornerRadius, style: .continuous).fill(Color.primary.opacity(hovering.value ? 0.04 : 0)))
         }
-        .buttonStyle(.plain).focusable(false).help("Ask about this clip")
+        .buttonStyle(PressedStyle()).focusable(false).help("Ask about this clip")
         .onHover { hovering.value = $0 }
     }
 }

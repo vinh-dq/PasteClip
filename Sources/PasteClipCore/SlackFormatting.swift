@@ -51,8 +51,8 @@ public enum SlackFormatting {
                 continue
             }
             var font = format["code"] as? Bool == true ? NSFont.monospacedSystemFont(ofSize: 12, weight: .regular) : base
-            if format["bold"] as? Bool == true { font = NSFontManager.shared.convert(font, toHaveTrait: .boldFontMask) }
-            if format["italic"] as? Bool == true { font = NSFontManager.shared.convert(font, toHaveTrait: .italicFontMask) }
+            if format["bold"] as? Bool == true { font = font.with(.bold) }
+            if format["italic"] as? Bool == true { font = font.with(.italic) }
             attributes[.font] = font
             if format["strike"] as? Bool == true { attributes[.strikethroughStyle] = NSUnderlineStyle.single.rawValue }
             if let link = format["link"] as? String { attributes[.link] = URL(string: link) ?? link }

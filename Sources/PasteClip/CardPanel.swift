@@ -4,8 +4,27 @@ import PasteClipCore
 import PasteClipSystem
 import SwiftUI
 
-/// Shows the card panel: at the pointer for a right click, over the card for ✦ and the A key, and
-/// by the pointer for text selected in another app. It takes the keys while it's up.
+/// A floating panel that can take typing without PasteClip coming to the front.
+final class PreviewPanel: NSPanel {
+    init() {
+        super.init(contentRect: .zero,
+                   styleMask: [.borderless, .nonactivatingPanel, .fullSizeContentView],
+                   backing: .buffered, defer: false)
+        isFloatingPanel = true
+        level = .statusBar
+        hidesOnDeactivate = false
+        collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
+        backgroundColor = .clear
+        isOpaque = false
+        hasShadow = true
+    }
+
+    /// Off for a line of news with a button, which leaves the keys to the app in front.
+    var takesKeys = true
+    override var canBecomeKey: Bool { takesKeys }
+}
+
+/// Shows the panel for text selected in another app, beside it. It takes the keys while it's up. Clips have the shelf's own frame.
 final class CardPanelController {
     let panel = PreviewPanel()
     let model: CardPanelModel
@@ -14,8 +33,6 @@ final class CardPanelController {
     private lazy var halo = GlowHalo(around: panel, kind: .panel, cornerRadius: CardPanelView.cornerRadius, tone: tone)
     private var keyMonitor: Any?
     private var clickMonitors: [Any] = []
-    /// Called when it closes, to give the keys back to the window it opened from.
-    private var onClose: () -> Void = {}
 
     init(access: AIAccess) {
         settings = access.settings
@@ -35,7 +52,7 @@ final class CardPanelController {
     private var subscriptions = Set<AnyCancellable>()
 
     private func fit() {
-        guard panel.isVisible, model.selectedText != nil else { return }
+        guard panel.isVisible else { return }
         let height = CardPanelView.size(for: model).height, old = panel.frame
         guard height != old.height else { return }
         let moved = wasMoved
@@ -52,26 +69,10 @@ final class CardPanelController {
 
     var isVisible: Bool { panel.isVisible }
 
-    /// Over the shelf, for clips. `card` is the card on screen it opens above (or below, with the
-    /// shelf at the top); without one it opens at the pointer.
-    func show(_ items: [ClipItem], over card: NSRect?, above: Bool, typing: Bool, in shelf: NSPanel, onClose: @escaping () -> Void) {
-        guard !items.isEmpty else { return }
-        hide()
-        model.open(items, text: nil, typing: typing)
-        let size = CardPanelView.size(for: model)
-        let origin: NSPoint
-        if let card {
-            origin = NSPoint(x: card.minX - 3, y: above ? card.maxY + 10 : card.minY - 10 - size.height)
-        } else {
-            origin = Self.origin(at: NSEvent.mouseLocation, size: size, in: shelf.screen)
-        }
-        present(NSRect(origin: origin, size: size), on: shelf.screen, parent: shelf, typing: typing, onClose: onClose)
-    }
-
     /// For text selected in the app in front.
     func show(text: String, editing: Bool = false, canReplace: Bool? = nil, beside selection: CGRect? = nil) {
         hide()
-        model.open([], text: text, typing: true, editing: editing, canReplace: canReplace)
+        model.open(text: text, editing: editing, canReplace: canReplace)
         let mouse = NSEvent.mouseLocation
         let screen = selection.flatMap { place in NSScreen.screens.first { $0.frame.intersects(place) } } ?? NSScreen.screens.first { NSMouseInRect(mouse, $0.frame, false) } ?? NSScreen.main
         // Placed with room for the taller of its sides, so that it never moves.
@@ -81,7 +82,7 @@ final class CardPanelController {
         // Beside the text when the app tells where it is, else by the pointer, which is mostly at its end.
         if let selection, let beside = Self.origin(beside: selection, size: size, tallest: tallest) { origin = beside }
         opened = Date()
-        present(NSRect(origin: origin, size: size), on: screen, parent: nil, typing: true, onClose: {})
+        present(NSRect(origin: origin, size: size), on: screen)
     }
 
     private static func origin(beside text: CGRect, size: NSSize, tallest: CGFloat) -> NSPoint? {
@@ -108,8 +109,7 @@ final class CardPanelController {
                        y: point.y - 2 - size.height >= frame.minY + 8 ? point.y - 2 - size.height : point.y + 2)
     }
 
-    private func present(_ frame: NSRect, on screen: NSScreen?, parent: NSPanel?, typing: Bool, onClose: @escaping () -> Void) {
-        self.onClose = onClose
+    private func present(_ frame: NSRect, on screen: NSScreen?) {
         let room = screen.map { NSRect(x: $0.frame.minX, y: $0.frame.minY, width: $0.frame.width,
                                        height: $0.visibleFrame.maxY - $0.frame.minY).insetBy(dx: 8, dy: 8) } ?? frame
         var frame = frame
@@ -119,14 +119,7 @@ final class CardPanelController {
         placed = NSPoint(x: panel.frame.minX, y: panel.frame.maxY)
         panel.sharingType = settings.hideDuringScreenSharing ? .none : .readOnly
         panel.alphaValue = 0
-        if let parent { parent.addChildWindow(panel, ordered: .above) }
         panel.makeKeyAndOrderFront(nil)
-        // A window coming to the front gives its first field the cursor, and the letters would be
-        // typed there instead of starting what they stand for.
-        if !typing {
-            panel.makeFirstResponder(nil)
-            DispatchQueue.main.async { [panel] in panel.makeFirstResponder(nil) }
-        }
         halo.syncVisibility()
         NSAnimationContext.runAnimationGroup { context in
             context.duration = 0.14
@@ -140,12 +133,8 @@ final class CardPanelController {
         guard panel.isVisible else { return }
         removeMonitors()
         panel.makeFirstResponder(nil)
-        panel.parent?.removeChildWindow(panel)
         panel.orderOut(nil)
         halo.syncVisibility()
-        let onClose = onClose
-        self.onClose = {}
-        onClose()
     }
 
     // MARK: - Keys and clicks
@@ -193,12 +182,10 @@ final class CardPanelController {
                 button.perform()
                 return true
             }
-            // The keys on the buttons, as long as they can't be meant for the field.
-            if model.field.isEmpty, homeKey(event, flags, chars) { return true }
             switch event.keyCode {
             case 53:
                 // Out of the field first when there's something in it, so a slip loses nothing.
-                if model.field.isEmpty || [.newPrompt, .newBoard, .style].contains(model.screen) { if !model.back() { hide() } } else { model.leaveField() }
+                if model.field.isEmpty || [.newPrompt, .style].contains(model.screen) { if !model.back() { hide() } } else { model.leaveField() }
                 return true
             case 36, 76:
                 model.submit()
@@ -206,7 +193,7 @@ final class CardPanelController {
             case 48 where model.showsSides:
                 model.switchSide()
                 return true
-            case 125 where [.home, .more, .edit].contains(model.screen):
+            case 125 where [.more, .edit].contains(model.screen):
                 model.leaveField()
                 model.focus.highlighted = nil
                 model.moveHighlight(x: 0, y: 1)
@@ -227,13 +214,11 @@ final class CardPanelController {
         case 36, 76:
             if model.pressHighlighted() { return true }
             if model.screen == .edit || model.screen == .more { model.submit() }
-            _ = homeKey(event, flags, chars)
             return true
         default: break
         }
 
-        if homeKey(event, flags, chars) { return true }
-        if flags.isEmpty, [.home, .more, .edit].contains(model.screen), model.showsAI, model.canAsk {
+        if flags.isEmpty, [.more, .edit].contains(model.screen), model.showsAI, model.canAsk {
             if chars == "a" { model.focusField(); return true }
             if !event.isARepeat, let button = model.numbered(chars) { button.perform() }
         }
@@ -241,40 +226,6 @@ final class CardPanelController {
         return !flags.contains(.command)
     }
 
-    /// What the first screen's buttons say while ⌘ is held.
-    private func homeKey(_ event: NSEvent, _ flags: NSEvent.ModifierFlags, _ chars: String) -> Bool {
-        guard model.screen == .home else { return false }
-        switch event.keyCode {
-        case 36, 76: return press(isHeld(settings.plainTextModifier, flags) ? "plain" : "paste", in: model.tiles)
-        case 49 where flags.isEmpty: return press("preview", in: model.tiles)
-        default: break
-        }
-        if flags == .command {
-            switch chars {
-            case "c": return press("copy", in: model.tiles)
-            case "e": return press("edit", in: model.tools)
-            case "r": return press("rename", in: model.tools)
-            default: if event.keyCode == 51, !event.isARepeat { return press("delete", in: model.tools) }
-            }
-        }
-        if let combo = settings.activeFloatKey, Int(event.keyCode) == combo.keyCode, combo.matches(flags) { return press("float", in: model.tools) }
-        return false
-    }
-
-    @discardableResult
-    private func press(_ id: String, in buttons: [PanelButton]) -> Bool {
-        buttons.first { $0.id == id }?.perform()
-        return true
-    }
-
-    private func isHeld(_ key: ModifierKey, _ flags: NSEvent.ModifierFlags) -> Bool {
-        switch key {
-        case .command: return flags.contains(.command)
-        case .option: return flags.contains(.option)
-        case .control: return flags.contains(.control)
-        case .shift: return flags.contains(.shift)
-        }
-    }
 }
 
 extension KeyCombo {
@@ -299,127 +250,68 @@ struct CardPanelView: View {
     private enum Field { case first, second }
     /// Its buttons' corners (14) and the room around them (10), so the two run side by side.
     static let cornerRadius: CGFloat = 24
-    /// Four tiles, or two columns, come out at whole points.
-    static let width: CGFloat = 366
+    static let width: CGFloat = 400
 
-    /// As tall as what the clip has to offer, and the same from then on: nothing moves when the
-    /// answer takes the place of the buttons.
-    static func size(for model: CardPanelModel) -> NSSize {
-        guard model.selectedText == nil else { return NSSize(width: width, height: height(of: model.screen, for: model)) }
-        return NSSize(width: width, height: model.showsAI && model.canAsk ? max(homeHeight(for: model), height(of: .more, for: model)) : homeHeight(for: model))
-    }
-
-    private static func homeHeight(for model: CardPanelModel) -> CGFloat {
-        var height: CGFloat = 20 + tileHeight + 8 + lineHeight + 8 + 1 + 4 + toolHeight
-        if model.showsAI { height += aiHeight + 8 }
-        if !model.languages.isEmpty { height += lineHeight }
-        return height
-    }
+    static func size(for model: CardPanelModel) -> NSSize { NSSize(width: width, height: height(of: model.screen, for: model)) }
 
     // Everything to press or type in is one of three heights: 34 for rows and fields, 28 for what stands in a line,
     // 24 for a round button at the end of one. Words are 13, 12 or 11 points.
     static let rowHeight: CGFloat = 34, pillHeight: CGFloat = 28
-    static let tileHeight: CGFloat = 58, toolHeight: CGFloat = 44
-    private static let lineHeight: CGFloat = 37, headerHeight: CGFloat = 28
-    private static let aiHeight: CGFloat = 7 + rowHeight + 5 + pillHeight + 6
+    private static let headerHeight: CGFloat = 28
     /// A header and the field under it, with the panel's own edges.
     private static let topHeight: CGFloat = 20 + headerHeight + 8 + rowHeight + 8
 
-    /// For selected text: as tall as what is on it, added up from the pieces below.
+    /// As tall as what is on it, added up from the pieces below.
     private static func height(of screen: CardPanelModel.Screen, for model: CardPanelModel) -> CGFloat {
         guard model.canAsk else { return 132 }
-        func rows(_ buttons: [PanelButton]) -> CGFloat { CGFloat(CardPanelModel.paired(buttons).count) * (rowHeight + 6) - 6 }
         switch screen {
-        case .edit: return topHeight + rows(model.edits) + (model.editLanguages.isEmpty ? 0 : pillsHeight) + footHeight
         case .style: return 20 + headerHeight + 8 + 92 + 8 + pillHeight + 8 + rowHeight + footHeight
         case .newPrompt: return 260
-        default: return topHeight + rows(model.asks) + pillsHeight + (model.hasSides ? footHeight : 0)
+        default: return topHeight + sheetHeight(for: model) + pillsHeight + footHeight
         }
     }
 
-    /// How tall the rows of `more` are for clips, whose panel stays as tall as its first screen: a few rows share
-    /// what is left, up to a point, instead of leaving it empty under them.
-    static func cellHeight(for model: CardPanelModel) -> CGFloat {
-        guard model.selectedText == nil, model.screen == .more, model.canAsk else { return rowHeight }
-        let spare = size(for: model).height - height(of: .more, for: model)
-        return rowHeight + min(6, max(0, spare / CGFloat(CardPanelModel.paired(model.asks).count))).rounded(.down)
+    /// Both sides are as tall as the taller, so that changing between them moves nothing.
+    private static func sheetHeight(for model: CardPanelModel) -> CGFloat {
+        let rows = CardPanelModel.inThrees(model.sheetAsks).count
+        return ActionSheet.height(rows: max(rows, model.hasSides ? CardPanelModel.inThrees(model.edits).count : 0)) + 8
     }
 
-    static func tallest(for model: CardPanelModel) -> CGFloat { max(height(of: .more, for: model), model.hasSides ? height(of: .edit, for: model) : 0) }
+    static func tallest(for model: CardPanelModel) -> CGFloat { height(of: .more, for: model) }
 
     /// A row of pills under its name.
     private static let pillsHeight: CGFloat = 58
-    private static let footHeight: CGFloat = 26
+    private static let footHeight: CGFloat = 30
 
     var body: some View {
         Group {
             switch model.screen {
-            case .home: home
-            case .more: more
-            case .edit: edit
+            // One view for both, so that the field and the cursor in it stay.
+            case .more, .edit: sides
             case .style: style
             case .newPrompt: newPrompt
-            case .newBoard: newBoard
             }
         }
         .transition(.opacity)
         .padding(10)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-        // Moved by whatever isn't a button or a field. Over the shelf it belongs to its card.
-        .background { if model.selectedText != nil { WindowDragArea() } }
+        // Moved by whatever isn't a button or a field.
+        .background(WindowDragArea())
         // Read over whatever is behind it, cards most of the time: less see-through than the shelf.
         .background(PanelBacking())
         .lightRim(cornerRadius: Self.cornerRadius, tone: tone)
         .background(GlassBackground(cornerRadius: Self.cornerRadius))
         .clipShape(RoundedRectangle(cornerRadius: Self.cornerRadius, style: .continuous))
         .glassEdge(cornerRadius: Self.cornerRadius)
-        .animation(.easeOut(duration: 0.14), value: model.screen)
+        .animation(.easeOut(duration: 0.14), value: isForm)
         // Asked for before the field is there when the panel opens: also once it appears.
         .onChange(of: model.focusRequest) { if model.takeFocus() { DispatchQueue.main.async { focus = .first } } }
         .onChange(of: model.blurRequest) { focus = nil }
     }
 
+    private var isForm: Bool { [.style, .newPrompt].contains(model.screen) }
+
     // MARK: Screens
-
-    private var home: some View {
-        VStack(spacing: 0) {
-            HStack(spacing: 6) { ForEach(model.tiles) { PanelTile(button: $0, prominent: $0.id == "paste", focus: model.focus) } }
-            // The room left over is shared by the gaps: all of it over the line looked as if something were missing there.
-            Spacer(minLength: 8)
-            if model.showsAI {
-                aiBox
-                Spacer(minLength: 8)
-            }
-            if !model.languages.isEmpty { line("Translate", model.languages) }
-            line("Pin to", model.boards)
-            Spacer(minLength: 8)
-            LinearGradient(stops: [.init(color: .clear, location: 0), .init(color: .primary.opacity(0.1), location: 0.12),
-                                   .init(color: .primary.opacity(0.1), location: 0.88), .init(color: .clear, location: 1)], startPoint: .leading, endPoint: .trailing)
-                .frame(height: 1).padding(.bottom, 4)
-            HStack(spacing: 0) { ForEach(model.tools) { PanelTool(button: $0, focus: model.focus) } }
-        }
-    }
-
-    private var aiBox: some View {
-        VStack(spacing: 5) {
-            if model.canAsk {
-                askField("Ask AI about \(model.noun)…", raised: true)
-                HStack(spacing: 4) {
-                    SnugRow(spacing: 2) { ForEach(model.chips.dropLast()) { PanelChip(button: $0, focus: model.focus) } }
-                    // As a word beside the others it read as one more thing to ask.
-                    if let more = model.chips.last { PanelMore(button: more, focus: model.focus) }
-                }
-                // Under the field's key.
-                .padding(.trailing, 5)
-            } else {
-                setup.padding(.horizontal, 5).frame(height: Self.aiHeight - 13)
-            }
-        }
-        .padding(.horizontal, 7).padding(.top, 7).padding(.bottom, 6)
-        .aiRim(RoundedRectangle(cornerRadius: 14, style: .continuous), glow: focus == .first ? 0.38 : 0.16)
-        .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(AIColors.warm))
-        .animation(.easeOut(duration: 0.18), value: focus)
-    }
 
     private var setup: some View {
         HStack(spacing: 8) {
@@ -441,27 +333,39 @@ struct CardPanelView: View {
         }
     }
 
-    private var more: some View {
+    /// Asking about the text and changing it. Only what is under the field changes with the side, fading where it is.
+    private var sides: some View {
         VStack(alignment: .leading, spacing: 0) {
-            header("Ask AI", detail: "", back: model.selectedText == nil, choosing: model.canAsk).padding(.bottom, 8)
+            header("Ask AI", detail: "", back: false).padding(.bottom, 8)
             if model.canAsk {
-                askField(model.hasSides ? "Ask about this text…" : "Ask AI about \(model.noun)…").padding(.bottom, 8)
-                cells(model.asks)
-                row("My prompts", add: model.prompts.isEmpty ? nil : model.newPrompt) { PillRow(buttons: model.promptPills, focus: model.focus, typing: typing) }
-                if model.hasSides { foot(model.likelyReason ?? "The answer opens in a window", other: "Edit") }
+                let edits = model.screen == .edit
+                askField(edits ? "Or say what to change…" : model.hasSides ? "Ask about this text…" : "Ask AI about \(model.noun)…").padding(.bottom, 8)
+                ZStack(alignment: .top) {
+                    side(asking, on: !edits)
+                    if model.hasSides { side(editing, on: edits) }
+                }
+                .animation(.easeOut(duration: 0.14), value: edits)
             } else {
                 setup.padding(.horizontal, 6).frame(maxHeight: .infinity)
             }
         }
     }
 
-    /// The side that changes the selected text where it is.
-    private var edit: some View {
+    private func side(_ content: some View, on: Bool) -> some View { content.opacity(on ? 1 : 0).allowsHitTesting(on).accessibilityHidden(!on) }
+
+    private var asking: some View {
         VStack(alignment: .leading, spacing: 0) {
-            header("Edit", detail: "", back: false, choosing: model.canAsk).padding(.bottom, 8)
-            if model.canAsk {
-                askField("Or say what to change…").padding(.bottom, 8)
-                cells(model.edits)
+            sheet(model.sheetAsks)
+            row(model.extraAsk == nil ? "My prompts" : "Suggested, and my prompts", add: model.prompts.isEmpty ? nil : model.newPrompt) { PillRow(buttons: [model.extraAsk].compactMap { $0 } + model.promptPills, focus: model.focus, typing: typing) }
+            foot(model.likelyReason ?? "The answer opens in a window")
+        }
+    }
+
+    /// The side that changes the selected text where it is.
+    private var editing: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            sheet(model.edits)
+            Group {
                 if !model.editLanguages.isEmpty {
                     row("Translate") {
                         // As wide as the panel when they fit.
@@ -470,12 +374,17 @@ struct CardPanelView: View {
                             PillRow(buttons: model.editLanguages, focus: model.focus, typing: typing)
                         }
                     }
-                }
-                foot(model.canReplace == true ? "Replaces the selected text" : model.canReplace == false ? "Can’t be replaced here, so it’s shown" : "Replaces the text, or shows the result first", other: "Ask")
-            } else {
-                setup.padding(.horizontal, 6).frame(maxHeight: .infinity)
+                } else { Color.clear }
             }
+            .frame(height: Self.pillsHeight)
+            foot(model.canReplace == true ? "Replaces the selected text" : model.canReplace == false ? "Can’t be replaced here, so it’s shown" : "Replaces the text, or shows the result first")
         }
+    }
+
+    private func sheet(_ buttons: [PanelButton]) -> some View {
+        ActionSheet(rows: CardPanelModel.inThrees(buttons), focus: model.focus, typing: typing, width: Self.width - 28)
+            .padding(4).background(RaisedFill(shape: RoundedRectangle(cornerRadius: 14, style: .continuous)))
+            .frame(height: Self.sheetHeight(for: model), alignment: .top)
     }
 
     /// Asked once, the first time My style is picked.
@@ -517,15 +426,6 @@ struct CardPanelView: View {
         }
     }
 
-    private var newBoard: some View {
-        VStack(spacing: 8) {
-            header("New pinboard", detail: "")
-            plainField("Name", text: $model.field, field: .first)
-            Spacer(minLength: 0)
-            finish("Create and Pin", ready: !isBlank(model.field))
-        }
-    }
-
     // MARK: Parts
 
     /// Ends a small form. Dimmed until it's filled in; pressing it before then does nothing.
@@ -535,7 +435,7 @@ struct CardPanelView: View {
 
     private func isBlank(_ text: String) -> Bool { text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
 
-    private func header(_ title: String, detail: String, back: Bool = true, choosing: Bool = false) -> some View {
+    private func header(_ title: String, detail: String, back: Bool = true) -> some View {
         let sides = model.showsSides
         return HStack(spacing: 8) {
             if back {
@@ -547,28 +447,18 @@ struct CardPanelView: View {
             } else if !sides {
                 AISymbol(size: 13).frame(width: Self.headerHeight, height: Self.headerHeight)
             }
-            if sides { PanelSides(edits: model.screen == .edit) { model.switchSide() } } else { Text(title).font(.system(size: 13, weight: .semibold)).lineLimit(1) }
+            if sides { PanelSides(edits: model.screen == .edit) { model.switchSide() }; KeyHint(keys: "Tab", color: .faint) } else { Text(title).font(.system(size: 13, weight: .semibold)).lineLimit(1) }
             Spacer(minLength: 8)
-            if choosing, model.selectedText != nil, model.screen == .more {
+            if !back, model.canAsk {
                 QuietButton(symbol: "bubble.left.and.bubble.right", help: "AI chats") { model.actions.openChats() }
             }
-            if choosing { AIChooser(access: model.access, settings: settings, title: model.access.provider, openSettings: model.actions.openSettings) } else { Text(detail).font(.system(size: 11)).foregroundStyle(.quiet).lineLimit(1) }
+            if !detail.isEmpty { Text(detail).font(.system(size: 11)).foregroundStyle(.quiet).lineLimit(1) }
         }
         .frame(height: Self.headerHeight)
     }
 
     /// A number is then a letter like any other, and Return sends what is typed.
     private var typing: Bool { !isBlank(model.field) }
-
-    /// What there is to pick, in two columns.
-    private func cells(_ buttons: [PanelButton]) -> some View {
-        let height = Self.cellHeight(for: model)
-        return VStack(spacing: 6) {
-            ForEach(CardPanelModel.paired(buttons), id: \.first?.id) { pair in
-                HStack(spacing: 6) { ForEach(pair) { PanelCell(button: $0, focus: model.focus, typing: typing, isWide: pair.count == 1, height: height) } }
-            }
-        }
-    }
 
     /// A row of pills under its name, and what adds one at its end.
     private func row<Pills: View>(_ title: String, add: PanelButton? = nil, @ViewBuilder pills: () -> Pills) -> some View {
@@ -589,19 +479,19 @@ struct CardPanelView: View {
         .padding(.top, 6).frame(height: Self.pillsHeight, alignment: .top)
     }
 
-    /// What becomes of the answer, and the key to the other side.
-    private func foot(_ words: String, other: String) -> some View {
+    /// What becomes of the answer, and who gives it, as in the shelf's list.
+    private func foot(_ words: String) -> some View {
         HStack(spacing: 8) {
             // What was typed isn't lost by picking a button: nobody would guess that.
             Text(typing ? "Return sends it, a button takes it along" : words).lineLimit(1)
             Spacer(minLength: 0)
-            Text("\(settings.aiHotKey?.display ?? "⇥") for \(other)").fontWeight(.medium)
+            AIChooser(access: model.access, settings: settings, title: model.access.provider, quiet: true, openSettings: model.actions.openSettings)
         }
         .font(.system(size: 11)).foregroundStyle(.quiet)
-        .padding(.horizontal, 6).frame(height: Self.footHeight, alignment: .bottom)
+        .padding(.leading, 6).frame(height: Self.footHeight, alignment: .bottom)
     }
 
-    private func askField(_ prompt: String, raised: Bool = false) -> some View {
+    private func askField(_ prompt: String) -> some View {
         HStack(spacing: 8) {
             AISymbol()
             TextField("", text: $model.field).textFieldStyle(.plain).tint(.brand)
@@ -621,9 +511,8 @@ struct CardPanelView: View {
         }
         .padding(.leading, 11).padding(.trailing, 5)
         .frame(height: Self.rowHeight)
-        .background(FieldFill(shape: Capsule(), edged: raised))
-        // On the first screen the box around it wears the colour.
-        .aiRim(Capsule(), width: raised ? 0 : 1.05, glow: !raised && focus == .first && model.screen != .edit ? 0.38 : 0)
+        .background(FieldFill(shape: Capsule()))
+        .aiRim(Capsule(), glow: focus == .first ? 0.38 : 0)
         .contentShape(Capsule())
         .onTapGesture { focus = .first }
     }
@@ -644,23 +533,14 @@ struct CardPanelView: View {
             }
     }
 
-    private func line(_ title: String, _ buttons: [PanelButton]) -> some View {
-        HStack(spacing: 6) {
-            Text(title).font(.system(size: 12, weight: .medium)).foregroundStyle(.quiet).frame(width: 58, alignment: .leading)
-            PillRow(buttons: buttons, focus: model.focus)
-        }
-        .padding(.leading, 6)
-        .frame(height: Self.lineHeight)
-    }
 }
 
 /// Inside a field to type in: a hairline keeps it from melting into a light panel.
 private struct FieldFill<S: InsettableShape>: View {
     let shape: S
-    var edged = true
 
     var body: some View {
-        shape.fill(Color.field).overlay { if edged { shape.strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.5) } }
+        shape.fill(Color.field).overlay { shape.strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.5) }
     }
 }
 
@@ -714,8 +594,6 @@ struct PanelButtonBody<Label: View, S: InsettableShape>: View {
     var hoverFill = Color.primary.opacity(0.13)
     /// Filled with this: the one that stands out, or is on.
     var lit: Color?
-    /// Where its key goes, from its top right corner; nil for a button that shows it itself.
-    var keyInset: CGFloat?
     @ViewBuilder let label: (Bool) -> Label
     @StateObject private var hovering = ViewState(false)
 
@@ -726,15 +604,6 @@ struct PanelButtonBody<Label: View, S: InsettableShape>: View {
                     if let lit { FlatFill(shape: shape, tint: lit, hovering: hovering.value) } else if let fill { shape.fill(hovering.value ? hoverFill : fill) } else { RaisedFill(shape: shape, hovering: hovering.value) }
                 }
                 .overlay(shape.strokeBorder(Color.accentColor, lineWidth: focus.highlighted == button.id ? 2 : 0))
-                .overlay(alignment: .topTrailing) {
-                    // Small print inside the corner: as white keys sticking out of it they were cut by the panel's edge
-                    // and drew the eye from the buttons.
-                    if let keyInset, focus.showsKeys, let key = button.key {
-                        (key == "Space" ? Text(Image(systemName: "space")) : Text(key)).font(.system(size: 10, weight: .semibold, design: .rounded)).lineLimit(1).fixedSize()
-                            .foregroundStyle(lit != nil ? Color.onInk.opacity(0.8) : hovering.value && button.color != nil ? .white : .quiet)
-                            .padding(.top, keyInset).padding(.trailing, keyInset + 1).allowsHitTesting(false).transition(.opacity)
-                    }
-                }
                 .contentShape(shape)
         }
         .buttonStyle(PressedStyle())
@@ -746,28 +615,9 @@ struct PanelButtonBody<Label: View, S: InsettableShape>: View {
     }
 }
 
-struct PanelTile: View {
-    let button: PanelButton
-    let prominent: Bool
-    let focus: PanelFocus
-
-    var body: some View {
-        PanelButtonBody(button: button, focus: focus, shape: RoundedRectangle(cornerRadius: 14, style: .continuous),
-                        lit: prominent ? .ink : nil, keyInset: 5) { _ in
-            VStack(spacing: 4) {
-                // “Aa” fills its whole height where the others are drawn: a point smaller, it looks as big.
-                Image(systemName: button.symbol ?? "").font(.system(size: button.symbol == "textformat" ? 14 : 15, weight: .semibold)).frame(height: 18)
-                Text(button.title).font(.system(size: 12, weight: .semibold)).lineLimit(1).minimumScaleFactor(0.8)
-            }
-            .foregroundStyle(prominent ? Color.onInk : Color.primary)
-            .frame(maxWidth: .infinity).frame(height: CardPanelView.tileHeight)
-        }
-    }
-}
-
 /// One row in which each piece is as wide as its words, with the room left shared evenly: in equal columns
 /// a longer name was cut short beside short ones with room to spare. Too much for the row: the widest give way.
-private struct SnugRow: Layout {
+struct SnugRow: Layout {
     let spacing: CGFloat
 
     private func widths(_ subviews: Subviews, in total: CGFloat) -> [CGFloat] {
@@ -804,38 +654,6 @@ private struct SnugRow: Layout {
     }
 }
 
-struct PanelChip: View {
-    let button: PanelButton
-    let focus: PanelFocus
-
-    var body: some View {
-        PanelButtonBody(button: button, focus: focus, shape: Capsule(), fill: .clear, hoverFill: AIColors.accent.opacity(0.18)) { _ in
-            Text(button.title).font(.system(size: 12, weight: .medium)).foregroundStyle(button.color ?? .primary).lineLimit(1)
-                // Beside its name, without taking room: nothing moves as ⌘ goes down.
-                .overlay(alignment: .trailing) {
-                    if focus.showsKeys, let key = button.key {
-                        Text(key).font(.system(size: 10, weight: .semibold, design: .rounded)).foregroundStyle(.quiet).fixedSize()
-                            .offset(x: 11).transition(.opacity)
-                    }
-                }
-                .frame(maxWidth: .infinity).frame(height: CardPanelView.pillHeight)
-        }
-    }
-}
-
-/// The way to the rest of a row: a small round button with dots, not a word like those before it.
-struct PanelMore: View {
-    let button: PanelButton
-    let focus: PanelFocus
-
-    var body: some View {
-        PanelButtonBody(button: button, focus: focus, shape: Circle()) { _ in
-            Image(systemName: button.symbol ?? "ellipsis").font(.system(size: 11, weight: .semibold)).foregroundStyle(.quiet)
-                .frame(width: 24, height: 24)
-        }
-    }
-}
-
 /// The number key of a button, small and light beside its name, with a ↩ on the one Return stands for. Not there
 /// while something is typed, when they do something else; its room stays.
 private struct PanelKeys: View {
@@ -846,7 +664,7 @@ private struct PanelKeys: View {
         if button.showsKey, button.key != nil || button.takesReturn {
             HStack(spacing: 4) {
                 if button.takesReturn { Image(systemName: "return").font(.system(size: 9, weight: .medium)) }
-                if let key = button.key { Text(key).font(.system(size: 10, weight: .medium, design: .rounded)).monospacedDigit() }
+                if let key = button.key { NumberKey(key: key) }
             }
             .foregroundStyle(.faint).fixedSize()
             .opacity(typing ? 0 : 1).animation(.easeOut(duration: 0.12), value: typing)
@@ -874,57 +692,81 @@ struct PanelPill: View {
             }
             .font(.system(size: 12, weight: .medium))
             .foregroundStyle(button.on ? button.color == nil ? Color.onInk : .white : .primary)
-            .padding(.horizontal, button.title.isEmpty ? 0 : 11).frame(minWidth: CardPanelView.pillHeight, maxWidth: fills ? .infinity : nil)
+            .padding(.leading, button.title.isEmpty ? 0 : 11).padding(.trailing, button.title.isEmpty ? 0 : button.showsKey && button.key != nil ? 7 : 11).frame(minWidth: CardPanelView.pillHeight, maxWidth: fills ? .infinity : nil)
             .frame(height: CardPanelView.pillHeight)
+            .overlay(Capsule().strokeBorder(Color.brand.opacity(0.7), lineWidth: button.takesReturn && button.key == nil && !typing ? 1.2 : 0))
         }
     }
 }
 
-struct PanelTool: View {
-    let button: PanelButton
+/// All there is to ask or to change, on one sheet in three columns. Faint lines part them, and each number sits on a small key:
+/// without, a number and the symbol of the next one ran into each other.
+struct ActionSheet: View {
+    let rows: [[PanelButton]]
     let focus: PanelFocus
+    var typing = false
+    /// Without its edges.
+    let width: CGFloat
+    static let rowHeight: CGFloat = 32
+    static func height(rows: Int) -> CGFloat { CGFloat(rows) * (rowHeight + 1) - 1 }
 
     var body: some View {
-        // Delete is red all the time, so that it isn't pressed for its neighbour, and filled with it under the pointer.
-        PanelButtonBody(button: button, focus: focus, shape: RoundedRectangle(cornerRadius: 12, style: .continuous), fill: .clear,
-                        hoverFill: button.color ?? .primary.opacity(0.07), keyInset: 3) { hovering in
-            let own = button.color.map { _ in hovering ? Color.white : .danger }
-            VStack(spacing: 3) {
-                Image(systemName: button.symbol ?? "").font(.system(size: 13, weight: .medium)).frame(height: 16)
-                    .foregroundStyle(own ?? .primary.opacity(button.on || hovering ? 1 : 0.82))
-                Text(button.title).font(.system(size: 11, weight: .medium)).lineLimit(1)
-                    .foregroundStyle(own ?? (button.on || hovering ? .primary : .quiet))
-            }
-            .frame(maxWidth: .infinity).frame(height: CardPanelView.toolHeight)
-        }
-    }
-}
-
-/// Something to ask or to change, on one line: its symbol, its name, its number. Names stand under each other, dark beside
-/// quiet symbols: with the symbol over the name and the number in a corner, all as heavy, nothing was found at a glance.
-struct PanelCell: View {
-    let button: PanelButton
-    let focus: PanelFocus
-    let typing: Bool
-    /// Has a row to itself, with room for a few words more.
-    let isWide: Bool
-    let height: CGFloat
-
-    var body: some View {
-        PanelButtonBody(button: button, focus: focus, shape: RoundedRectangle(cornerRadius: 12, style: .continuous)) { _ in
-            HStack(spacing: 8) {
-                // “Translate” is drawn half as wide again as the others and touched its name.
-                Image(systemName: button.symbol ?? "").font(.system(size: button.symbol == "translate" ? 11 : 13, weight: .medium)).foregroundStyle(.quiet).frame(width: 20)
-                HStack(alignment: .firstTextBaseline, spacing: 8) {
-                    Text(button.title).font(.system(size: 13, weight: .medium)).foregroundStyle(.primary)
-                    if isWide, let detail = button.detail { Text(detail).font(.system(size: 12)).foregroundStyle(.quiet) }
+        let one = (width - 2) / 3, isWide = CardPanelModel.isLeadWide(rows.flatMap { $0 })
+        VStack(alignment: .leading, spacing: 0) {
+            ForEach(Array(rows.enumerated()), id: \.offset) { y, row in
+                if y > 0 { line.frame(width: width - 12, height: 1).padding(.leading, 6) }
+                HStack(spacing: 0) {
+                    ForEach(Array(row.enumerated()), id: \.element.id) { x, button in
+                        if x > 0 { line.frame(width: 1, height: Self.rowHeight - 12) }
+                        SheetCell(button: button, focus: focus, typing: typing, isWide: isWide && x == 0 && y == 0).frame(width: isWide && x == 0 && y == 0 ? one * 2 + 1 : one)
+                    }
                 }
-                .lineLimit(1)
-                Spacer(minLength: 0)
-                PanelKeys(button: button, typing: typing)
+                .frame(height: Self.rowHeight)
             }
-            .padding(.leading, 9).padding(.trailing, 12).frame(maxWidth: .infinity).frame(height: height)
         }
+        .frame(width: width, alignment: .leading)
+    }
+
+    private var line: some View { Rectangle().fill(Color.primary.opacity(0.09)) }
+}
+
+private struct SheetCell: View {
+    let button: PanelButton
+    @ObservedObject var focus: PanelFocus
+    let typing: Bool
+    let isWide: Bool
+    @StateObject private var hovering = ViewState(false)
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: 9, style: .continuous), isPicked = focus.highlighted == button.id
+        Button(action: button.perform) {
+            HStack(spacing: 0) {
+                // “Translate” is drawn half as wide again as the others and touched its name.
+                Image(systemName: button.symbol ?? "").font(.system(size: button.symbol == "translate" ? 10.5 : 12, weight: .medium)).foregroundStyle(.quiet).frame(width: 17).padding(.trailing, 5)
+                Text(button.title).font(.system(size: 12.5, weight: .medium)).lineLimit(1).fixedSize()
+                if isWide, let detail = button.detail { Text(detail).font(.system(size: 11.5)).foregroundStyle(.quiet).lineLimit(1).padding(.leading, 6) }
+                Spacer(minLength: 2).layoutPriority(-1)
+                if let key = button.key { NumberKey(key: key).opacity(typing ? 0 : 1).animation(.easeOut(duration: 0.12), value: typing) }
+            }
+            .padding(.leading, 5).padding(.trailing, 6).frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(shape.fill(Color.primary.opacity(hovering.value ? 0.06 : 0)).padding(1))
+            // What Return does with nothing typed is ringed where it is.
+            .overlay(shape.inset(by: 1).strokeBorder(isPicked ? Color.accentColor : .brand.opacity(0.7), lineWidth: isPicked ? 1.8 : button.takesReturn && !typing ? 1.2 : 0))
+            .contentShape(shape)
+        }
+        .buttonStyle(PressedStyle()).focusable(false)
+        .onHover { inside in withAnimation(.easeOut(duration: 0.12)) { hovering.value = inside } }
+        .help([button.explained ?? button.title, button.key.map { "(\($0))" }].compactMap { $0 }.joined(separator: " "))
+    }
+}
+
+/// The number that picks something, on a small key.
+struct NumberKey: View {
+    let key: String
+
+    var body: some View {
+        Text(key).font(.system(size: 10, weight: .semibold, design: .rounded)).monospacedDigit().foregroundStyle(.quiet)
+            .frame(width: 16, height: 16).background(RoundedRectangle(cornerRadius: 4.5, style: .continuous).fill(Color.primary.opacity(0.07)))
     }
 }
 
@@ -933,10 +775,15 @@ private struct PanelSides: View {
     let edits: Bool
     let change: () -> Void
 
+    private static let width: CGFloat = 64
+
     var body: some View {
         HStack(spacing: 0) {
             side("Ask", on: !edits) { AISymbol(size: 11) }
             side("Edit", on: edits) { Image(systemName: "pencil").font(.system(size: 11, weight: .semibold)) }
+        }
+        .background(alignment: .leading) {
+            RaisedFill(shape: Capsule(), dark: 0.16).frame(width: Self.width).offset(x: edits ? Self.width : 0).animation(.easeOut(duration: 0.16), value: edits)
         }
         .padding(2)
         .background(Capsule().fill(Color.primary.opacity(0.07)))
@@ -950,8 +797,7 @@ private struct PanelSides: View {
                 Text(title).font(.system(size: 12, weight: .semibold))
             }
             .foregroundStyle(on ? Color.primary : .quiet)
-            .padding(.horizontal, 11).frame(height: 24)
-            .background { if on { RaisedFill(shape: Capsule(), dark: 0.16) } }
+            .frame(width: Self.width, height: 24)
             .contentShape(Capsule())
         }
         .buttonStyle(.plain).focusable(false)

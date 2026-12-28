@@ -17,7 +17,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private lazy var shelf = ShelfController(store: store, settings: settings, access: aiAccess) { [weak self] page in
         self?.settingsWindow.show(page)
     }
-    /// The card panel for text selected in another app; the shelf has its own for clips.
+    /// The panel for text selected in another app; clips have the shelf's frame.
     private lazy var textPanel = CardPanelController(access: aiAccess)
     /// Changes that text where it is.
     private lazy var textEdits = TextEdits(access: aiAccess)
@@ -63,10 +63,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         screenText.onCopied = { [weak self] in self?.play("Tink") }
         screenText.onTranslate = { [weak self] text in self?.translation.show(text) }
-        shelf.onTranslateItems = { [weak self] items in self?.translation.show(items) }
-        shelf.onTranslate = { [weak self] item, target in self?.translation.show([item], target: target) }
-        shelf.onAnswer = { [weak self] in self?.answers.show($0) }
-        shelf.onTranslateInto = { [weak self] items, language, withAI in self?.translation.show(items, target: language, withAI: withAI) }
+        shelf.onTranslateInto = { [weak self] items, language in self?.translation.show(items, target: language) }
+        shelf.frame.start = { [weak self] in self?.answers.answer($0) }
+        shelf.frame.isElsewhere = { [weak self] in self?.answers.shows($0) ?? false }
+        answers.isInShelf = { [weak self] in self?.shelf.frame.holds($0) ?? false }
+        shelf.onOpenChat = { [weak self] in self?.answers.open($0) }
         translation.openSettings = { [weak self] in self?.settingsWindow.show(.ai) }
         answers.paste = { [weak self] answer in self?.paste(answer) }
         // Clips picked while the AI window was in use go into it, not into the app behind it.
@@ -78,14 +79,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         answers.openSettings = { [weak self] in self?.settingsWindow.show(.ai) }
         answers.openAboutYou = { [weak self] in self?.settingsWindow.show(.ai, at: .aboutYou) }
-        shelf.onTranslateImage = { [weak self] item, language in self?.floatingImages.show(item, translate: true, target: language) }
         textPanel.model.actions.answer = { [weak self] request in
             self?.textPanel.hide()
             self?.answers.show(request)
         }
-        textPanel.model.actions.translate = { [weak self] _, text, language, withAI in
+        textPanel.model.actions.translate = { [weak self] _, text, language in
             self?.textPanel.hide()
-            if let text { self?.translation.show(text, target: language, withAI: withAI) }
+            if let text { self?.translation.show(text, target: language, withAI: true) }
         }
         textPanel.model.actions.change = { [weak self] edit, text, note in
             guard let self else { return }
@@ -103,7 +103,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         floatingImages.onAskAI = { [weak self] image, name in self?.answers.ask(about: image, name: name) }
         imageEditors.onFloat = { [weak self] item in self?.floatingImages.show(item) }
         floatingImages.onEdit = { [weak self] item in self?.imageEditors.edit(item) }
-        shelf.onTranslateImages = { [weak self] items in items.forEach { self?.floatingImages.show($0, translate: true) } }
         translation.onTranslateImage = { [weak self] item in self?.floatingImages.show(item, translate: true) }
         translation.onShowOnImage = { [weak self] item, target in self?.floatingImages.show(item, translate: true, target: target) }
         screenTranslation.onCaptured = { [weak self] image, placement in self?.floatingImages.showTranslated(image, over: placement) }
@@ -182,7 +181,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             shelf.show()
         } else if args[i + 1] == "card" {
             shelf.show()
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { self.shelf.showCardPanel() }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { self.shelf.openList() }
         } else if args[i + 1] == "ask-text" {
             textPanel.show(text: "Thanks for the quick turnaround! The new build fixes the login issue.")
         } else if args[i + 1] == "edit-text" {
@@ -205,7 +204,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { self.captureScreenshot() }
         } else if args[i + 1] == "preview" {
             shelf.show()
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { self.shelf.showPreview() }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { self.shelf.showLarger() }
         } else if args[i + 1] == "editor" || args[i + 1] == "float", let image = store.items.first(where: \.isImage) {
             args[i + 1] == "editor" ? imageEditors.edit(image) : floatingImages.show(image)
         } else if args[i + 1].hasPrefix("settings-"), let page = SettingsPage(rawValue: String(args[i + 1].dropFirst(9))) {

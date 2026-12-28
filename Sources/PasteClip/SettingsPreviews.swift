@@ -206,51 +206,52 @@ private struct DemoClip: Identifiable {
 private struct DemoCard: View {
     let clip: DemoClip
     let picked: Bool
+    var marked = false
 
     var body: some View {
-        let shape = RoundedRectangle(cornerRadius: 9, style: .continuous)
-        VStack(alignment: .leading, spacing: 4) {
+        let shape = RoundedRectangle(cornerRadius: 6, style: .continuous)
+        VStack(alignment: .leading, spacing: 2.5) {
             HStack(spacing: 3) {
                 RoundedRectangle(cornerRadius: 1.5).fill(clip.color).frame(width: 5, height: 5)
                 Text(clip.app).font(.system(size: 6.5, weight: .semibold))
-            }
-            .padding(.horizontal, 2).frame(height: 11)
-            if clip.isImage {
-                RoundedRectangle(cornerRadius: 3.5, style: .continuous)
-                    .fill(LinearGradient(colors: [Color(red: 0.65, green: 0.18, blue: 0.83), Color(red: 1, green: 0.23, blue: 0.37), Color(red: 1, green: 0.6, blue: 0.18)],
-                                         startPoint: .top, endPoint: .bottom))
-                    .frame(height: 42)
-            } else {
-                Text(clip.text).font(.system(size: 7)).lineLimit(3).padding(.horizontal, 2)
                 Spacer(minLength: 0)
-                HStack {
-                    Text("\(clip.text.count) characters")
-                    Spacer(minLength: 0)
-                    Text("\(clip.id + 1)m")
-                }
-                .font(.system(size: 5.5)).foregroundStyle(.quiet).padding(.horizontal, 2)
+                if marked { AISymbol(size: 5.5) }
+                Text("\(clip.id + 1)m").font(.system(size: 5.5)).foregroundStyle(.quiet)
+            }
+            // A picture goes on to the card's edges.
+            if clip.isImage { DemoPicture().padding(.horizontal, -5) } else {
+                Text(clip.text).font(.system(size: 6)).lineLimit(3)
+                Spacer(minLength: 0)
             }
         }
-        .padding(5)
-        .frame(width: 85, height: 76, alignment: .topLeading)
-        .background {
-            if clip.isImage {
-                shape.fill(Color(nsColor: .windowBackgroundColor))
-            } else {
-                shape.fill(Color(nsColor: .textBackgroundColor))
-                    .overlay(shape.fill(LinearGradient(colors: [clip.color.opacity(0.14), clip.color.opacity(0)], startPoint: .top, endPoint: .center)))
-            }
-        }
+        .padding(.horizontal, 5).padding(.top, 4)
+        .frame(maxWidth: .infinity).frame(height: 36, alignment: .topLeading)
+        .background(shape.fill(Color(nsColor: .textBackgroundColor)).overlay(shape.fill(LinearGradient(colors: [clip.color.opacity(0.14), clip.color.opacity(0)], startPoint: .top, endPoint: .center))))
+        .clipShape(shape)
         .shadow(color: .black.opacity(0.1), radius: 2, y: 1)
-        .overlay(RoundedRectangle(cornerRadius: 11, style: .continuous).strokeBorder(Color.accentColor, lineWidth: picked ? 1.4 : 0).padding(-2.4))
+        .overlay(RoundedRectangle(cornerRadius: 7.5, style: .continuous).strokeBorder(Color.accentColor, lineWidth: picked ? 1.4 : 0).padding(-1.8))
     }
 }
 
+private struct DemoPicture: View {
+    var body: some View {
+        RoundedRectangle(cornerRadius: 3.5, style: .continuous)
+            .fill(LinearGradient(colors: [Color(red: 0.65, green: 0.18, blue: 0.83), Color(red: 1, green: 0.23, blue: 0.37), Color(red: 1, green: 0.6, blue: 0.18)], startPoint: .top, endPoint: .bottom))
+    }
+}
+
+/// The frame with the picked clip, and the cards beside it.
 private struct DemoShelf: View {
     let picked: Int
+    /// What AI answered, as far as it's written, in place of the clip.
+    var answer: String?
+    /// The list of what can be asked, and how far one of it is pointed out.
+    var list = 0.0, chosen = 0.0
+    /// Paste is being pressed.
+    var pressed = 0.0
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 7) {
             HStack(spacing: 7) {
                 Text("Search").font(.system(size: 8, weight: .medium)).foregroundStyle(.quiet)
                     .padding(.leading, 8).frame(width: 62, height: 16, alignment: .leading)
@@ -259,11 +260,76 @@ private struct DemoShelf: View {
                 board("Work", NoteColor.red.color)
                 board("Snippets", NoteColor.green.color)
             }
-            HStack(spacing: 8) { ForEach(DemoClip.all) { DemoCard(clip: $0, picked: $0.id == picked) } }
+            HStack(alignment: .top, spacing: 9) {
+                frame.zIndex(1)
+                VStack(spacing: 7) { ForEach([0, 3], id: \.self) { row in HStack(spacing: 7) { ForEach(DemoClip.all[row..<row + 3]) { DemoCard(clip: $0, picked: $0.id == picked, marked: answer != nil && $0.id == picked) } } } }
+            }
         }
-        .padding(.horizontal, 12).padding(.vertical, 8)
-        .frame(width: SettingsMetrics.content - 20, height: 116, alignment: .topLeading)
+        .padding(.leading, 8).padding(.trailing, 11).padding(.vertical, 8)
+        .frame(width: SettingsMetrics.content - 20, height: 120, alignment: .topLeading)
         .demoGlass(radius: 15)
+    }
+
+    private var frame: some View {
+        let clip = DemoClip.all[picked], shape = RoundedRectangle(cornerRadius: 9, style: .continuous)
+        return VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 3) {
+                RoundedRectangle(cornerRadius: 1.5).fill(clip.color).frame(width: 6, height: 6)
+                Text(clip.app).font(.system(size: 7.5, weight: .semibold))
+                Spacer(minLength: 0)
+                if answer != nil {
+                    HStack(spacing: 4) {
+                        Text("Original").foregroundStyle(.quiet)
+                        Text("Rewrite").padding(.horizontal, 4).frame(height: 8).background(RaisedFill(shape: Capsule(), dark: 0.16))
+                    }
+                    .font(.system(size: 5.5, weight: .semibold)).padding(.leading, 4).padding(.trailing, 1).frame(height: 10).background(Capsule().fill(Color.primary.opacity(0.06)))
+                }
+                ForEach(["square.on.square", answer == nil ? "pencil" : "bubble.left", "ellipsis"], id: \.self) { Image(systemName: $0).font(.system(size: 5, weight: .semibold)).foregroundStyle(.quiet).frame(width: 7) }
+            }
+            if clip.isImage { DemoPicture() } else { Text(answer ?? clip.text).font(.system(size: 7)).lineLimit(4).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading) }
+            // One row, which the field has to itself while something is asked.
+            ZStack(alignment: .leading) {
+                HStack(spacing: 3) {
+                    Text("Paste").font(.system(size: 6.5, weight: .semibold)).foregroundStyle(.onInk).frame(width: 28, height: 13).background(Capsule().fill(Color.ink)).scaleEffect(1 - 0.08 * pressed)
+                    ask("Ask AI…")
+                    ForEach(answer == nil ? ["Summarize", "Translate"] : ["Shorter", "In detail"], id: \.self) { Text($0).font(.system(size: 5.8, weight: .medium)).lineLimit(1).frame(width: 38, height: 13).background(RaisedFill(shape: Capsule())) }
+                }
+                .opacity(1 - list)
+                ask("Ask AI about it…").opacity(list)
+            }
+            .overlay(alignment: .bottomLeading) { if list > 0 { asks.opacity(list).offset(y: -16) } }
+        }
+        .padding(6).frame(width: 168, height: 81, alignment: .topLeading)
+        .background(shape.fill(Color(nsColor: .textBackgroundColor)).overlay(shape.fill(LinearGradient(colors: [clip.color.opacity(0.1), clip.color.opacity(0)], startPoint: .top, endPoint: .center))).shadow(color: .black.opacity(0.12), radius: 3, y: 1.5))
+    }
+
+    private func ask(_ words: String) -> some View {
+        HStack(spacing: 2.5) {
+            AISymbol(size: 6)
+            Text(words).font(.system(size: 6)).foregroundStyle(.secondary).lineLimit(1).fixedSize()
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 5).frame(height: 13).background(Capsule().fill(Color.field)).aiRim(Capsule(), width: 0.8)
+    }
+
+    private var asks: some View {
+        let names = ["Summarize", "Translate", "Rewrite", "Fix grammar", "Explain", "Key points"]
+        return VStack(spacing: 1) {
+            ForEach([0, 3], id: \.self) { row in
+                HStack(spacing: 1) {
+                    ForEach(row..<row + 3, id: \.self) { i in
+                        HStack(spacing: 0) {
+                            Text(names[i]).lineLimit(1).fixedSize()
+                            Spacer(minLength: 0)
+                            Text("\(i + 1)").font(.system(size: 5, weight: .semibold)).foregroundStyle(.quiet).frame(width: 7, height: 7).background(RoundedRectangle(cornerRadius: 2, style: .continuous).fill(Color.primary.opacity(0.07)))
+                        }
+                        .padding(.horizontal, 3).frame(width: 49, height: 14)
+                        .background(RoundedRectangle(cornerRadius: 4, style: .continuous).fill(Color.primary.opacity(i == 2 ? 0.1 * chosen : 0)))
+                    }
+                }
+            }
+        }
+        .font(.system(size: 6, weight: .medium)).padding(3).demoPaper(radius: 7).fixedSize()
     }
 
     private func board(_ name: String, _ color: Color) -> some View {
@@ -291,7 +357,7 @@ struct ShelfPreview: View {
             }
             .offset(x: 164, y: bottom ? 14 : 82)
             DemoShelf(picked: t < 0.29 ? 0 : 1)
-                .offset(x: 10, y: (bottom ? 90 : 10) + (1 - up) * (bottom ? 150 : -150))
+                .offset(x: 10, y: (bottom ? 88 : 8) + (1 - up) * (bottom ? 150 : -150))
             Group {
                 DemoKeys(keys: openKeys, t: t, at: 0.08).frame(width: 150, alignment: .trailing).offset(x: 4)
                 DemoKeys(keys: ["→"], t: t, at: 0.29).offset(x: 448)
@@ -486,107 +552,28 @@ private struct DemoCode: View {
     }
 }
 
-/// A on a clip opens its panel; an action is picked there, and the answer, in its own window, is
-/// pasted into the app in front.
+/// A on a clip lists what can be asked, a number picks it, and the answer stands in the clip's place: Return pastes it.
 struct AIPreview: View {
-    /// Who answers, as the window says it.
+    /// Who answers, as the caption says it.
     let provider: String
 
     private static let answer = "I've just shared the updated test plan. Let me know if you have any questions."
 
     var body: some View {
-        SettingDemo(caption: "Press A on a clip, or click ✦, and pick what you need. ⌘Return pastes the answer.", still: 0.66) { t in
-            let shelf = 1 - ramp(t, 0.34, 0.4), typed = Int(Double(Self.answer.count) * min(max((t - 0.44) / 0.16, 0), 1))
-            let pressed = ramp(t, 0.775, 0.785) * (1 - ramp(t, 0.8, 0.82))
+        SettingDemo(caption: "Press A on a clip, then a number. \(provider == "On this Mac" ? "This Mac" : provider) answers right there, and Return pastes it.", still: 0.68) { t in
+            let up = ramp(t, 0.02, 0.09) * (1 - ramp(t, 0.8, 0.86)), typed = Int(Double(Self.answer.count) * min(max((t - 0.42) / 0.16, 0), 1))
             MiniWindow(app: "Mail") {
                 Text("To: Team").foregroundStyle(.secondary)
                 Text(Self.answer).fixedSize(horizontal: false, vertical: true).opacity(ramp(t, 0.84, 0.87))
             }
-            .offset(x: 26, y: 26)
-            DemoShelf(picked: 1).offset(x: 10, y: 90 + (1 - shelf) * 150)
-            // The card's panel, over the picked card.
-            VStack(alignment: .leading, spacing: 7) {
-                HStack(spacing: 5) {
-                    tile("doc.on.clipboard.fill", "Paste", on: true)
-                    tile("textformat", "Plain text")
-                    tile("doc.on.doc", "Copy")
-                    tile("eye", "Preview")
-                }
-                VStack(spacing: 6) {
-                    HStack(spacing: 4) {
-                        AISymbol(size: 7.5)
-                        Text("Ask AI about this clip…").font(.system(size: 8.5)).foregroundStyle(.tertiary)
-                        Spacer(minLength: 0)
-                    }
-                    .padding(.horizontal, 7).frame(height: 18).background(Capsule().fill(Color(nsColor: .textBackgroundColor)))
-                    HStack(spacing: 0) {
-                        ForEach(["Summarize", "Translate", "Rewrite"], id: \.self) { name in
-                            Text(name).font(.system(size: 8.5, weight: .semibold))
-                                .frame(maxWidth: .infinity).frame(height: 18)
-                                .background(Capsule().fill(Color.primary.opacity(name == "Rewrite" ? 0.1 * ramp(t, 0.25, 0.28) : 0)))
-                        }
-                    }
-                }
-                .padding(6).aiRim(RoundedRectangle(cornerRadius: 9, style: .continuous), width: 1)
-            }
-            .padding(8).frame(width: 214).demoPaper(radius: 14)
-            .offset(x: 108, y: 8).opacity(shown(t, 0.11, 0.33))
-            // The answer, over the work.
-            VStack(alignment: .leading, spacing: 0) {
-                HStack(spacing: 5) {
-                    Text("Rewrite").font(.system(size: 10.5, weight: .semibold))
-                    Spacer(minLength: 0)
-                    Text(provider).font(.system(size: 8, weight: .medium)).foregroundStyle(.secondary)
-                        .padding(.horizontal, 7).frame(height: 15).background(RaisedFill(shape: Capsule()))
-                    Image(systemName: "pin").font(.system(size: 8, weight: .semibold)).foregroundStyle(.secondary)
-                }
-                Text(DemoClip.all[1].text).font(.system(size: 9)).foregroundStyle(.secondary).padding(.top, 6)
-                Rectangle().fill(Color.primary.opacity(0.1)).frame(height: 0.75).padding(.top, 6)
-                Text(String(Self.answer.prefix(typed))).font(.system(size: 12)).lineSpacing(2).padding(.top, 8)
-                Spacer(minLength: 0)
-                HStack(spacing: 4) {
-                    ForEach(["Shorter", "Longer", "More natural", "Friendlier"], id: \.self) { DemoCode(text: $0, outlined: true) }
-                }
-                .padding(.bottom, 7)
-                DemoAnswerBar(hint: "Ask anything…", pressed: pressed)
-            }
-            .padding(12).frame(width: 288, height: 172, alignment: .topLeading)
-            .padding(.leading, 58)
-            .overlay(alignment: .topLeading) {
-                // The conversations before it.
-                VStack(alignment: .leading, spacing: 3) {
-                    HStack(spacing: 4) {
-                        Image(systemName: "xmark").font(.system(size: 6.5, weight: .semibold))
-                        Text("Chats")
-                    }
-                    .foregroundStyle(.secondary).padding(.leading, 5).padding(.bottom, 2)
-                    ForEach(["Rewrite", "Summarize", "Explain"], id: \.self) { name in
-                        Text(name).padding(.horizontal, 5).frame(maxWidth: .infinity, alignment: .leading).frame(height: 15)
-                            .background(RoundedRectangle(cornerRadius: 5, style: .continuous).fill(name == "Rewrite" ? Color.field : .clear))
-                    }
-                }
-                .font(.system(size: 8, weight: .medium)).padding(.horizontal, 5).padding(.top, 13).frame(width: 58, height: 172, alignment: .top)
-                .overlay(alignment: .trailing) { Rectangle().fill(Color.primary.opacity(0.1)).frame(width: 0.75) }
-            }
-            .demoPaper(radius: 16)
-            .aiRim(RoundedRectangle(cornerRadius: 16, style: .continuous), width: 1.5 * shown(t, 0.38, 0.6))
-            .offset(x: 228, y: 22).opacity(shown(t, 0.38, 0.8))
-            DemoKeys(keys: ["A"], t: t, at: 0.08).offset(x: 340, y: 52)
-            DemoKeys(keys: ["⌘", "↩"], t: t, at: 0.77).offset(x: 130, y: 164)
-            DemoPointer().offset(x: mix(330, 290, ramp(t, 0.16, 0.26)), y: mix(158, 97, ramp(t, 0.16, 0.26)))
-                .scaleEffect(1 - 0.12 * shown(t, 0.27, 0.29), anchor: .topLeading).opacity(shown(t, 0.15, 0.32))
+            .offset(x: 200, y: 14)
+            DemoShelf(picked: 1, answer: t > 0.38 ? String(Self.answer.prefix(typed)) : nil, list: shown(t, 0.17, 0.35), chosen: ramp(t, 0.3, 0.32), pressed: ramp(t, 0.755, 0.765) * (1 - ramp(t, 0.78, 0.8)))
+                .offset(x: 10, y: 88 + (1 - up) * 150)
+            DemoKeys(keys: ["A"], t: t, at: 0.15).offset(x: 150, y: 34)
+            DemoKeys(keys: ["3"], t: t, at: 0.31).offset(x: 150, y: 34)
+            DemoKeys(keys: ["↩"], t: t, at: 0.75).offset(x: 150, y: 34)
         }
         .id(provider)
-    }
-
-    private func tile(_ symbol: String, _ name: String, on: Bool = false) -> some View {
-        VStack(spacing: 2) {
-            Image(systemName: symbol).font(.system(size: 9, weight: .medium)).frame(height: 11)
-            Text(name).font(.system(size: 6.5, weight: .semibold)).lineLimit(1).fixedSize()
-        }
-        .foregroundStyle(on ? Color.onInk : Color.primary)
-        .frame(maxWidth: .infinity).frame(height: 30)
-        .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(on ? Color.ink : Color.field))
     }
 }
 

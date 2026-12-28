@@ -278,6 +278,8 @@ struct TranslationTunerView: View {
 struct SuggestionChip: View {
     @Environment(\.colorScheme) private var colorScheme
     let title: String
+    var height: CGFloat = 28
+    var minWidth: CGFloat?
     let action: () -> Void
     @StateObject private var hovering = ViewState(false)
     @Environment(\.isEnabled) private var isEnabled
@@ -285,7 +287,7 @@ struct SuggestionChip: View {
     var body: some View {
         Button(action: action) {
             Text(title).font(.system(size: 12.5, weight: .medium))
-                .padding(.horizontal, 12).frame(height: 28)
+                .lineLimit(1).padding(.horizontal, minWidth == nil ? 12 : 8).frame(minWidth: minWidth).frame(height: height)
                 .background {
                     if colorScheme == .dark {
                         Capsule().fill(Color.primary.opacity(hovering.value && isEnabled ? 0.08 : 0))

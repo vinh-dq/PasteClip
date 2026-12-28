@@ -31,14 +31,20 @@ public enum TextRecognizer {
     }
 
     public static func recognize(imageAt url: URL, languages: [String], keepLineBreaks: Bool = true,
-                                 completion: @escaping (String?) -> Void) {
-        DispatchQueue.global(qos: .utility).async {
+                                 waitedFor: Bool = false, completion: @escaping (String?) -> Void) {
+        (waitedFor ? wanted : inTurn).async {
             let text = CGImageSourceCreateWithURL(url as CFURL, nil)
                 .flatMap { CGImageSourceCreateImageAtIndex($0, 0, nil) }
                 .flatMap { recognize($0, languages: languages, keepLineBreaks: keepLineBreaks) }
             DispatchQueue.main.async { completion(text) }
         }
     }
+
+    /// One picture after another. All at once, dozens of them took every thread the app has for its other work, and until macOS had
+    /// its reader ready (a minute after an update) no card got its picture.
+    private static let inTurn = DispatchQueue(label: "PasteClip.reading", qos: .utility)
+    /// For one somebody is waiting for, which doesn't stand in that line.
+    private static let wanted = DispatchQueue(label: "PasteClip.reading.wanted", qos: .userInitiated)
 
     /// Reads a small image of text in the background, so the models for `languages` are ready
     /// before text is first read for real: the first run after each install takes most of a

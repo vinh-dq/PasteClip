@@ -249,6 +249,8 @@ struct AIChooser: View {
     let title: String
     /// The service chosen, which this one stands in for.
     var insteadOf: String?
+    /// In a field: without a fill of its own.
+    var quiet = false
     var changed: () -> Void = {}
     /// In a chat: whether it goes by About you, and what changes that or opens it.
     var about: (on: Bool, set: (Bool) -> Void, open: () -> Void)?
@@ -300,8 +302,8 @@ struct AIChooser: View {
                 Image(systemName: "chevron.down").font(.system(size: 8, weight: .bold))
             }
             .foregroundStyle(.quiet)
-            .padding(.horizontal, 11).frame(height: 28)
-            .background(RaisedFill(shape: Capsule()))
+            .padding(.horizontal, quiet ? 6 : 11).frame(height: 28)
+            .background { if !quiet { RaisedFill(shape: Capsule()) } }
             .contentShape(Capsule())
         }
         .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize().focusable(false)

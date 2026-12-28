@@ -24,22 +24,11 @@ struct PanelButton: Identifiable {
     let perform: () -> Void
 }
 
-/// What the card panel does outside itself.
+/// What is done with what is picked, by whoever shows the buttons.
 struct CardPanelActions {
-    var paste: ([ClipItem], Bool) -> Void = { _, _ in }
-    var copy: ([ClipItem]) -> Void = { _ in }
-    var preview: (ClipItem) -> Void = { _ in }
-    var edit: (ClipItem) -> Void = { _ in }
-    var rename: (ClipItem) -> Void = { _ in }
-    var delete: ([ClipItem]) -> Void = { _ in }
-    var note: ([ClipItem]) -> Void = { _ in }
-    var float: ([ClipItem]) -> Void = { _ in }
-    /// Translates a picture where its text is.
-    /// Translates the clips, or the selected text, into a language in the translation panel; with AI
-    /// if the last is true, else with the service chosen in Settings.
-    var translate: ([ClipItem], String?, String, Bool) -> Void = { _, _, _, _ in }
-    var translateImage: (ClipItem, String) -> Void = { _, _ in }
-    /// Opens the answer window; the panel's work is done.
+    /// Translates the clips, or the selected text, into a language where translations are shown, by the service chosen in Settings.
+    var translate: ([ClipItem], String?, String) -> Void = { _, _, _ in }
+    /// Something was asked.
     var answer: (AnswerRequest) -> Void = { _ in }
     /// Changes the selected text where it is, with what the user typed to go along with that.
     var change: (TextEdit, String, String?) -> Void = { _, _, _ in }
@@ -56,11 +45,11 @@ final class PanelFocus: ObservableObject {
     @Published var showsKeys = false
 }
 
-/// The one panel for a card: what can be done with the clip, and what AI can do with it. Answers open in a window of their own.
+/// What AI can be asked about something: text selected in another app, in a panel by it, or the clips in the shelf's frame.
 final class CardPanelModel: ObservableObject {
-    /// `more` is all there is to ask, and for selected text the Ask side; `edit` is the side that changes that text,
+    /// `more` is all there is to ask; for selected text, `edit` is the side that changes that text and
     /// `style` where the user says how they write.
-    enum Screen: Equatable { case home, more, edit, style, newPrompt, newBoard }
+    enum Screen: Equatable { case more, edit, style, newPrompt }
 
     let settings: AppSettings
     let store: ClipStore
@@ -69,7 +58,7 @@ final class CardPanelModel: ObservableObject {
     private var subscriptions = Set<AnyCancellable>()
     var actions = CardPanelActions()
 
-    @Published private(set) var screen = Screen.home
+    @Published private(set) var screen = Screen.more
     /// The clips it's about, looked up again as they change (pinned, renamed); empty for selected text.
     @Published private(set) var items: [ClipItem] = []
     /// Text selected in another app, when it's not about clips.
@@ -80,7 +69,8 @@ final class CardPanelModel: ObservableObject {
     private var selectedPage: ClipItem?
     /// What it's most likely wanted for, told from the clip.
     private var hint: ClipHint?
-    @Published var field = ""
+    /// Typed on, Return sends the words: none of the buttons the arrows were on.
+    @Published var field = "" { didSet { if !field.isEmpty, focus.highlighted != nil { focus.highlighted = nil } } }
     @Published var secondField = ""
     /// Bumped to put the cursor in the field.
     @Published private(set) var focusRequest = 0
@@ -97,22 +87,30 @@ final class CardPanelModel: ObservableObject {
 
     // MARK: - Opening
 
-    func open(_ items: [ClipItem], text: String?, typing: Bool, editing: Bool = false, canReplace: Bool? = nil) {
+    /// For text selected in another app.
+    func open(text: String, editing: Bool = false, canReplace: Bool? = nil) {
         self.canReplace = canReplace
         keepDraft()
         focusPending = false
-        self.items = items
+        items = []
         selectedText = text
-        selectedPage = text.flatMap(PageText.link).map { ClipItem(kind: .link, text: $0.absoluteString) }
+        selectedPage = PageText.link(in: text).map { ClipItem(kind: .link, text: $0.absoluteString) }
         access.refresh()
         findHint()
         field = ""
         focus.highlighted = nil
         focus.showsKeys = false
-        screen = text == nil ? .home : editing && hasSides ? .edit : .more
-        if typing, showsAI, canAsk { focusField() }
-        if canAsk { settings.aiHintSeen = true }
-        if showsAI { access.prepare(for: items) }
+        screen = editing && hasSides ? .edit : .more
+        if showsAI, canAsk { focusField() }
+        if showsAI { access.prepare(for: []) }
+    }
+
+    /// For the clips chosen in the shelf. What was typed stays: it may have been meant for the next clip.
+    func about(_ items: [ClipItem]) {
+        guard items != self.items else { return }
+        if items.map(\.id) != self.items.map(\.id) { focus.highlighted = nil }
+        self.items = items
+        findHint()
     }
 
     private func refresh() {
@@ -179,30 +177,10 @@ final class CardPanelModel: ObservableObject {
         return several ? "these clips" : subject == .image ? "this picture" : subject == .page ? "this page" : "this clip"
     }
 
-    private var translatable: Bool {
-        selectedText != nil || items.contains { $0.isImage || $0.translatableText?.isEmpty == false }
-    }
-
     var setup: AIAccess.Setup { access.setup }
     var canAsk: Bool { access.canAsk }
 
     // MARK: - Buttons
-
-    var tiles: [PanelButton] {
-        var tiles = [
-            PanelButton(id: "paste", title: several ? "Paste \(items.count)" : "Paste", symbol: "doc.on.clipboard", key: "↩") { [weak self] in
-                self.map { $0.actions.paste($0.items, false) }
-            },
-            PanelButton(id: "plain", title: "Plain text", symbol: "textformat", key: "\(settings.plainTextModifier.symbol)↩") { [weak self] in
-                self.map { $0.actions.paste($0.items, true) }
-            },
-            PanelButton(id: "copy", title: "Copy", symbol: "doc.on.doc", key: "⌘C") { [weak self] in self.map { $0.actions.copy($0.items) } },
-        ]
-        if !several, let item = items.first {
-            tiles.append(PanelButton(id: "preview", title: "Preview", symbol: "eye", key: "Space") { [weak self] in self?.actions.preview(item) })
-        }
-        return tiles
-    }
 
     /// Every ready-made action, numbered.
     ///
@@ -223,7 +201,7 @@ final class CardPanelModel: ObservableObject {
 
     /// Why, for the foot of the panel: a button among the others has no room to say it.
     var likelyReason: String? {
-        guard let likely = likelyAsk, likely.key != nil, let why = likely.detail else { return nil }
+        guard let likely = likelyAsk, let why = likely.detail else { return nil }
         return "\(why.prefix(1).uppercased())\(why.dropFirst()) · ↩ for \(likely.title)"
     }
 
@@ -241,13 +219,18 @@ final class CardPanelModel: ObservableObject {
     /// Without a prompt yet, the way to the first one is in their place; else it's a small + over them.
     var promptPills: [PanelButton] { prompts.isEmpty ? [newPrompt] : prompts }
 
-    /// Buttons in two columns, one under the other to be read down. Of an odd number the first has a row to itself.
-    static func paired(_ buttons: [PanelButton]) -> [[PanelButton]] {
-        // One over the usual ones has a row to itself, where there's room to say why it's there.
-        if let first = buttons.first, first.takesReturn, first.key == nil { return [[first]] + paired(Array(buttons.dropFirst())) }
-        let odd = buttons.count % 2
-        return (odd == 1 ? [[buttons[0]]] : []) + stride(from: odd, to: buttons.count, by: 2).map { Array(buttons[$0..<$0 + 2]) }
+    /// Those on the sheet, with a number each; and one that is only offered for what the clip seems to be, first among the prompts:
+    /// a row of its own over the others moved them all down.
+    var sheetAsks: [PanelButton] { asks.filter { $0.key != nil } }
+    var extraAsk: PanelButton? { asks.first { $0.key == nil } }
+
+    /// Buttons in rows of three, read along, the last ones in their columns. One short of whole rows, the first is as wide as two and tells more.
+    static func inThrees(_ buttons: [PanelButton]) -> [[PanelButton]] {
+        let wide = isLeadWide(buttons) ? 1 : 0, first = min(3 - wide, buttons.count)
+        guard first > 0 else { return [] }
+        return [Array(buttons[..<first])] + stride(from: first, to: buttons.count, by: 3).map { Array(buttons[$0..<min($0 + 3, buttons.count)]) }
     }
+    static func isLeadWide(_ buttons: [PanelButton]) -> Bool { buttons.count % 3 == 2 && buttons.first?.detail != nil && buttons.first?.id.hasPrefix("edit-") == true }
 
     /// What can be done to the selected text, numbered, then the languages.
     var edits: [PanelButton] { TextEdit.readyMade.enumerated().map { edit($1, number: $0 + 1) } }
@@ -270,73 +253,25 @@ final class CardPanelModel: ObservableObject {
     func numbered(_ key: String) -> PanelButton? {
         guard canAsk, !key.isEmpty else { return nil }
         switch screen {
-        case .home where showsAI, .more: return (asks + prompts).first { $0.key == key }
+        case .more where showsAI: return (asks + prompts).first { $0.key == key }
         case .edit: return (edits + editLanguages).first { $0.key == key }
         default: return nil
         }
     }
 
-    var chips: [PanelButton] {
-        // The likeliest first; the others are the usual ones.
-        (asks.filter(\.takesReturn) + asks.filter { !$0.takesReturn }).prefix(3).map { ask in
-            var chip = ask
-            chip.showsKey = false
-            return chip
-        } + [PanelButton(id: "more", title: "More to ask AI", symbol: "ellipsis") { [weak self] in self?.show(.more) }]
+    /// The few asked most often, one press away: what the clip seems to be for, then, of a picture, its translation and what is on it.
+    var quick: [PanelButton] {
+        let first = subject == .image ? ["ai-translate", "ai-describe"] : []
+        func rank(_ button: PanelButton) -> Int { button.takesReturn ? -1 : first.firstIndex(of: button.id) ?? first.count }
+        return asks.enumerated().sorted { (rank($0.element), $0.offset) < (rank($1.element), $1.offset) }.map(\.element)
     }
 
     var newPrompt: PanelButton {
         PanelButton(id: "new-prompt", title: "New prompt", symbol: "plus", explained: "Save something you ask often") { [weak self] in
-            self?.openForm(.newPrompt)
-        }
-    }
-
-    var languages: [PanelButton] {
-        guard settings.translationEnabled, translatable else { return [] }
-        return settings.translationTargets.map { language in
-            PanelButton(id: "to-" + language, title: Translator.shortName(of: language)) { [weak self] in self?.translate(into: language) }
-        }
-    }
-
-    var boards: [PanelButton] {
-        guard !items.isEmpty else { return [] }
-        return store.pinboards.map { board in
-            let on = items.allSatisfy { $0.pinboardID == board.id }
-            return PanelButton(id: "pin-\(board.id)", title: board.name, color: board.color, on: on) { [weak self] in
-                guard let self else { return }
-                self.items.forEach { self.store.setPinboard($0, on ? nil : board) }
-            }
-        } + [PanelButton(id: "new-board", title: "", symbol: "plus") { [weak self] in
-            self?.openForm(.newBoard)
-        }]
-    }
-
-    var tools: [PanelButton] {
-        guard !items.isEmpty else { return [] }
-        var tools: [PanelButton] = []
-        if !several, let item = items.first {
-            if item.isTextual || item.isImage {
-                tools.append(PanelButton(id: "edit", title: "Edit", symbol: "pencil", key: "⌘E") { [weak self] in self?.actions.edit(item) })
-            }
-            tools.append(PanelButton(id: "rename", title: "Rename", symbol: "character.cursor.ibeam", key: "⌘R") { [weak self] in self?.actions.rename(item) })
-        }
-        let images = items.filter(\.isImage)
-        if settings.floatEnabled, !images.isEmpty {
-            tools.append(PanelButton(id: "float", title: "Float", symbol: "pip", key: settings.floatImageKey?.display) { [weak self] in self?.actions.float(images) })
-        }
-        if settings.notesEnabled, items.contains(where: \.isTextual) {
-            tools.append(PanelButton(id: "note", title: "Note", symbol: "note.text") { [weak self] in self.map { $0.actions.note($0.items) } })
-        }
-        let stacked = items.allSatisfy { store.stack.contains($0.id) }
-        if settings.stackEnabled { tools.append(PanelButton(id: "stack", title: stacked ? "Unstack" : "Stack", symbol: "square.stack.3d.up", on: stacked) { [weak self] in
             guard let self else { return }
-            self.items.forEach { stacked ? self.store.removeFromStack($0) : self.store.addToStack($0) }
-            self.actions.close()
-        }) }
-        tools.append(PanelButton(id: "delete", title: "Delete", symbol: "trash", key: "⌘⌫", color: TimerWidget.alert) { [weak self] in
-            self.map { $0.actions.delete($0.items) }
-        })
-        return tools
+            // The shelf's frame has no form of its own for it.
+            if self.selectedText == nil { self.actions.openSettings() } else { self.openForm(.newPrompt) }
+        }
     }
 
     var setupButtons: [PanelButton] {
@@ -357,11 +292,10 @@ final class CardPanelModel: ObservableObject {
     var rows: [[PanelButton]] {
         let rows: [[PanelButton]]
         switch screen {
-        case .home: rows = [tiles, showsAI ? (canAsk ? chips : setupButtons) : [], languages, boards, tools]
         case .more:
-            rows = canAsk ? Self.paired(asks) + [prompts + [newPrompt]] : [setupButtons]
-        case .edit: rows = canAsk ? Self.paired(edits) + [editLanguages] : [setupButtons]
-        case .newPrompt, .newBoard, .style: rows = []
+            rows = canAsk ? Self.inThrees(sheetAsks) + [[extraAsk].compactMap { $0 } + prompts + [newPrompt]] : [setupButtons]
+        case .edit: rows = canAsk ? Self.inThrees(edits) + [editLanguages] : [setupButtons]
+        case .newPrompt, .style: rows = []
         }
         return rows.filter { !$0.isEmpty }
     }
@@ -379,23 +313,17 @@ final class CardPanelModel: ObservableObject {
     func back() -> Bool {
         // What was typed in a form is there when it's opened again, and what was typed before it is back.
         keepDraft()
-        // The same field is on the first screen: its words stay.
-        if isForm { field = before } else if screen != .more || selectedText != nil { field = "" }
+        field = isForm ? before : ""
         before = ""
         switch screen {
-        case .home: return false
-        case .more:
-            guard selectedText == nil else { return false }
-            show(.home)
-        case .edit: return false
+        case .more, .edit: return false
         case .style: show(.edit)
         case .newPrompt: show(.more)
-        case .newBoard: show(.home)
         }
         return true
     }
 
-    private var isForm: Bool { [.style, .newPrompt, .newBoard].contains(screen) }
+    private var isForm: Bool { [.style, .newPrompt].contains(screen) }
     /// What was typed in the forms that were left without saving.
     private var drafts: [Screen: [String]] = [:]
     /// What was in the field when a form took its place.
@@ -429,9 +357,9 @@ final class CardPanelModel: ObservableObject {
         if x != 0 { focus.highlighted = rows[row][min(max(column + x, 0), rows[row].count - 1)].id }
         if y != 0 {
             let next = rows[min(max(row + y, 0), rows.count - 1)]
-            // Rows differ in length: the button nearest in place, not in number.
-            let place = Double(column) / Double(max(rows[row].count - 1, 1))
-            focus.highlighted = next[Int((place * Double(next.count - 1)).rounded())].id
+            // Under or over it; beside the wide one, by where they end.
+            let isWide = screen == .edit && Self.isLeadWide(edits) && [row, row + y].contains(0) && next.count + rows[row].count == 5
+            focus.highlighted = next[isWide ? (y > 0 ? column * 2 : column / 2) : min(column, next.count - 1)].id
         }
     }
 
@@ -446,11 +374,8 @@ final class CardPanelModel: ObservableObject {
     func submit() {
         let text = field.trimmingCharacters(in: .whitespacesAndNewlines)
         switch screen {
-        case .home, .more:
-            guard !text.isEmpty else {
-                if screen == .more { likelyAsk?.perform() }
-                return
-            }
+        case .more:
+            guard !text.isEmpty else { return likelyAsk?.perform() ?? () }
             ask(text, text)
         case .edit: change(text.isEmpty ? usualEdit : .custom(text))
         case .style:
@@ -465,12 +390,6 @@ final class CardPanelModel: ObservableObject {
             settings.aiPrompts.append(AIPrompt(name: text, text: prompt))
             closeForm()
             show(.more)
-        case .newBoard:
-            guard !text.isEmpty else { return }
-            let board = store.createPinboard(name: text, colorIndex: store.pinboards.count)
-            items.forEach { store.setPinboard($0, board) }
-            closeForm()
-            show(.home)
         }
     }
 
@@ -493,7 +412,7 @@ final class CardPanelModel: ObservableObject {
             return actions.answer(AnswerRequest(items: selectedPage.map { [$0] } ?? items, text: selectedPage == nil ? selectedText : nil, title: titled(action.title),
                                                 request: action.request(language: language, subject: subject, note: note), action: action, note: note, language: language))
         }
-        if action == .translate { return actions.translate(items, selectedText, guessTarget(), true) }
+        if action == .translate { return actions.translate(items, selectedText, guessTarget()) }
         // A picture's words aren't counted before it's read.
         let length = selectedPage != nil ? nil : selectedText?.count ?? (items.contains { $0.isImage || $0.page != nil } ? nil : items.reduce(0) { $0 + ($1.text?.count ?? 0) })
         actions.answer(AnswerRequest(items: selectedPage.map { [$0] } ?? items, text: selectedPage == nil ? selectedText : nil, title: titled(action.title),
@@ -517,14 +436,8 @@ final class CardPanelModel: ObservableObject {
         actions.answer(AnswerRequest(items: selectedPage.map { [$0] } ?? items, text: selectedPage == nil ? selectedText : nil, title: title, request: request))
     }
 
-    func translate(into language: String) {
-        // A picture keeps its look: the translation is drawn where the text is.
-        if !several, let item = items.first, item.isImage { return actions.translateImage(item, language) }
-        actions.translate(items, selectedText, language, false)
-    }
-
     /// The first language of the list the text isn't in.
-    private func guessTarget() -> String {
+    func guessTarget() -> String {
         let text = selectedText ?? items.lazy.compactMap(\.translatableText).first ?? ""
         return Translator.target(for: Translator.detectLanguage(text), priority: settings.translationTargets)
     }

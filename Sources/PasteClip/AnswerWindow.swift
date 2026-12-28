@@ -21,7 +21,7 @@ final class AnswerWindows {
     init(access: AIAccess) {
         self.access = access
         history = AnswerHistory(access: access)
-        history.isShown = { [weak self] model in self?.windows.contains { $0.desk.current === model } == true }
+        history.isShown = { [weak self] model in self.map { $0.shows(model) || $0.isInShelf(model) } ?? false }
         // Turned off, nothing is sent any more, from an open window either.
         aiOff = access.settings.$aiEnabled.dropFirst().filter { !$0 }.receive(on: DispatchQueue.main).sink { [weak self] _ in
             self?.windows.forEach { $0.close() }
@@ -34,17 +34,23 @@ final class AnswerWindows {
     /// Conversations are written now. Call before quitting.
     func flush() { history.flush() }
 
-    /// Asks, or goes back to the conversation if the same was asked before and answered by the same model.
-    func show(_ request: AnswerRequest) {
+    /// Whether the shelf's frame has a chat, for one of its clips.
+    var isInShelf: (AnswerModel) -> Bool = { _ in false }
+    func shows(_ model: AnswerModel) -> Bool { windows.contains { $0.desk.current === model } }
+
+    /// Asks, or goes back to the conversation if the same was asked before and answered by the same model. In no window yet.
+    func answer(_ request: AnswerRequest) -> AnswerModel {
         access.refresh()
         if let known = history.all.first(where: { !$0.isFromBefore && $0.request.key == request.key && ($0.source == access.provider || request.action == .readText) && ($0.working || !$0.answer.isEmpty) }) {
-            return open(known)
+            return known
         }
         let model = AnswerModel(request, access: access, history: history)
         history.use(model)
         model.start()
-        open(model)
+        return model
     }
+
+    func show(_ request: AnswerRequest) { open(answer(request)) }
 
     /// The window as it is, if there's one; else a new chat, with the earlier ones beside it.
     func open() {
@@ -98,7 +104,7 @@ final class AnswerWindows {
         blank = nil
     }
 
-    private func open(_ model: AnswerModel) {
+    func open(_ model: AnswerModel) {
         if let window = windows.first(where: { $0.desk.current === model }) ?? windows.first(where: { !$0.desk.pinned }) { return window.show(model) }
         let window = AnswerWindow(model, history: history, access: access)
         window.desk.paste = { [weak self, weak window] text in
@@ -114,7 +120,7 @@ final class AnswerWindows {
             self.windows.removeAll { $0 === window }
             // Closed, nothing more goes out or is paid for: only what another window shows goes on.
             // One not in the list yet may have a question waiting for its picture.
-            for model in self.history.all + [shown, self.blank].compactMap({ $0 }) where !self.windows.contains(where: { $0.desk.current === model }) { model.stop() }
+            for model in self.history.all + [shown, self.blank].compactMap({ $0 }) where !self.shows(model) && (model === shown || !self.isInShelf(model)) { model.stop() }
         }
         // Clear of the pinned ones already there.
         window.open(offset: CGFloat(windows.count) * 28)
@@ -241,8 +247,8 @@ private final class AnswerPanel: NSPanel {
 }
 
 final class AnswerWindow {
-    static let defaultSize = NSSize(width: 780, height: 460)
-    static let minSize = NSSize(width: 620, height: 340)
+    static let defaultSize = NSSize(width: 820, height: 490)
+    static let minSize = NSSize(width: 620, height: 380)
 
     let desk: AnswerDesk
     private var model: AnswerModel { desk.current }
@@ -398,6 +404,10 @@ final class AnswerWindow {
         // One press, one step: held, Esc stopped the answer, took the question back, dropped it and closed the window.
         if event.keyCode == 53, event.isARepeat { return true }
 
+        if flags == [.command, .control], chars == "s" {
+            toggleList()
+            return true
+        }
         if flags == [.command, .shift], chars == "p" {
             desk.togglePin(model)
             return true
@@ -505,7 +515,10 @@ final class AnswerWindow {
                 pasteIn()
                 return true
             case "f":
-                if desk.isSearching { desk.endSearch() } else { desk.isSearching = true }
+                if desk.isSearching { desk.endSearch() } else {
+                    access.settings.aiShowsChats = true
+                    desk.isSearching = true
+                }
                 return true
             // With nothing typed to take back, the chat just removed, or what a changed question replaced.
             case "z" where !model.hasQuestion && !model.typesEdit && (model.undoClear() || desk.undoRemove() || model.undoEdit()): return true
@@ -532,6 +545,12 @@ final class AnswerWindow {
             field.currentEditor()?.selectedRange = NSRange(location: (field.stringValue as NSString).length, length: 0)
         }
         return false
+    }
+
+    /// The list of chats comes or goes, and stays so the next time.
+    private func toggleList() {
+        if desk.isSearching { desk.endSearch() }
+        access.settings.aiShowsChats.toggle()
     }
 
     private static func textSize(for chars: String, from size: AITextSize) -> AITextSize? {
@@ -578,16 +597,25 @@ final class AnswerReader: ObservableObject {
 /// The window: the conversations on the left, the picked one beside them.
 struct AnswerDeskView: View {
     @ObservedObject var desk: AnswerDesk
+    @ObservedObject var settings: AppSettings
     let access: AIAccess
     let tone: GlowTone
     let reader: AnswerReader
 
+    init(desk: AnswerDesk, access: AIAccess, tone: GlowTone, reader: AnswerReader) {
+        (self.desk, self.access, self.tone, self.reader) = (desk, access, tone, reader)
+        settings = access.settings
+    }
+
     var body: some View {
         HStack(spacing: 0) {
-            AnswerList(desk: desk, history: desk.history).frame(width: 200)
-            Rectangle().fill(Color.primary.opacity(0.09)).frame(width: 1)
+            // As it was left, also the last time.
+            if settings.aiShowsChats {
+                AnswerList(desk: desk, history: desk.history).frame(width: 200)
+                Rectangle().fill(Color.primary.opacity(0.09)).frame(width: 1)
+            }
             // Each has its own place in its text.
-            AnswerView(desk: desk, model: desk.current, access: access, settings: access.settings, reader: reader).id(desk.current.id)
+            AnswerView(desk: desk, model: desk.current, access: access, settings: settings, reader: reader).id(desk.current.id)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         // Moved by any empty space, as the translation panel is.
@@ -774,7 +802,7 @@ struct AnswerView: View {
 
     var body: some View {
         VStack(spacing: 8) {
-            AnswerHeader(desk: desk, model: model, access: access, settings: settings)
+            AnswerHeader(desk: desk, model: model, settings: settings)
             // Over the answer it's told by the question itself.
             if !model.isChat, model.asksConsent { AnswerSource(request: model.request, line: model.subjectLine, store: access.store) }
             if model.asksConsent {
@@ -857,47 +885,57 @@ struct AnswerView: View {
 
     private var footer: some View {
         VStack(alignment: .leading, spacing: 10) {
-            if let refusal = model.refusal {
-                Label(refusal, systemImage: "exclamationmark.circle").font(.system(size: 12)).foregroundStyle(.quiet).padding(.leading, 8)
-            } else if model.goesWhenReady {
-                Text("Goes out as soon as what’s over it is read. Type on to hold it back.").font(.system(size: 12)).foregroundStyle(.quiet).padding(.leading, 8).frame(height: 28)
+            // What is done with the answer stays right over the field, however long the answer is.
+            if !model.isNew {
+                // What is asked next at the left, what is taken away at the right, over the arrow that sends.
+                HStack(spacing: 4) {
+                    if notice == nil, !model.pageMissing { suggestions }
+                    Spacer(minLength: 8)
+                    QuietButton(symbol: "arrow.clockwise", help: "Ask again") { model.askAgain() }.disabled(model.working)
+                    AnswerButtons(desk: desk, model: model)
+                }
+            }
+            if let notice {
+                Label(notice, systemImage: model.refusal == nil ? "clock" : "exclamationmark.circle").font(.system(size: 12)).foregroundStyle(.quiet).padding(.leading, 8)
             } else if model.pageMissing {
                 // In the place of the questions, which can't be asked of it.
                 HStack(spacing: 6) {
                     SuggestionChip(title: "Try Again") { model.readAgain() }
                     SuggestionChip(title: "Open in Browser") { model.missingPages.forEach { NSWorkspace.shared.open($0) } }
                 }
-            } else if model.offersAsks {
-                // In a narrow window the last ones give way.
-                ViewThatFits(in: .horizontal) {
-                    suggestions(model.suggestions)
-                    suggestions(model.suggestions.dropLast())
+            } else if model.isNew {
+                if model.offersAsks { suggestions } else if model.tellsOfAboutYou {
+                    AboutYouLine { desk.openAboutYou() } close: { settings.aboutYouSeen = true }
                 }
-                .disabled(!model.canSuggest)
-            } else if model.tellsOfAboutYou {
-                AboutYouLine { desk.openAboutYou() } close: { settings.aboutYouSeen = true }
             }
-            // The buttons stay on the last line as the field grows upwards.
-            HStack(alignment: .bottom, spacing: 6) {
-                field
-                    .overlay(alignment: .top) {
-                        // Its bottom edge just over the field.
-                        ZStack {
-                            if let prompts = model.prompts { PromptList(model: model, prompts: prompts) { desk.openSettings() }.transition(.opacity) }
-                        }
-                        .fixedSize(horizontal: false, vertical: true)
-                        .alignmentGuide(.top) { $0[.bottom] + 8 }
+            field
+                .overlay(alignment: .top) {
+                    // Its bottom edge just over the field.
+                    ZStack {
+                        if let prompts = model.prompts { PromptList(model: model, prompts: prompts) { desk.openSettings() }.transition(.opacity) }
                     }
-                    .animation(.easeOut(duration: 0.12), value: model.prompts == nil)
-                    .onChange(of: model.field) { if model.promptIndex != 0, model.field.count < 2 || model.prompts.map({ model.promptIndex >= $0.count }) == true { model.promptIndex = 0 } }
-                AnswerButtons(desk: desk, model: model, focus: reader.focus)
-            }
+                    .fixedSize(horizontal: false, vertical: true)
+                    .alignmentGuide(.top) { $0[.bottom] + 8 }
+                }
+                .animation(.easeOut(duration: 0.12), value: model.prompts == nil)
+                .onChange(of: model.field) { if model.promptIndex != 0, model.field.count < 2 || model.prompts.map({ model.promptIndex >= $0.count }) == true { model.promptIndex = 0 } }
         }
     }
 
-    private func suggestions(_ all: [AISuggestion]) -> some View {
+    private var notice: String? { model.refusal ?? (model.goesWhenReady ? "Goes out as soon as what’s over it is read. Type on to hold it back." : nil) }
+
+    /// In a narrow window the last ones give way.
+    private var suggestions: some View {
+        let all = model.suggestions
+        return ViewThatFits(in: .horizontal) {
+            ForEach(Array((0...min(all.count, 6)).reversed()), id: \.self) { suggestions(all.prefix($0)) }
+        }
+        .disabled(!model.canSuggest)
+    }
+
+    private func suggestions(_ all: ArraySlice<AISuggestion>) -> some View {
         HStack(spacing: 6) {
-            ForEach(all, id: \.title) { suggestion in SuggestionChip(title: suggestion.title) { model.ask(suggestion) } }
+            ForEach(Array(all), id: \.title) { suggestion in SuggestionChip(title: suggestion.title) { model.ask(suggestion) } }
         }
         .fixedSize()
     }
@@ -929,7 +967,7 @@ struct AnswerView: View {
             }
             line
         }
-        .padding(.leading, 7).padding(.trailing, 5)
+        .padding(.leading, 7).padding(.trailing, 6).padding(.bottom, 1)
         .background(shape.fill(Color.field))
         .aiRim(shape, glow: typing ? 0.38 : 0)
         .animation(.easeOut(duration: 0.18), value: typing)
@@ -937,9 +975,9 @@ struct AnswerView: View {
         .onTapGesture { typing = true }
     }
 
+    /// What is typed, and under it what goes along, who answers, and what sends it.
     private var line: some View {
-        HStack(alignment: .bottom, spacing: 6) {
-            AttachMenu(model: model, store: access.store, prompts: settings.aiPrompts, returned: desk.focusField).frame(height: 34).disabled(!access.canAsk)
+        VStack(alignment: .leading, spacing: 0) {
             TextField("", text: $model.field, axis: .vertical)
                 .textFieldStyle(.plain).tint(.brand).lineLimit(1...5).focused($typing)
                 .prompt(prompt, showing: model.field.isEmpty)
@@ -947,19 +985,24 @@ struct AnswerView: View {
                 .disabled(!access.canAsk)
                 // In a low window the answer gives way, not the lines being typed.
                 .fixedSize(horizontal: false, vertical: true)
-                // One line stays as high as the buttons beside it, whatever the size of the words.
-                .padding(.vertical, max(5, 9 - (scale - 1) * 8))
-            // One place for both, so nothing moves: stops an answer, sends what's typed.
-            let stops = model.working && isBlank
-            Button { stops ? model.stop() : model.submit() } label: {
-                Image(systemName: stops ? "stop.fill" : "arrow.up").font(.system(size: stops ? 9 : 11, weight: .bold)).foregroundStyle(!stops && isBlank ? Color.brandFill : .white)
-                    .frame(width: 24, height: 24).background(Circle().fill(Color.brandFill.opacity(!stops && isBlank ? 0.2 : 1)))
+                .padding(.horizontal, 7).padding(.top, 11).padding(.bottom, 5)
+            HStack(spacing: 4) {
+                AttachMenu(model: model, store: access.store, prompts: settings.aiPrompts, returned: desk.focusField).disabled(!access.canAsk)
+                AIChooser(access: access, settings: settings, title: model.source, insteadOf: model.standsInFor, quiet: true, changed: { model.providerChanged() },
+                          about: (model.knowsYou, { model.setKnowsYou($0) }, { desk.openAboutYou() }), openSettings: { desk.openSettings() })
+                Spacer(minLength: 0)
+                // One place for both, so nothing moves: stops an answer, sends what's typed.
+                let stops = model.working && isBlank
+                Button { stops ? model.stop() : model.submit() } label: {
+                    Image(systemName: stops ? "stop.fill" : "arrow.up").font(.system(size: stops ? 9 : 11, weight: .bold)).foregroundStyle(!stops && isBlank ? Color.brandFill : .white)
+                        .frame(width: 24, height: 24).background(Circle().fill(Color.brandFill.opacity(!stops && isBlank ? 0.2 : 1)))
+                }
+                // With nothing to send the arrow is orange on a wash: white, it was lost on a white field.
+                .buttonStyle(.plain).focusable(false).disabled(!stops && isBlank)
+                .help(stops ? "Stop (Esc)" : model.working ? "Ask after this answer (Return)" : "Ask (Return, ⇧Return for a new line)")
+                .accessibilityLabel(stops ? "Stop" : "Ask")
             }
-            // With nothing to send the arrow is orange on a wash: white, it was lost on a white field.
-            .buttonStyle(.plain).focusable(false).disabled(!stops && isBlank)
-            .help(stops ? "Stop (Esc)" : model.working ? "Ask after this answer (Return)" : "Ask (Return, ⇧Return for a new line)")
-            .accessibilityLabel(stops ? "Stop" : "Ask")
-            .frame(height: 34)
+            .frame(height: 32)
         }
     }
 }
@@ -986,21 +1029,25 @@ private struct AboutYouLine: View {
 private struct AnswerHeader: View {
     @ObservedObject var desk: AnswerDesk
     @ObservedObject var model: AnswerModel
-    let access: AIAccess
-    let settings: AppSettings
+    @ObservedObject var settings: AppSettings
 
     var body: some View {
-        HStack(spacing: 6) {
-            Text(model.title).font(.system(size: 14, weight: .semibold)).lineLimit(1).allowsHitTesting(false)
-                // In line with the text under it.
-                .padding(.leading, 8)
+        HStack(spacing: 4) {
+            // In the window's corner, where it is with the list too.
+            if !settings.aiShowsChats { QuietButton(symbol: "xmark", help: "Close (Esc)") { desk.close() } }
+            QuietButton(symbol: "sidebar.left", help: settings.aiShowsChats ? "Hide the chats (⌃⌘S)" : "Show the chats (⌃⌘S)") {
+                if desk.isSearching { desk.endSearch() }
+                settings.aiShowsChats.toggle()
+            }
+            if !settings.aiShowsChats { QuietButton(symbol: "square.and.pencil", help: "New chat (⌘N)") { desk.newChat() } }
+            Text(model.title).font(.system(size: 14, weight: .semibold)).lineLimit(1).allowsHitTesting(false).padding(.leading, 4)
             Spacer(minLength: 8)
-            AIChooser(access: access, settings: settings, title: model.source, insteadOf: model.standsInFor, changed: { model.providerChanged() },
-                      about: (model.knowsYou, { model.setKnowsYou($0) }, { desk.openAboutYou() }), openSettings: { desk.openSettings() })
             QuietButton(symbol: desk.pinned ? "pin.fill" : "pin", help: desk.pinned ? "Unpin (⌘P)" : "Keep on screen after pasting (⌘P)", on: desk.pinned) {
                 desk.pinned.toggle()
             }
         }
+        // Its symbols in line with the text under them.
+        .padding(.leading, settings.aiShowsChats ? 1 : -4)
         .frame(height: 28)
     }
 }
@@ -1103,11 +1150,10 @@ private struct ResizeEdges: NSViewRepresentable {
 private struct AnswerButtons: View {
     let desk: AnswerDesk
     @ObservedObject var model: AnswerModel
-    @ObservedObject var focus: PanelFocus
 
     var body: some View {
         Group {
-            PanelBarButton(title: "Copy", key: focus.showsKeys ? "C" : nil, help: "Copy the answer and keep it as a clip (⌘C)") { desk.copyAnswer() }
+            PanelBarButton(title: "Copy", key: "⌘C", showsKey: true, help: "Copy the answer and keep it as a clip (⌘C)") { desk.copyAnswer() }
                 .modifier(TellsCopied(mark: desk.copied))
             PanelBarButton(title: "Paste", key: "⌘↩", prominent: true, help: "Paste into the app (⌘Return, ⇧⌘Return without formatting)") { desk.pasteAnswer() }
         }
@@ -1276,7 +1322,7 @@ private struct AnswerThread: View {
                 SlowAnswer(live: model.live, model: model)
             }
         } else if last, let failure = model.failure {
-            failed(failure)
+            AnswerFailed(message: failure, model: model)
         } else if turn.answer.isEmpty {
             HStack(spacing: 10) {
                 Text("Stopped.").font(.system(size: 13)).foregroundStyle(.quiet)
@@ -1318,8 +1364,14 @@ private struct AnswerThread: View {
             if following.value, abs(y - place.value.offset) > 0.5 { position.value.scrollTo(y: y) }
         }
     }
+}
 
-    private func failed(_ message: String) -> some View {
+/// Why there's no answer, and the ways on.
+struct AnswerFailed: View {
+    let message: String
+    @ObservedObject var model: AnswerModel
+
+    var body: some View {
         VStack(alignment: .leading, spacing: 9) {
             Label(message, systemImage: "exclamationmark.circle").font(.system(size: 13)).foregroundStyle(.quiet)
                 .fixedSize(horizontal: false, vertical: true)
@@ -1546,7 +1598,7 @@ private struct PickedButton<Label: View>: View {
 }
 
 /// Said when a service keeps the user waiting, with a way out.
-private struct SlowAnswer: View {
+struct SlowAnswer: View {
     @ObservedObject var live: AnswerText
     let model: AnswerModel
 
@@ -1569,8 +1621,8 @@ private struct SlowAnswer: View {
     }
 }
 
-/// A finished answer, with what can be done with it on a quiet line below: always for the last one,
-/// under the pointer for those before. Its room is always there, so nothing moves.
+/// A finished answer. What can be done with the last one is over the field; each can be copied by itself, under the
+/// pointer. The room for that is always there, so nothing moves.
 private struct AnswerDone: View {
     let turn: AnswerModel.Turn
     let last: Bool
@@ -1593,13 +1645,14 @@ private struct AnswerDone: View {
                 AnswerWords(text: turn.answer, markdown: model.isMarkdown(turn), scale: scale) { model.copy($0) }.equatable()
             }
             HStack(spacing: 0) {
-                if last || hovering.value {
+                if hovering.value {
                     QuietButton(symbol: copied.value ? "checkmark" : "doc.on.doc", help: "Copy this answer") {
                         model.copy(model.copyable(turn))
                         copied.value = true
                         DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { copied.value = false }
                     }
-                    if last { QuietButton(symbol: "arrow.clockwise", help: "Ask again") { model.askAgain() } }
+                }
+                if last || hovering.value {
                     if turn.isCut == true {
                         Text(turn.brokeOff.map { "Cut off: \($0) stopped answering" } ?? "Cut off by the service before its end").font(.system(size: 11.5)).foregroundStyle(.quiet).padding(.leading, 4)
                     }
@@ -1616,7 +1669,7 @@ private struct AnswerDone: View {
     }
 }
 
-private struct LiveAnswer: View {
+struct LiveAnswer: View {
     @ObservedObject var live: AnswerText
     let markdown: Bool
     let scale: Double

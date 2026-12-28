@@ -179,23 +179,47 @@ def sales(x, y, s=1):
         out += box(14 + i * 26, 82 - high, 16, high, 3, colour) + text(22 + i * 26, 92, day, 7, SOFT, 500, "middle")
     return f'<g transform="translate({x} {y}) scale({s})">{out}</g>'
 
-CARD_W, CARD_H = 124, 133
+CARD_W, CARD_H = 158, 74
+APPS = {"text": ("Notes", "#f2b63c"), "hello": ("Mail", "#2d8cf0"), "image": ("Screenshot", "#4a90e2"), "link": ("Safari", "#2d8cf0"), "colour": ("Design", "#e2574c"), "code": ("Editor", "#5b6cff")}
+WORDS = {"text": ["Picnic list", "1. Bread and cheese", "2. Lemonade", "3. A blanket", "4. The big umbrella"], "hello": ["See you at the lake", "on Sunday, around ten!"], "link": ["Lake weather", "weather.example"], "code": ["let boats = 4", "let seats = boats * 3"]}
 
-def card(kind, x, y, tools=False):
-    """A card of the shelf at 0.565 of its size."""
-    app, colour = {"text": ("Notes", "#f2b63c"), "hello": ("Mail", "#2d8cf0"), "image": ("Screenshot", "#4a90e2"), "link": ("Safari", "#2d8cf0"), "colour": ("Design", "#e2574c")}[kind]
+def card(kind, x, y, marked=False):
+    """A card of the shelf at about half its size."""
+    app, colour = APPS[kind]
     on = kind == "colour"
-    out = f'<g filter="url(#low)">{box(0, 0, CARD_W, CARD_H, 11.500, "#5b6cff" if on else "#fff")}</g>'
-    if kind == "image": out += box(0, 0, CARD_W, CARD_H, 11.500, "#f3f3f5") + sales(9, 31, .7)
-    if on: out += box(7, 6, 25 + len(app) * 5.300, 16, 8, "#fff", 'fill-opacity=".85"')
-    out += f'<circle cx="15" cy="14" r="5" fill="{colour}"/>' + text(24, 17.500, app, 9, INK, 650)
-    lines = {"text": ["Picnic list", "1. Bread and cheese", "2. Lemonade", "3. A blanket"], "hello": ["See you at the", "lake on Sunday,", "around ten!"], "link": ["Lake weather", "weather.example"]}.get(kind, [])
-    for i, line in enumerate(lines): out += text(10, 39 + i * 14, line, 10, SOFT if kind == "link" and i else INK, 600 if kind == "link" and not i else 400)
-    if on: out += text(10, 112, "#5B6CFF", 13, "#fff", 700)
-    else: out += text(10, CARD_H - 10, {"text": "54 characters", "hello": "41 characters", "link": "", "image": "1200 × 784"}[kind], 8, SOFT, 500)
-    if tools:
-        out += f'<g filter="url(#low)"><circle cx="{CARD_W - 33}" cy="{CARD_H - 14}" r="8.500" fill="#fff"/><circle cx="{CARD_W - 14}" cy="{CARD_H - 14}" r="8.500" fill="#fff" stroke="#eb7449"/></g>' + icon("bubble", CARD_W - 33, CARD_H - 14, 9.500, SOFT, 1) + star(CARD_W - 14, CARD_H - 14, 9)
+    out = f'<g filter="url(#low)">{box(0, 0, CARD_W, CARD_H, 8, "#5b6cff" if on else "#fff")}</g><circle cx="12" cy="11.500" r="4.200" fill="{"#fff" if on else colour}"/>' + text(20, 14.500, app, 8.500, "#fff" if on else INK, 650)
+    if marked: out += star(CARD_W - 12, 11.500, 7)
+    if kind == "image": out += f'<svg y="18" width="{CARD_W}" height="{CARD_H - 18}" viewBox="0 0 150 98" preserveAspectRatio="xMidYMid slice"><g>{sales(0, 0)}</g></svg>' + box(.3, .3, CARD_W - .6, CARD_H - .6, 8, "none", f'stroke="{INK}" stroke-opacity=".12"')
+    elif on: out += text(9, 65, "#5B6CFF", 11, "#fff", 700)
+    else:
+        for i, line in enumerate(WORDS[kind][:4]): out += text(9, 28 + i * 11.500, line, 8.500, SOFT if kind == "link" and i else INK, 600 if kind == "link" and not i else 400)
     return f'<g transform="translate({x} {y})">{out}</g>'
+
+def chip(x, y, name, wide): return raised(x, y, wide, 19, 9.500) + text(x + wide / 2, y + 12.700, name, 7.200, INK, 550, "middle")
+
+def actions(x, y, w, nexts=(), hint="Ask AI…"):
+    """The one row under the clip, from edge to edge: Paste, the field for AI, and what is asked most."""
+    wide = 45 if w < 300 else 62
+    room = w - 50 - 5 - len(nexts) * (wide + 5)
+    out = box(x, y, 50, 19, 9.500, "#4a4a50") + text(x + 25, y + 13, "Paste ↩", 8.500, "#fff", 650, "middle") + field(x + 55, y, room, 19) + star(x + 66, y + 9.500, 8) + text(x + 74, y + 12.700, hint, 8, FAINT)
+    for i, name in enumerate(nexts): out += chip(x + 55 + room + 5 + i * (wide + 5), y, name, wide)
+    return out
+
+def frame(kind, x, y, w=226, h=172, nexts=("Summarize", "Translate"), body=None, third="pencil", row=True, sides=None):
+    """The frame of the shelf with the chosen clip; its buttons are at the bottom, whatever its size."""
+    app, colour = APPS[kind]
+    out = f'<g filter="url(#low)">{box(x, y, w, h, 10, "#fff")}</g><circle cx="{x + 15}" cy="{y + 14}" r="5" fill="{colour}"/>' + text(x + 24, y + 17.500, app, 8.300 if sides else 9.500, INK, 650)
+    for i, mark in enumerate(("copy", third)): out += icon(mark, x + w - 60 + i * 15, y + 14, 9, SOFT, .9)
+    out += text(x + w - 30, y + 15.500, "···", 9, SOFT, 700, "middle") + f'<path d="M{x + w - 18} {y + 13.500}v-3h3M{x + w - 10} {y + 14.500}v3h-3" fill="none" stroke="{SOFT}" stroke-width=".9"/>'
+    if sides: out += shade(x + 77, y + 6.500, 80, 15, 7.500, .07) + raised(x + 106, y + 8, 33, 12, 6) + "".join(text(x + at, y + 16.500, name, 6.300, INK if at == 122.500 else SOFT, 600, "middle") for at, name in ((91.500, "Original"), (122.500, sides), (148, "Both")))
+    if body is not None: out += body
+    elif kind == "image":
+        size = min((h - 62) / 98, (w - 16) / 150)
+        out += sales(x + w / 2 - 75 * size, y + 27 + (h - 62 - 98 * size) / 2, size)
+    else:
+        for i, line in enumerate(WORDS[kind]):
+            if 38 + i * 13.500 < h - 30: out += text(x + 11, y + 38 + i * 13.500, line, 10, INK)
+    return out + (actions(x + 7, y + h - 26, w - 14, nexts) if row else "")
 
 def shelf_bar(x, y):
     out = box(x, y, 112, 23, 11.500, "#fff", 'fill-opacity=".9" stroke="#ee6a38" stroke-width="1"') + star(x + 15, y + 11.500, 11) + text(x + 25, y + 15.500, "Ask AI", 10.500, INK, 650)
@@ -207,7 +231,7 @@ def shelf_bar(x, y):
     for i, mark in enumerate(("plus", "moon")): out += icon(mark, x + 660 + i * 27, y + 11.500, 10.500, INK, 1.200)
     return out
 
-def ring(x=0, y=0): return box(x - 3, y - 3, CARD_W + 6, CARD_H + 6, 14, "none", f'stroke="{BLUE}" stroke-width="1.400"')
+def ring(x=0, y=0): return box(x - 2.500, y - 2.500, CARD_W + 5, CARD_H + 5, 10, "none", f'stroke="{BLUE}" stroke-width="1.400"')
 
 def area(s, x, y, w, h, start, end, dark=.36):
     """Dragging over a part of the screen: all of it is dimmed, less where it was dragged over."""
@@ -217,66 +241,47 @@ def area(s, x, y, w, h, start, end, dark=.36):
 
 # -- scenes ------------------------------------------------------------------------------------------------
 
+GRID = [(252 + (i % 3) * 164, 240 + (i // 3) * 80) for i in range(6)]
+KINDS = ["text", "link", "image", "hello", "colour", "code"]
+
 def shelf():
-    s = Scene("shelf", 760, 420, 13, 4.4, "The shelf",
-              "Control V opens the shelf over a message. The arrow keys move along the cards, Space shows a large preview, typing finds a clip, and Return pastes it into the message.")
-    s.add(window(170, 58, 420, 146, "New message"), text(190, 106, "To:  Mai", 12, SOFT), text(190, 127, "Subject:  Sunday", 12, SOFT), f'<path d="M190 139h380" stroke="{INK}" stroke-opacity=".08"/>')
-    s.add(s.show(0, 9.2, box(190, 150, 1.5, 15, 0, BLUE)), s.show(9.4, 12.6, text(190, 163, "See you at the lake on Sunday, around ten!", 13)))
-    kinds, left, step, top = ["text", "link", "image", "hello", "colour"], 44, 139, 259
-    panel = glass(12, 212, 736, 200, 22) + shelf_bar(26, 224) + text(0, 0, "TODAY", 7.5, SOFT, 600, "middle", f'letter-spacing="1" transform="translate(30 {top + 66}) rotate(-90)"')
-    panel += s.show(0, 6.4, text(264, 239.5, "Search", 10.5, FAINT), .1) + s.typed(6.5, 7.4, 264, 239.5, "lake", 10.5)
-    for i, kind in enumerate(kinds):
-        spot = card(kind, left + i * step, top)
-        if kind == "hello": spot = s.animate([(0, {"x": 0}), (7.0, {"x": 0}), (7.25, {"x": -step * 3})], card(kind, left + i * step, top))
-        elif kind == "link": spot = s.animate([(0, {"x": 0}), (7.0, {"x": 0})], spot)
-        else: spot = s.animate([(0, {"opacity": 1}), (6.9, {"opacity": 1}), (7.05, {"opacity": 0}), (10.4, {"opacity": 0}), (10.5, {"opacity": 1})], spot)
-        panel += spot
-    moves = [(0, 0), (2.2, 0), (2.35, 1), (2.9, 1), (3.05, 2), (7.0, 2), (7.05, 0)]
-    tools = f'<g transform="translate(0 0)">{ring()}<g filter="url(#low)"><circle cx="{CARD_W - 33}" cy="{CARD_H - 14}" r="8.5" fill="#fff"/><circle cx="{CARD_W - 14}" cy="{CARD_H - 14}" r="8.5" fill="#fff" stroke="#eb7449"/></g>{icon("bubble", CARD_W - 33, CARD_H - 14, 9.5, SOFT, 1)}{star(CARD_W - 14, CARD_H - 14, 9)}</g>'
-    panel += s.animate([(t, {"x": left + i * step, "y": top}) for t, i in moves], tools)
+    s = Scene("shelf", 760, 420, 13, 4.8, "The shelf",
+              "Control V opens the shelf over a message. The arrow keys move along the cards, and the frame beside them shows the chosen clip. Space makes it larger, typing finds a clip, and Return pastes it into the message.")
+    s.add(window(330, 40, 400, 146, "New message"), text(350, 88, "To:  Mai", 12, SOFT), text(350, 109, "Subject:  Sunday", 12, SOFT), f'<path d="M350 121h360" stroke="{INK}" stroke-opacity=".08"/>')
+    s.add(s.show(0, 9.2, box(350, 132, 1.5, 15, 0, BLUE)), s.show(9.4, 12.6, text(350, 145, "See you at the lake on Sunday, around ten!", 13)))
+    panel = glass(12, 180, 736, 232, 22) + shelf_bar(22, 190) + s.show(0, 6.4, text(260, 205.5, "Search", 10.5, FAINT), .1) + s.typed(6.5, 7.4, 260, 205.5, "lake", 10.5) + text(253, 232, "TODAY", 7.5, SOFT, 600, extra='letter-spacing="1"')
+    for (x, y), kind in zip(GRID, KINDS):
+        if kind == "hello": panel += s.animate([(0, {"x": 0, "y": 0}), (7.0, {"x": 0, "y": 0}), (7.05, {"x": GRID[1][0] - x, "y": GRID[1][1] - y})], card(kind, x, y))
+        elif kind == "link": panel += s.animate([(0, {"x": 0}), (7.0, {"x": 0}), (7.05, {"x": GRID[0][0] - x})], card(kind, x, y))
+        else: panel += s.animate([(0, {"opacity": 1}), (6.9, {"opacity": 1}), (7.0, {"opacity": 0}), (10.4, {"opacity": 0}), (10.5, {"opacity": 1})], card(kind, x, y))
+    panel += s.animate([(t, {"x": GRID[i][0], "y": GRID[i][1]}) for t, i in ((0, 0), (2.2, 0), (2.3, 1), (2.9, 1), (3.0, 2), (7.0, 2), (7.05, 0), (8.2, 0), (8.3, 1))], ring())
+    for kind, start, end, nexts in (("text", 0, 2.25, ("Summarize", "Translate")), ("link", 2.25, 2.95, ("Summarize", "Key points")), ("image", 2.95, 7.0, ("Translate", "Describe")), ("link", 7.0, 8.25, ("Summarize", "Key points")), ("hello", 8.25, 13, ("Reply", "Translate"))): panel += s.show(start, end, frame(kind, 20, 232, nexts=nexts), .05)
+    panel += s.show(3.8, 6.2, '<g filter="url(#low)">' + box(20, 84, 380, 320, 12, "#fff") + "</g>" + frame("image", 20, 84, 380, 320, nexts=("Translate", "Describe", "Read the text")), .14)
     s.add(s.show(1.2, 9.0, panel))
-    s.add(s.show(3.8, 5.9, paper(286, 54, 200, 152, 18) + sales(303, 66, 1.11) + text(386, 193, "Screenshot · 1200 × 784", 10, SOFT, 400, "middle")))
     s.keys(.6, ["⌃V"], "Open the shelf", 1.9); s.keys(2.1, ["→"], "Move along the cards", 3.4)
-    s.keys(3.6, ["Space"], "Look closer", 5.9); s.keys(6.3, ["l a k e"], "Just type to search", 8.1); s.keys(8.6, ["↩"], "Paste it where you were", 10.6)
+    s.keys(3.6, ["Space"], "Look closer", 5.9); s.keys(6.3, ["l a k e"], "Search", 8.0); s.keys(8.6, ["↩"], "Paste it where you were", 10.6)
     s.write()
 
 def ask_ai():
-    s = Scene("ask-ai", 760, 460, 15, 10.5, "Ask AI about anything you copied",
-              "With a picture chosen in the shelf, Control Space opens a chat with it attached. A question is typed, and the answer comes with a table that can be pasted.")
-    left, step, top = 44, 139, 299
-    s.add(s.show(0, 1.8, window(170, 70, 420, 160, "Notes") + text(190, 126, "This week at the ice cream stand", 14, INK, 650) + "".join(box(190, 144 + i * 18, w, 8, 4, "#e4e2ea") for i, w in enumerate((330, 280, 190)))))
-    panel = glass(12, 252, 736, 200, 22) + shelf_bar(26, 264) + text(264, 279.5, "Search", 10.5, FAINT) + text(0, 0, "TODAY", 7.5, SOFT, 600, "middle", f'letter-spacing="1" transform="translate(30 {top + 66}) rotate(-90)"')
-    for i, kind in enumerate(["image", "text", "link", "hello", "colour"]): panel += card(kind, left + i * step, top, tools=i == 0)
-    s.add(s.show(0, 1.8, panel + ring(left, top)))
-    # The window in its own points, 780 × 460.
-    win = paper(0, 0, 780, 460, 24) + f'<path d="M200 0v460" stroke="{INK}" stroke-opacity=".09"/>'
-    win += icon("close", 23, 28, 10, SOFT, 1.6) + text(40, 32, "Chats", 11.5, SOFT, 650) + icon("search", 151, 28, 12, SOFT) + icon("new", 178, 28, 12, SOFT)
-    win += text(19, 59, "Pinned", 10.5, FAINT, 500) + text(19, 84, "Packing list", 12.5) + icon("pin", 180, 80, 9, SOFT, 1.2)
-    win += s.show(0, 5.0, text(19, 115, "Today", 10.5, FAINT, 500) + text(19, 140, "A birthday poem", 12.5), .1)
-    win += s.show(5.1, 14.5, text(19, 115, "Today", 10.5, FAINT, 500) + raised(10, 121, 180, 30, 10) + text(19, 140, "Which day was slow…", 12.5, INK, 650) + text(19, 172, "A birthday poem", 12.5), .1)
-    win += raised(645, 15, 88, 26, 13) + text(682, 32, "Gemini", 11.5, SOFT, 600, "middle") + icon("down", 716, 28.5, 9, SOFT) + icon("pin", 753, 28, 13, SOFT)
-    title = lambda words: text(223, 33, words, 14, INK, 650)
-    ask = "Which day was slow, and what next?"
-    start = title("New chat") + star(490, 128, 24) + text(490, 172, "Ask anything", 15.5, INK, 650, "middle") + text(490, 192, "Paste a picture or text with ⌘V, drop a file, or start from a recent clip.", 12, SOFT, 400, "middle")
-    for i, (at, words, wide) in enumerate(((215, "Describe", 77), (298, "Read the text", 104), (408, "Translate", 80), (494, "Summarize", 91), (591, "Explain", 67))): start += outlined(at, 318, words, wide)
-    start += field(215, 356, 386, 89, 17) + sales(226, 364, .47) + icon("plus", 234, 429, 12, SOFT) + f'<circle cx="585" cy="428" r="12" fill="#eb7449"/>' + icon("up", 585, 428, 11, "#fff", 1.7)
-    start += text(638, 433, "Copy", 13, INK, 650, "middle", 'fill-opacity=".25"') + shade(675, 412, 91, 34, 17, .1) + text(704, 433.5, "Paste", 13, "#fff", 650, "middle")
-    start += s.show(0, 3.0, text(252, 433, "Ask about it, or press Return", 13, FAINT), .1) + s.typed(3.1, 4.8, 252, 433, ask, 13, width=232)
-    win += s.show(0, 5.0, start, .1)
-    talk = title("Which day was slow, and what next?") + sales(607, 54, 1.0) + box(520, 160, 237, 27, 13.5, INK, 'fill-opacity=".08"') + text(638.5, 178, ask, 12.5, INK, 550, "middle")
-    talk += field(215, 412, 386, 33) + icon("plus", 234, 428.5, 12, SOFT) + text(252, 433, "Ask a follow-up…", 13, FAINT) + f'<circle cx="585" cy="428.5" r="12" fill="#eb7449" fill-opacity=".3"/>' + icon("up", 585, 428.5, 11, "#fff", 1.7)
-    talk += text(638, 433, "Copy", 13, INK, 650, "middle") + filled(675, 411, 91, 34, "Paste", "⌘↩")
-    for i, wide in enumerate((330, 270, 190)): talk += s.show(5.4, 6.8, box(223, 206 + i * 19, wide, 10, 5, "#eb7449", 'fill-opacity=".3"'), .15)
-    talk += s.show(7.0, 14.5, f'<text x="223" y="214" font-size="14" fill="{INK}"><tspan font-weight="700">Wednesday</tspan> was the slow day. For next week:</text>')
-    talk += s.show(7.6, 14.5, box(223, 228, 420, 106, 10, "#fff", f'fill-opacity=".55" stroke="{INK}" stroke-opacity=".1"') + "".join(text(x, 248, w, 11.5, SOFT, 650) for x, w in ((237, "Day"), (307, "Idea"), (545, "Who"))))
-    for i, row in enumerate((("Wed", "Two scoops for the price of one", "Mai"), ("Thu", "Open an hour later", "Leo"), ("Fri", "Bring a second freezer", "Mai"))):
-        yy = 272 + i * 25
-        talk += s.show(8.0 + i * .45, 14.5, f'<path d="M223 {yy - 16}h420" stroke="{INK}" stroke-opacity=".08"/>' + "".join(text(x, yy, w, 12.5) for x, w in zip((237, 307, 545), row)), .2)
-    talk += s.show(9.6, 14.5, icon("copy", 230, 351, 13, SOFT) + icon("again", 256, 351, 13, SOFT) + outlined(215, 373, "Shorter", 70) + outlined(292, 373, "More detail", 92))
-    win += s.show(5.05, 14.5, talk, .1)
-    win += s.show(5.1, 6.9, box(0, 0, 780, 460, 24, "none", 'stroke="#eb7449" stroke-width="3"'))
-    s.add(s.show(1.9, 14.4, f'<g transform="translate(52 60) scale(.841)">{win}</g>'))
-    s.keys(.8, ["⌃Space"], "Ask AI about the card", 2.7); s.keys(4.9, ["↩"], "Send", 6.1); s.keys(11.3, ["⌘↩"], "Paste the answer, table and all", 14.2)
+    s = Scene("ask-ai", 760, 420, 14, 8.6, "Ask AI about anything you copied",
+              "With a picture chosen in the shelf, A puts the cursor in the field for AI, over a list of what can be asked. A question is typed, the answer appears in the place of the clip, and Return pastes it into a note.")
+    note = "Wednesday was slow. Two scoops for one next week?"
+    s.add(window(330, 40, 400, 146, "Notes"), text(350, 92, "This week at the ice cream stand", 14, INK, 650), s.show(0, 11.0, box(350, 112, 1.5, 15, 0, BLUE)), s.show(11.2, 13.7, text(350, 125, note, 13)))
+    panel = glass(12, 180, 736, 232, 22) + shelf_bar(22, 190) + text(260, 205.5, "Search", 10.5, FAINT) + text(253, 232, "TODAY", 7.5, SOFT, 600, extra='letter-spacing="1"')
+    order = ["image", "text", "link", "hello", "colour", "code"]
+    for (x, y), kind in zip(GRID, order): panel += card(kind, x, y)
+    panel += s.show(6.2, 14, star(GRID[0][0] + CARD_W - 12, GRID[0][1] + 11.5, 7)) + ring(*GRID[0])
+    # Asked for, the field has the row to itself, under the list.
+    panel += s.show(0, 1.9, frame("image", 20, 232, nexts=("Translate", "Describe")), .05) + s.show(1.9, 5.6, frame("image", 20, 232, row=False) + field(27, 378, 212, 19) + star(38, 387.5, 8), .05)
+    names = ["Read the text", "Translate", "Describe", "Summarize", "Explain", "Table"]
+    asks = '<g filter="url(#low)">' + box(24, 318, 218, 54, 9, "#fff") + "</g>" + f'<path d="M30 345h206M97 324v16M170 324v16M97 350v16M170 350v16" stroke="{INK}" stroke-opacity=".1"/>'
+    for i, name in enumerate(names): asks += text(30 + (i % 3) * 73, 335 + (i // 3) * 26, name, 7.6, INK, 550) + shade(84 + (i % 3) * 71, 327.5 + (i // 3) * 26, 9.5, 10, 3, .07) + text(88.8 + (i % 3) * 71, 335 + (i // 3) * 26, str(i + 1), 6.8, SOFT, 600, "middle")
+    panel += s.show(1.9, 3.0, asks, .12) + s.typed(3.0, 4.7, 47, 390.7, "Slow day, and an idea?", 8, width=88)
+    wait = "".join(s.show(5.7, 6.6, box(31, 264 + i * 14, wide, 7, 3.5, "#eb7449", 'fill-opacity=".3"'), .12) for i, wide in enumerate((170, 140, 90)))
+    said = s.show(6.7, 14, f'<text x="31" y="271" font-size="10.500" fill="{INK}"><tspan font-weight="700">Wednesday</tspan> was slow.</text>', .15) + s.show(7.3, 14, text(31, 287, "Two scoops for one next week?", 10.5), .15)
+    panel += s.show(5.6, 14, frame("image", 20, 232, nexts=("Shorter", "In detail"), body="", third="bubble", sides="Answer"), .05) + wait + said
+    s.add(s.show(.3, 10.8, panel))
+    s.keys(1.7, ["A"], "Ask AI, or press a number", 3.3); s.keys(4.9, ["↩"], "Send", 6.1); s.keys(9.3, ["↩"], "Paste the answer", 11.6)
     s.write()
 
 def translate():
