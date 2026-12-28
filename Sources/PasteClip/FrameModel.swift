@@ -38,7 +38,9 @@ final class FrameModel: ObservableObject {
     let draft = EditDraft()
 
     /// Where the frame and its list are, in the shelf's window from its top left; for clicks beside them.
-    var place = CGRect.zero, listPlace = CGRect.zero
+    var place = CGRect.zero { didSet { if place != oldValue { onMoved() } } }
+    var listPlace = CGRect.zero
+    var onMoved: () -> Void = {}
 
     /// Sent just before what it shows is swapped for something else, which then fades in all at once.
     let changes = PassthroughSubject<Void, Never>()

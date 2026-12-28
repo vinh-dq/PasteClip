@@ -71,6 +71,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         translation.openSettings = { [weak self] in self?.settingsWindow.show(.ai) }
         answers.paste = { [weak self] answer in self?.paste(answer) }
         // Clips picked while the AI window was in use go into it, not into the app behind it.
+        shelf.preparePinches()
+        floatingImages.preparePinches()
+        shelf.onPinchElsewhere = { [weak self] in self?.floatingImages.pinch($0, at: $1) }
         shelf.receiver = { [weak self] in self?.answers.active }
         shelf.onOpenChats = { [weak self] in self?.answers.open(about: $0) }
         textPanel.model.actions.openChats = { [weak self] in

@@ -127,11 +127,25 @@ final class Walkthrough {
     /// keys, and that is what once kept every pinch from it.
     private func live() {
         part = "live"
+        shelf.show(); pump(0.5)
         defer {
             ShelfController.pointer = { NSEvent.mouseLocation }
             NSApp.deactivate(); shelf.hide(); pump(0.2)
             print("Walkthrough: \(passed) passed, \(failed.count) failed")
         }
+        if CommandLine.arguments.contains("scroll") { return scrollAtOnce() }
+        var opens: [Double] = [], closes: [Double] = [], wrong = 0
+        for n in 0..<24 {
+            let began = CACurrentMediaTime(), wanted = !shelf.isVisible
+            shelf.toggle(); pump(0); CATransaction.flush()
+            let took = (CACurrentMediaTime() - began) * 1000
+            if wanted { opens.append(took) } else { closes.append(took) }
+            if shelf.isVisible != wanted { wrong += 1 }
+            pump([0.25, 0.09, 0.05][n / 8])
+        }
+        pump(0.4)
+        print("fast presses: opens", opens.map { Int($0) }, "closes", closes.map { Int($0) }, "ms")
+        check("each press of the shortcut opens or closes it (\(wrong) wrong)", wrong == 0 && shelf.isVisible && shelf.panel.alphaValue == 1 && shelf.panel.isKeyWindow)
         choose("Poster"); pump(0.6)
         for front in [false, true] {
             if front { NSApp.activate(ignoringOtherApps: true); pump(0.4) }
@@ -143,6 +157,8 @@ final class Walkthrough {
                     guard let view = views(FramePicture.PictureScroll.self, in: shelf.frameHost).last else { return check("a picture", false) }
                     let spot = shelf.panel.convertPoint(toScreen: view.convert(NSPoint(x: view.bounds.midX, y: view.bounds.midY), to: nil))
                     ShelfController.pointer = { spot }
+                    let high = NSScreen.screens[0].frame.maxY
+                    ShelfController.triedPointer = { CGPoint(x: spot.x, y: high - spot.y) }
                     if large { view.toFit(); pump(0.5) }
                     let before = view.magnification
                     Self.gesture(0, phase: 1)?.post(tap: at); pump(0.03)
@@ -153,6 +169,78 @@ final class Walkthrough {
                 }
             }
         }
+    }
+
+    /// Scrolled from the very moment it opens, as fingers already moving do: what a trackpad sends, wheel and gesture both.
+    private func scrollAtOnce() {
+        part = "scroll at once"
+        shelf.hide(); pump(0.4)
+        let pictures = (0..<8).map { Renders.sample(CGSize(width: 2400, height: 1500 + $0 * 10), lines: ["Ticket \($0)"]) }
+        for n in 0..<400 { if n % 3 == 0 { store.addImage(pictures[n / 3 % 8], title: "Picture \(n)") } else { store.addText("Note \(n)\n" + String(repeating: "Water the plots by the gate. ", count: 1 + n % 60), title: "Note \(n)") } }
+        pump(2)
+        final class Watch { var last = CACurrentMediaTime(); var worst = 0.0; var on = true }
+        for round in 0..<6 {
+            let watch = Watch()
+            let timer = Timer(timeInterval: 0.002, repeats: true) { _ in let now = CACurrentMediaTime(); watch.worst = max(watch.worst, now - watch.last); watch.last = now }
+            RunLoop.main.add(timer, forMode: .common)
+            watch.last = CACurrentMediaTime()
+            let began = CACurrentMediaTime()
+            shelf.show()
+            let opened = (CACurrentMediaTime() - began) * 1000
+            let spot = NSPoint(x: shelf.panel.frame.width * 0.7, y: 160)
+            guard let grid = views(NSScrollView.self, in: shelf.panel.contentView).max(by: { ($0.documentView?.frame.height ?? 0) < ($1.documentView?.frame.height ?? 0) }) else { return check("a grid", false) }
+            let from = grid.contentView.bounds.minY
+            var movedAt = -1.0, inLoop = 0.0
+            for n in 0..<60 {
+                if let event = wheelEvent(-14, phase: n == 0 ? 1 : 2, at: spot) { event.postToPid(getpid()) }
+                if CommandLine.arguments.contains("gestures") { Self.gesture(0, phase: 0)?.post(tap: .cghidEventTap) }
+                let t = CACurrentMediaTime(); pump(0.008); inLoop = max(inLoop, CACurrentMediaTime() - t)
+                if movedAt < 0, grid.contentView.bounds.minY != from { movedAt = (CACurrentMediaTime() - began) * 1000 }
+            }
+            wheelEvent(0, phase: 4, at: spot)?.postToPid(getpid()); pump(0.1)
+            let far = grid.contentView.bounds.minY - from
+            timer.invalidate()
+            let closing = CACurrentMediaTime(); shelf.hide(); pump(0.3)
+            print("round \(round): show \(Int(opened)) ms, first moved after \(Int(movedAt)) ms, went \(Int(far)) pt, longest hold \(Int(watch.worst * 1000)) ms, longest step \(Int(inLoop * 1000)) ms, gone \(!shelf.panel.isVisible) after \(Int((CACurrentMediaTime() - closing) * 1000))")
+        }
+    }
+
+    private func wheelEvent(_ delta: Double, phase: Int64, at spot: NSPoint) -> CGEvent? {
+        typealias SetPlace = @convention(c) (CGEvent, CGPoint) -> Void
+        guard let event = CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 1, wheel1: Int32(delta), wheel2: 0, wheel3: 0),
+              let set = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "CGEventSetWindowLocation") else { return nil }
+        event.setIntegerValueField(.scrollWheelEventIsContinuous, value: 1)
+        event.setIntegerValueField(.scrollWheelEventScrollPhase, value: phase)
+        event.setIntegerValueField(CGEventField(rawValue: 51)!, value: Int64(shelf.panel.windowNumber))
+        unsafeBitCast(set, to: SetPlace.self)(event, CGPoint(x: spot.x, y: shelf.panel.frame.height - spot.y))
+        return event
+    }
+
+    private func toggleFast() {
+        part = "toggle"
+        let pictures = (0..<5).map { Renders.sample(CGSize(width: 1600, height: 1000 + $0 * 10), lines: ["Ticket \($0)"]) }
+        for n in 0..<400 {
+            if n % 3 == 0 { store.addImage(pictures[n / 3 % 5], title: "Picture \(n)") } else { store.addText("Note \(n)\n" + String(repeating: "Water the plots by the gate before nine. ", count: 1 + n % 30), title: n % 4 == 0 ? "Note \(n)" : nil) }
+        }
+        wait(1.5)
+        if shelf.isVisible { shelf.hide(); wait(0.4) }
+        for gap in [0.25, 0.09, 0.05, 0.02] {
+            var opens: [Double] = [], closes: [Double] = [], wrong = 0, wanted = shelf.isVisible
+            for _ in 0..<24 {
+                wanted.toggle()
+                let began = CACurrentMediaTime()
+                shelf.toggle(); RunLoop.main.run(until: Date()); CATransaction.flush()
+                let took = (CACurrentMediaTime() - began) * 1000
+                if wanted { opens.append(took) } else { closes.append(took) }
+                if shelf.isVisible != wanted { wrong += 1; wanted = shelf.isVisible }
+                wait(max(0.001, gap - took / 1000))
+            }
+            func say(_ all: [Double]) -> String { let s = all.sorted(); return String(format: "%.0f, longest %.0f ms", s[s.count / 2], s.last ?? 0) }
+            print("every \(Int(gap * 1000)) ms: \(wrong) of 24 presses did the wrong thing; opens \(say(opens)); closes \(say(closes))")
+            wait(0.4)
+            check("a press each \(Int(gap * 1000)) ms: open and closed in turn, and \(wanted ? "open" : "closed") at the end", wrong == 0 && shelf.panel.isVisible == wanted && (!wanted || shelf.panel.alphaValue == 1))
+        }
+        print("Walkthrough: \(passed) passed, \(failed.count) failed")
     }
 
     private func measureZoom() {
@@ -279,7 +367,9 @@ final class Walkthrough {
         } else { print("a trackpad's pinch couldn't be made: not tried") }
         if AXIsProcessTrusted(), !NSApp.isActive {
             var came: [CGFloat] = []
-            let watch = PinchWatch { came.append($0.magnification); return true }
+            let watch = PinchWatch { came.append($0.magnification) }
+            watch.pointer = { .zero }
+            watch.cover([CGRect(x: -1, y: -1, width: 2, height: 2)])
             watch.start()
             Self.gesture(0.01, phase: 1)?.post(tap: .cghidEventTap); wait(0.45)
             check("macOS hands on a pinch meant for the app in front (\(came))", came.count == 1)
@@ -309,8 +399,11 @@ final class Walkthrough {
         store.addText("The first one, copied last.", title: "First")
         for (i, name) in ["Work", "Home"].enumerated() { _ = store.createPinboard(name: name, colorIndex: i) }
         access = AIAccess(store: store, settings: settings, keys: APIKeys(directory: folder))
+        if CommandLine.arguments.contains("live") { ShelfController.triedPointer = { .zero } }
         ShelfController.isTried = !CommandLine.arguments.contains("live")
         shelf = ShelfController(store: store, settings: settings, access: access) { _ in }
+        shelf.preparePinches()
+        if CommandLine.arguments.contains("live") { wait(1.2) }
         let history = AnswerHistory(access: access)
         var asked: [AnswerRequest] = []
         frame.start = { [unowned self] request in
@@ -323,7 +416,18 @@ final class Walkthrough {
 
         // `walk zoom`: what each step of a zoom costs, and how evenly a wheel moves it.
         // `live walk`: the shelf as it really opens, with the keys, over the app in front. Only with nobody at the Mac.
-        if CommandLine.arguments.contains("live") { return live() }
+        // `walk toggle`: the shelf's shortcut pressed fast, over and over, with a long history.
+        if CommandLine.arguments.contains("toggle") { return toggleFast() }
+        if CommandLine.arguments.contains("live") {
+            // In the app's own loop, as it runs for real.
+            // Not from the main queue, which would then wait for this to end before it does anything else.
+            RunLoop.main.perform { [self] in
+                shelf.hide(); pump(0.5); live()
+                NSApp.stop(nil)
+                NSApp.postEvent(NSEvent.otherEvent(with: .applicationDefined, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: 0, context: nil, subtype: 0, data1: 0, data2: 0)!, atStart: true)
+            }
+            return NSApp.run()
+        }
         if CommandLine.arguments.contains("zoom") { return measureZoom() }
 
         // `walk fade`: pictures from the middle of each change, slowed down to be caught.
