@@ -22,7 +22,7 @@ final class Walkthrough {
     private func wait(_ seconds: TimeInterval = 0.06) { RunLoop.main.run(until: Date().addingTimeInterval(seconds)) }
 
     // Letters, digits and signs by the key they are on.
-    private static let codes: [String: UInt16] = ["a": 0, "s": 1, "f": 3, "c": 8, "e": 14, "r": 15, "y": 16, "1": 18, "2": 19, "3": 20, "n": 45, "z": 6, "i": 34,
+    private static let codes: [String: UInt16] = ["a": 0, "s": 1, "f": 3, "c": 8, "e": 14, "r": 15, "y": 16, "1": 18, "2": 19, "3": 20, "n": 45, "z": 6, "i": 34, "=": 24, "-": 27, "0": 29,
                                                   "return": 36, "tab": 48, "space": 49, "delete": 51, "esc": 53, "left": 123, "right": 124, "down": 125, "up": 126]
 
     private func press(_ key: String, _ held: NSEvent.ModifierFlags = []) {
@@ -107,6 +107,187 @@ final class Walkthrough {
     private var chosen: String? { state.selectedItem?.title }
     private var pasted: String? { board.string(forType: .string) }
 
+    /// What the trackpad sends for a pinch, which can't be made with public calls: a gesture (type 29) of the kind zoom (8).
+    static func gesture(_ much: Double, phase: Int64) -> CGEvent? {
+        guard let event = CGEvent(source: nil), let type = CGEventType(rawValue: 29) else { return nil }
+        event.type = type
+        event.setIntegerValueField(CGEventField(rawValue: 110)!, value: 8)
+        event.setDoubleValueField(CGEventField(rawValue: 113)!, value: much)
+        event.setIntegerValueField(CGEventField(rawValue: 132)!, value: phase)
+        return event
+    }
+
+    /// As the app itself waits: what macOS sent is handed out.
+    private func pump(_ seconds: TimeInterval) {
+        let end = Date().addingTimeInterval(seconds)
+        while let event = NSApp.nextEvent(matching: .any, until: end, inMode: .default, dequeue: true) { NSApp.sendEvent(event) }
+    }
+
+    /// Pinches sent through macOS as a trackpad's and a mouse app's are, with the shelf really open. Tried under the desktop, it never has the
+    /// keys, and that is what once kept every pinch from it.
+    private func live() {
+        part = "live"
+        defer {
+            ShelfController.pointer = { NSEvent.mouseLocation }
+            NSApp.deactivate(); shelf.hide(); pump(0.2)
+            print("Walkthrough: \(passed) passed, \(failed.count) failed")
+        }
+        choose("Poster"); pump(0.6)
+        for front in [false, true] {
+            if front { NSApp.activate(ignoringOtherApps: true); pump(0.4) }
+            let name = NSWorkspace.shared.frontmostApplication?.localizedName ?? "-"
+            print("in front: \(name), active: \(NSApp.isActive), has the keys: \(shelf.panel.isKeyWindow)")
+            for (way, at) in [("trackpad", CGEventTapLocation.cghidEventTap), ("mouse app", .cgSessionEventTap)] {
+                state.enlarge(false); pump(0.5)
+                for large in [false, true] {
+                    guard let view = views(FramePicture.PictureScroll.self, in: shelf.frameHost).last else { return check("a picture", false) }
+                    let spot = shelf.panel.convertPoint(toScreen: view.convert(NSPoint(x: view.bounds.midX, y: view.bounds.midY), to: nil))
+                    ShelfController.pointer = { spot }
+                    if large { view.toFit(); pump(0.5) }
+                    let before = view.magnification
+                    Self.gesture(0, phase: 1)?.post(tap: at); pump(0.03)
+                    for _ in 0..<5 { Self.gesture(0.05, phase: 2)?.post(tap: at); pump(0.03) }
+                    Self.gesture(0, phase: 4)?.post(tap: at); pump(0.4)
+                    if large { check("\(way), \(name) in front: zooms once (\(view.magnification / before))", abs(view.magnification / before - pow(1.05, 5)) < 0.01) }
+                    else { check("\(way), \(name) in front: the small frame is made large", state.enlarged) }
+                }
+            }
+        }
+    }
+
+    private func measureZoom() {
+        choose("Poster"); wait(0.5); state.enlarge(true); wait(0.8)
+        guard let view = views(FramePicture.PictureScroll.self, in: shelf.frameHost).last else { return print("no picture") }
+        let spot = view.convert(NSPoint(x: view.bounds.midX + 90, y: view.bounds.midY), to: nil)
+        for round in ["first", "again"] {
+            var took: [Double] = []
+            for n in 0..<120 {
+                let began = CACurrentMediaTime()
+                view.pinch(by: n < 60 ? 0.03 : -0.03, begins: n == 0, at: spot)
+                RunLoop.main.run(until: Date()); CATransaction.flush()
+                took.append((CACurrentMediaTime() - began) * 1000)
+                RunLoop.main.run(until: Date().addingTimeInterval(max(0, 0.0083 - (CACurrentMediaTime() - began))))
+            }
+            let sorted = took.sorted()
+            print("zoom \(round):", String(format: "median %.1f ms, 95%% %.1f, longest %.1f", sorted[60], sorted[114], sorted[119]), "slowest steps", took.enumerated().sorted { $0.element > $1.element }.prefix(5).map { "\($0.offset): \(Int($0.element))" })
+            wait(0.5)
+        }
+        view.toFit(); wait(0.5)
+        // How evenly it glides: its size at each frame while a wheel turns ten notches.
+        var sizes: [CGFloat] = []
+        for n in 0..<50 { if n % 5 == 0, n < 50 { view.wheel(by: 1, precise: false, at: spot) }; wait(0.016); sizes.append(view.magnification) }
+        let steps = zip(sizes.dropFirst(), sizes).map { ($0 / $1 - 1) * 100 }
+        print("wheel, % per 16 ms:", steps.map { String(format: "%.0f", $0) }.joined(separator: " "))
+    }
+
+    /// ⌘ and a wheel as macOS hands it to the shelf's window: made by the system's own call, for this process only.
+    private func wheel(_ delta: Double, precise: Bool = false, momentum: Int64 = 0, held: Bool = true, at spot: NSPoint) -> NSEvent? {
+        typealias SetPlace = @convention(c) (CGEvent, CGPoint) -> Void
+        guard let event = CGEvent(scrollWheelEvent2Source: nil, units: precise ? .pixel : .line, wheelCount: 1, wheel1: Int32(delta.rounded()), wheel2: 0, wheel3: 0),
+              let set = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "CGEventSetWindowLocation") else { return nil }
+        event.flags = held ? .maskCommand : []
+        event.setDoubleValueField(.scrollWheelEventFixedPtDeltaAxis1, value: delta)
+        if precise { event.setDoubleValueField(.scrollWheelEventPointDeltaAxis1, value: delta) }
+        event.setIntegerValueField(.scrollWheelEventMomentumPhase, value: momentum)
+        event.setIntegerValueField(CGEventField(rawValue: 51)!, value: Int64(shelf.panel.windowNumber))
+        unsafeBitCast(set, to: SetPlace.self)(event, CGPoint(x: spot.x, y: shelf.panel.frame.height - spot.y))
+        return NSEvent(cgEvent: event)
+    }
+
+    private func zoomPictures() {
+        part = "zoom"
+        if state.enlarged { state.enlarge(false) }
+        open(); choose("Poster"); frame.show(.original); wait(0.4)
+        let zoom = frame.zoom
+        var now: FramePicture.PictureScroll? { views(FramePicture.PictureScroll.self, in: shelf.frameHost).last }
+        func middle() -> NSPoint { now.map { $0.convert(NSPoint(x: $0.bounds.midX, y: $0.bounds.midY), to: nil) } ?? .zero }
+        /// The part of the picture at a point of the window.
+        func under(_ spot: NSPoint) -> NSPoint { now?.documentView?.convert(spot, from: nil) ?? .zero }
+
+        check("the picture is what lies under the pointer", shelf.picture(at: middle()) === now && now != nil)
+        now?.pinch(by: 0.03, begins: true, at: middle()); wait(0.2); check("a slight pinch leaves the small frame", !state.enlarged)
+        now?.pinch(by: 0.05, begins: false, at: middle()); wait(0.4); check("pinched open, it's made large", state.enlarged)
+        now?.pinch(by: 0.3, begins: false, at: middle()); wait(); check("and the same fingers go on zooming", !zoom.reading.value.fits)
+        now?.toFit(); wait(0.4)
+
+        let whole = now?.magnification ?? 0
+        var spot = middle(); spot.x += 120; spot.y += 60
+        var held = under(spot)
+        for n in 0..<12 { now?.pinch(by: 0.08, begins: n == 0, at: spot) }
+        wait(0.1)
+        check("a pinch zooms by as much (\(zoom.reading.value.percent)%)", abs((now?.magnification ?? 0) / whole - pow(1.08, 12)) < 0.02 && !zoom.reading.value.fits)
+        check("around the pointer", hypot(under(spot).x - held.x, under(spot).y - held.y) * (now?.magnification ?? 1) < 2)
+        check("all its pixels are read for it", zoom.sharp == frame.picturePath)
+        let size = now?.magnification ?? 0, place = under(middle())
+        // Its translation, stopped before anything is sent for it.
+        frame.translate(); wait(0.05)
+        if frame.showsMade { check("its translation is seen at the same size and place", abs((now?.magnification ?? 0) - size) < 0.001 && hypot(under(middle()).x - place.x, under(middle()).y - place.y) < 2) } else { print("no translation shown: not tried") }
+        _ = frame.stop(); frame.show(.original); wait(); check("and the picture again, going back", abs((now?.magnification ?? 0) - size) < 0.001 && hypot(under(middle()).x - place.x, under(middle()).y - place.y) < 2)
+        for n in 0..<80 { now?.pinch(by: 0.1, begins: n == 0, at: spot) }
+        wait(); check("six times at most (\(zoom.reading.value.percent)%)", abs((now?.magnification ?? 0) - 6) < 0.01)
+        for n in 0..<120 { now?.pinch(by: -0.1, begins: n == 0, at: spot) }
+        wait(); check("whole at least", zoom.reading.value.fits && abs((now?.magnification ?? 0) - whole) < 0.001)
+
+        press("=", .command); wait(0.45); check("⌘+ closer", abs((now?.magnification ?? 0) / whole - 1.4) < 0.01)
+        press("-", .command); wait(0.45); check("⌘− back", zoom.reading.value.fits)
+        press("=", .command); wait(0.45); press("=", .command); wait(0.45); press("0", .command); wait(0.45); check("⌘0 whole", zoom.reading.value.fits)
+
+        // A press looks closer at that place; the picture doesn't jump away from under the pointer.
+        let from = shelf.panel.frame.height
+        held = under(spot)
+        click(spot.x, from - spot.y); wait(0.45)
+        check("a press: its own size", zoom.reading.value.percent == 100 && !zoom.reading.value.fits)
+        check("at the place pressed", hypot(under(spot).x - held.x, under(spot).y - held.y) < 2)
+        click(spot.x, from - spot.y); wait(0.45); check("another press: whole", zoom.reading.value.fits)
+        now?.tapped(at: spot); wait(0.45); check("a tap with two fingers does the same", zoom.reading.value.percent == 100 && !zoom.reading.value.fits)
+        press("right"); wait(0.45); press("left"); wait(0.4); check("another picture, then this one: whole", zoom.reading.value.fits && state.enlarged && chosen == "Poster")
+        now?.pinch(by: 0.5, begins: true, at: spot); press("space"); wait(0.45); press("space"); wait(0.4); check("made small and large again: whole", zoom.reading.value.fits)
+
+        // ⌘ and a wheel, of every kind of mouse.
+        press("0", .command); wait(0.4)
+        func turn(_ much: Double, _ times: Int = 1, precise: Bool = false, momentum: Int64 = 0, at place: NSPoint? = nil) -> (taken: Bool, by: CGFloat) {
+            let before = now?.magnification ?? 1
+            var taken = true
+            for _ in 0..<times { taken = (wheel(much, precise: precise, momentum: momentum, at: place ?? spot).map(shelf.zooms) ?? false) && taken; wait(0.07) }
+            wait(0.35)
+            return (taken, (now?.magnification ?? 1) / before)
+        }
+        var turned = turn(0.1); check("one slow notch is seen (\(turned))", turned.taken && turned.by > 1.08)
+        turned = turn(-0.1); check("and back (\(turned))", turned.taken && turned.by < 0.93)
+        turned = turn(3, 5, precise: true); check("a smooth wheel (\(turned))", turned.taken && turned.by > 1.1)
+        turned = turn(3, 5, precise: true, momentum: 2); check("one whose app says it's gliding (\(turned))", turned.taken && turned.by > 1.1)
+        press("0", .command); wait(0.4)
+        let header = NSPoint(x: frame.place.minX + 120, y: shelf.panel.frame.height - frame.place.minY - 14)
+        turned = turn(1, at: header); check("with the pointer on the frame's header (\(turned))", turned.taken && turned.by > 1.08)
+        let buttons = NSPoint(x: frame.place.maxX - 60, y: shelf.panel.frame.height - frame.place.maxY + 26)
+        turned = turn(1, at: buttons); check("and on its buttons (\(turned))", turned.taken && turned.by > 1.08)
+        check("without ⌘ it scrolls", wheel(1, held: false, at: spot).map(shelf.zooms) == false)
+        state.enlarge(false); wait(0.4)
+        turned = turn(1, at: middle()); wait(0.2); check("in the small frame it makes that large", turned.taken && state.enlarged)
+        press("0", .command); wait(0.4)
+
+        // The way it comes from the trackpad. Kept from the app in front, so this can only be tried when macOS lets it.
+        if let event = Self.gesture(0.25, phase: 1), let read = NSEvent(cgEvent: event), read.type == .magnify {
+            check("a pinch of the trackpad is read as one", abs(read.magnification - 0.25) < 0.001 && read.phase.contains(.began))
+            // It lies under the desktop while it's tried. For this one moment it's where it always is, faintly: macOS passes over one nearly clear.
+            let level = shelf.panel.level
+            shelf.panel.alphaValue = 0.3; shelf.panel.level = .popUpMenu; shelf.panel.orderFrontRegardless(); wait(0.05)
+            let taken = shelf.pinched(read, at: shelf.panel.convertPoint(toScreen: spot)), zoomed = (now?.magnification ?? 0) / whole
+            shelf.panel.level = level; shelf.panel.orderFront(nil); shelf.panel.alphaValue = 1
+            check("and zooms the picture under the pointer (\(taken), \(zoomed))", taken && abs(zoomed - 1.25) < 0.01)
+            check("beside the shelf it's left to the app there", !shelf.pinched(read, at: NSPoint(x: -9000, y: -9000)))
+        } else { print("a trackpad's pinch couldn't be made: not tried") }
+        if AXIsProcessTrusted(), !NSApp.isActive {
+            var came: [CGFloat] = []
+            let watch = PinchWatch { came.append($0.magnification); return true }
+            watch.start()
+            Self.gesture(0.01, phase: 1)?.post(tap: .cghidEventTap); wait(0.45)
+            check("macOS hands on a pinch meant for the app in front (\(came))", came.count == 1)
+            watch.stop()
+        } else { print("no Accessibility permission here: a pinch through macOS not tried") }
+        press("esc"); press("esc")
+    }
+
     func run() {
         try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         let defaults = UserDefaults(suiteName: suite)!
@@ -128,7 +309,7 @@ final class Walkthrough {
         store.addText("The first one, copied last.", title: "First")
         for (i, name) in ["Work", "Home"].enumerated() { _ = store.createPinboard(name: name, colorIndex: i) }
         access = AIAccess(store: store, settings: settings, keys: APIKeys(directory: folder))
-        ShelfController.isTried = true
+        ShelfController.isTried = !CommandLine.arguments.contains("live")
         shelf = ShelfController(store: store, settings: settings, access: access) { _ in }
         let history = AnswerHistory(access: access)
         var asked: [AnswerRequest] = []
@@ -139,6 +320,11 @@ final class Walkthrough {
             return AnswerModel(SavedChat(id: UUID(), used: Date(), title: request.title, source: "Gemini", request: request, turns: [turn], pinned: nil, draft: nil), access: self.access, history: history)
         }
         open()
+
+        // `walk zoom`: what each step of a zoom costs, and how evenly a wheel moves it.
+        // `live walk`: the shelf as it really opens, with the keys, over the app in front. Only with nobody at the Mac.
+        if CommandLine.arguments.contains("live") { return live() }
+        if CommandLine.arguments.contains("zoom") { return measureZoom() }
 
         // `walk fade`: pictures from the middle of each change, slowed down to be caught.
         if CommandLine.arguments.contains("editing") {
@@ -198,7 +384,8 @@ final class Walkthrough {
         check("⌥Esc leaves it as it was", !state.editing && state.selectedItem?.text == saved)
         press("right"); check("arrows work again at once", chosen == "Clip 2")
         press("e", .command); wait(0.2); type("Z")
-        click(shelf.panel.frame.width - 120, shelf.panel.frame.height - 200); wait(0.15)
+        // Not the last column: with six of them, on a wide screen, that is this very card.
+        click(shelf.panel.frame.width - 450, shelf.panel.frame.height - 200); wait(0.15)
         check("a click on another card saves", !state.editing && store.items.contains { $0.title == "Clip 2" && $0.text?.contains("Z") == true })
         check("and chooses that card", chosen != "Clip 2")
 
@@ -268,6 +455,8 @@ final class Walkthrough {
         while frame.item.flatMap(frame.lines(of:))?.working == true, Date().timeIntervalSince(began) < 3 { wait(0.1) }
         let read = frame.item.flatMap(frame.lines(of:))
         if read?.working == true { print("macOS is still getting its text reader ready for this build: not tried") } else { check("its words are found where they are (\(read?.failure ?? "ok"), \(String(format: "%.1f", Date().timeIntervalSince(began))) s)", read?.reading?.blocks.isEmpty == false) }
+
+        zoomPictures()
 
         part = "asking, other ways"
         open(); choose("Clip 6"); let before = asked.count
