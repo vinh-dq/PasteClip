@@ -66,6 +66,44 @@ final class Walkthrough {
         wait(0.35)
     }
 
+    /// Every button of the list of all there is to ask, pressed with the mouse where it's drawn: of a text and of a picture, small and large.
+    /// `asked` is what was asked last.
+    private func pressAsks(atTop: Bool, asked: () -> String?) {
+        settings.shelfEdge = atTop ? .top : .bottom
+        settings.aiPrompts = [AIPrompt(name: "Shorter", text: "Make it shorter")]
+        for title in ["Clip 5", "Poster"] {
+            for large in [false, true] {
+                part = "list of \(title)\(large ? ", large" : "")\(atTop ? ", at the top" : "")"
+                open(); choose(title); state.enlarge(large); wait(0.3)
+                let rows = CardPanelModel.inThrees(frame.ask.sheetAsks)
+                /// Opened by a click in the field, as it mostly is; where it then begins.
+                func list() -> CGPoint {
+                    if frame.showsMade { frame.show(.original) }
+                    if frame.listShown { frame.closeList(); wait(0.15) }
+                    frame.openList(); wait(0.25)
+                    return CGPoint(x: frame.place.minX + 12, y: atTop ? frame.listPlace.minY : frame.place.maxY - 12 - 39 - frame.listPlace.height)
+                }
+                for (y, row) in rows.enumerated() {
+                    for (x, button) in row.enumerated() {
+                        let from = list()
+                        guard frame.listShown else { check("it opens for \(button.title)", false); continue }
+                        // Near the top of each button too, not only its middle.
+                        click(from.x + 5 + 135 * (CGFloat(x) + 0.5), from.y + 5 + 33 * CGFloat(y) + (x == 1 ? 5 : 16)); wait(0.1)
+                        let isTranslate = button.id == "ai-translate"
+                        check("a click on \(button.title) does it (\(asked() ?? "-"))", !frame.listShown && frame.showsMade && (isTranslate || asked() == button.title))
+                    }
+                }
+                let from = list(), sheet = ActionSheet.height(rows: rows.count)
+                click(from.x + 45, from.y + 5 + sheet + 38); wait(0.1)
+                check("a click on a prompt asks it (\(asked() ?? "-"))", asked() == "Shorter" && !frame.listShown)
+                _ = list()
+                click(shelf.panel.frame.width - 120, atTop ? 200 : shelf.panel.frame.height - 200); check("a click beside it closes it", !frame.listShown)
+            }
+        }
+        settings.shelfEdge = .bottom; settings.aiPrompts = []
+        open()
+    }
+
     private func choose(_ title: String) {
         if let i = state.visible.firstIndex(where: { $0.title == title }) { state.selection = i }
         wait(0.2)
@@ -438,6 +476,12 @@ final class Walkthrough {
             return done(nil)
         }
         if CommandLine.arguments.contains("scroll") { return scroll() }
+        // `asks walk`, `asks top walk`: only the list of all there is to ask, with the mouse.
+        if CommandLine.arguments.contains("asks") {
+            guard access.canAsk else { return done("AI isn't available on this Mac: nothing was tried") }
+            pressAsks(atTop: CommandLine.arguments.contains("top")) { asked.last?.title }
+            return done(nil)
+        }
         if CommandLine.arguments.contains("fade") {
             choose("Long"); shelf.frameHost.layer?.speed = 0.08
             for (name, key) in [("larger", "space"), ("smaller", "space"), ("list", "a")] {
@@ -581,6 +625,8 @@ final class Walkthrough {
         let rich = store.items.first { $0.title == "Rich" }?.text ?? ""
         check("made larger while it's changed, nothing written is lost (\(rich))", rich.contains("One ") && rich.contains("Two "))
         state.enlarge(false)
+
+        for atTop in [false, true] { pressAsks(atTop: atTop) { asked.last?.title } }
 
         part = "mouse"
         open()
