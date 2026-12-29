@@ -174,7 +174,7 @@ Skipped one? PasteClip offers it when you need it, or open **Settings → Genera
 - **Settings that show what they do**: the shelf, screenshots, translation, timers and notes each open with a short looping picture of the feature that follows your settings and shortcuts, and short choices sit side by side instead of in menus
 - **Privacy**: skips clips that password managers mark as private, and anything copied in apps you exclude
 - **Light or dark**: the sun / moon button at the top right of the shelf switches PasteClip between light and dark; Settings → General → Appearance goes back to following the system
-- **Settings**: paste into the front app or only copy, always plain text, history retention, translation (languages and their order, service, API keys), privacy options (screen sharing, link previews, passwords, temporary clips, ignored apps), shortcuts, sounds, launch at login
+- **Settings**: paste into the front app or only copy, always plain text, history retention, translation (languages and their order, service, API keys), privacy options (screen sharing, link previews (off unless you turn them on), passwords, temporary clips, ignored apps), shortcuts, sounds, launch at login
 
 See [docs/SPEC.md](docs/SPEC.md) for the full functional spec.
 

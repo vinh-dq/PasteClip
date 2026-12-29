@@ -1025,3 +1025,16 @@ private func copyFiles(_ names: [String], to pb: NSPasteboard, store: ClipStore)
     #expect(again.captureTextHotKey == nil && again.translateScreenHotKey == nil && again.screenshotHotKey == .captureArea && !again.retentionWasUnset)
     #expect(AppSettings(defaults: Scratch.defaults()).captureTextHotKey == .captureText)
 }
+
+@Test func aSaveThatFailsIsTriedAgain() throws {
+    let folder = Scratch.folder()
+    let store = ClipStore(directory: folder, pasteboard: Scratch.pasteboard())
+    let history = folder.appendingPathComponent("history.json")
+    // A folder in the file's place: writing it fails.
+    try FileManager.default.createDirectory(at: history.appendingPathComponent("in-the-way"), withIntermediateDirectories: true)
+    store.addText("Buy milk")
+    store.flush()
+    try FileManager.default.removeItem(at: history)
+    store.flush()
+    #expect(ClipStore(directory: folder, pasteboard: Scratch.pasteboard()).items.map(\.text) == ["Buy milk"])
+}

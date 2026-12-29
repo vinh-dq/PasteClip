@@ -524,7 +524,8 @@ public final class AppSettings: ObservableObject {
         pasteMode = PasteMode(rawValue: defaults.string(forKey: "pasteMode") ?? "") ?? .frontApp
         alwaysPlainText = defaults.bool(forKey: "alwaysPlainText")
         hideDuringScreenSharing = defaults.bool(forKey: "hideDuringScreenSharing")
-        linkPreviews = defaults.object(forKey: "linkPreviews") as? Bool ?? true
+        // Off until asked for: fetching a copied link visits it, and a one-time link may be used up by that.
+        linkPreviews = defaults.object(forKey: "linkPreviews") as? Bool ?? false
         skipConcealed = defaults.object(forKey: "skipConcealed") as? Bool ?? true
         skipTransient = defaults.object(forKey: "skipTransient") as? Bool ?? true
         textLanguages = defaults.stringArray(forKey: "textLanguages") ?? TextRecognizer.defaultLanguages

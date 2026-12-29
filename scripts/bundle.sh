@@ -20,14 +20,15 @@ cp Resources/Info.plist "$APP/Contents/Info.plist"
 cp Resources/AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"
 cp THIRD-PARTY.md "$APP/Contents/Resources/THIRD-PARTY.md"
 
+# The hardened runtime (--options runtime) keeps other programs from loading code into the app.
 if [ -n "$SIGN_IDENTITY" ]; then
     codesign --force --options runtime --timestamp -s "$SIGN_IDENTITY" "$APP"
 elif security find-identity -p codesigning | grep -q "PasteClip Local Signing"; then
     # Same identity on every build, so macOS keeps the Accessibility permission.
-    codesign --force --deep -s "PasteClip Local Signing" "$APP"
+    codesign --force --deep --options runtime -s "PasteClip Local Signing" "$APP"
 else
     echo "Note: signing ad hoc. macOS will ask for Accessibility again after each rebuild;"
     echo "      run ./scripts/make-signing-cert.sh once to avoid that."
-    codesign --force --deep -s - "$APP"
+    codesign --force --deep --options runtime -s - "$APP"
 fi
 echo "Built $APP"

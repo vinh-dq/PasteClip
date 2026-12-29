@@ -21,6 +21,8 @@ final class LinkPreviews {
 
     private var slots: [String: Slot] = [:]
     private var loading = Set<String>()
+    /// When a fetch failed, as while offline: asked again after a minute, not at every redraw.
+    private var failed: [String: Date] = [:]
 
     func preview(for link: String) -> Preview? { slots[link]?.preview }
 
@@ -33,21 +35,28 @@ final class LinkPreviews {
 
     /// Starts a fetch unless one already ran for this link.
     func load(_ link: String) {
-        guard preview(for: link) == nil, !loading.contains(link), let url = URL(string: link) else { return }
+        guard preview(for: link) == nil, !loading.contains(link), failed[link].map({ $0.timeIntervalSinceNow < -60 }) ?? true, let url = URL(string: link) else { return }
         loading.insert(link)
         let provider = LPMetadataProvider()
         provider.timeout = 10
         provider.startFetchingMetadata(for: url) { [weak self] metadata, _ in
-            let preview = Box(Preview(title: metadata?.title))
+            guard let metadata else {
+                DispatchQueue.main.async {
+                    self?.loading.remove(link)
+                    self?.failed[link] = Date()
+                }
+                return
+            }
+            let preview = Box(Preview(title: metadata.title))
             let group = DispatchGroup()
-            if let imageProvider = metadata?.imageProvider {
+            if let imageProvider = metadata.imageProvider {
                 group.enter()
                 imageProvider.loadObject(ofClass: NSImage.self) { image, _ in
                     preview.lock { $0.image = image as? NSImage }
                     group.leave()
                 }
             }
-            if let iconProvider = metadata?.iconProvider {
+            if let iconProvider = metadata.iconProvider {
                 group.enter()
                 iconProvider.loadObject(ofClass: NSImage.self) { image, _ in
                     preview.lock { $0.icon = image as? NSImage }

@@ -6,7 +6,13 @@
 set -e
 cd "$(dirname "$0")/.."
 VERSION=$(plutil -extract CFBundleShortVersionString raw Resources/Info.plist)
+./scripts/test.sh
 ./scripts/bundle.sh --universal
+# An installed PasteClip only takes an update signed like itself: an ad hoc build would be refused by all.
+codesign -dvv build/PasteClip.app 2>&1 | grep -qE "^Authority=(PasteClip Local Signing|Developer ID Application)" || {
+    echo "Not signed with the release certificate; nothing packaged." >&2
+    exit 1
+}
 
 rm -rf dist
 mkdir -p dist/dmg

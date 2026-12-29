@@ -148,9 +148,15 @@ public final class TimerStore: ObservableObject {
     public init(directory: URL) {
         fileURL = directory.appendingPathComponent("timers.json")
         try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        if let data = try? Data(contentsOf: fileURL), let saved = try? JSONDecoder().decode(Saved.self, from: data) {
-            tasks = saved.tasks
-            history = saved.history
+        if let data = try? Data(contentsOf: fileURL) {
+            if let saved = try? JSONDecoder().decode(Saved.self, from: data) {
+                tasks = saved.tasks
+                history = saved.history
+            } else {
+                // Kept aside, not written over by the next save.
+                let stamp = Int(Date().timeIntervalSince1970)
+                try? FileManager.default.copyItem(at: fileURL, to: directory.appendingPathComponent("timers-unreadable-\(stamp).json"))
+            }
         }
     }
 
@@ -237,7 +243,7 @@ public final class TimerStore: ObservableObject {
         let snapshot = Saved(tasks: tasks, history: history)
         let url = fileURL
         let job = {
-            if let data = try? JSONEncoder().encode(snapshot) { try? data.write(to: url, options: .atomic) }
+            do { try JSONEncoder().encode(snapshot).write(to: url, options: .atomic) } catch { NSLog("PasteClip: timers not saved: %@", error.localizedDescription) }
         }
         if sync { ioQueue.sync(execute: job) } else { ioQueue.async(execute: job) }
     }

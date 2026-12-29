@@ -125,3 +125,11 @@ private func tasks(_ minutes: [Int]) -> [TimerTask] {
     #expect(TimerMath.tone(progress: 0.2) == .red && TimerMath.tone(progress: 0) == .red)
     #expect(TimerMath.tone(progress: -1) == .red)
 }
+
+@Test func anUnreadableTimerFileIsKeptAside() throws {
+    let folder = Scratch.folder()
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    try Data("not timers".utf8).write(to: folder.appendingPathComponent("timers.json"))
+    _ = TimerStore(directory: folder)
+    #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path).contains { $0.hasPrefix("timers-unreadable-") })
+}

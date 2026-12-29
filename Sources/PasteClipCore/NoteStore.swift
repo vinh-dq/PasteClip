@@ -189,7 +189,7 @@ public final class NoteStore: ObservableObject {
         let snapshot = notes
         let url = fileURL
         let job = {
-            if let data = try? JSONEncoder().encode(snapshot) { try? data.write(to: url, options: .atomic) }
+            do { try JSONEncoder().encode(snapshot).write(to: url, options: .atomic) } catch { NSLog("PasteClip: notes not saved: %@", error.localizedDescription) }
         }
         if sync { ioQueue.sync(execute: job) } else { ioQueue.async(execute: job) }
     }

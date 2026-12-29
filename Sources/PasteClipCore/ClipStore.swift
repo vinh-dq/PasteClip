@@ -1038,12 +1038,13 @@ public final class ClipStore: ObservableObject {
     // Runs on ioQueue.
     private func writeUnsaved() {
         guard let (items, pinboards) = unsaved else { return }
-        unsaved = nil
-        if let data = try? JSONEncoder().encode(items) {
-            try? data.write(to: historyURL, options: .atomic)
-        }
-        if let data = try? JSONEncoder().encode(pinboards) {
-            try? data.write(to: pinboardsURL, options: .atomic)
+        do {
+            try JSONEncoder().encode(items).write(to: historyURL, options: .atomic)
+            try JSONEncoder().encode(pinboards).write(to: pinboardsURL, options: .atomic)
+            unsaved = nil
+        } catch {
+            // Kept, to be written by the next save or at quit.
+            NSLog("PasteClip: history not saved: %@", error.localizedDescription)
         }
     }
 }
