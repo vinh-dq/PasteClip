@@ -341,9 +341,12 @@ struct ClipFrameView: View {
         .frame(maxWidth: .infinity, alignment: .leading).frame(height: 32)
         .overlay(alignment: atTop ? .topLeading : .bottomLeading) {
             if !writes, frame.listShown, frame.asks, ask.field.isEmpty {
-                AskList(ask: ask, frame: frame).offset(y: atTop ? 39 : -39)
+                AskList(ask: ask, frame: frame)
+                    // Before the offset, which moves only what is drawn: after it, the place is 39 pt off, and a press on the buttons there
+                    // counted as one beside the list, which closed it before they could act.
                     .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { frame.listPlace = $0 }
                     .onDisappear { frame.listPlace = .zero }
+                    .offset(y: atTop ? 39 : -39)
             }
         }
     }
