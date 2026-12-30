@@ -503,7 +503,13 @@ struct TranslationPreview: View {
                 Text(Self.samples[target] ?? "").font(.system(size: 12.5)).lineLimit(1).padding(.top, 8)
                     .opacity(ramp(t, 0.42, 0.47) * (into.count > 1 ? 1 - shown(t, 0.67, 0.7) : 1))
                 Spacer(minLength: 0)
-                DemoAnswerBar(hint: "Change it, or ask about it…")
+                HStack(spacing: 3) {
+                    Spacer(minLength: 0)
+                    Image(systemName: "bubble.left").font(.system(size: 6.5, weight: .medium))
+                    Text("Chat").font(.system(size: 8, weight: .medium))
+                }
+                .foregroundStyle(.secondary).padding(.trailing, 4).padding(.bottom, 5)
+                DemoAnswerBar(hint: "Change it, or ask anything…")
             }
             .padding(12).frame(width: 292, height: 134, alignment: .topLeading).demoPaper(radius: 15)
             .offset(x: 272, y: 34).opacity(shown(t, 0.35, 0.94))

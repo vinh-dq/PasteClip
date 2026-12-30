@@ -61,3 +61,20 @@ import Testing
     #expect(AnswerBlock.all(in: "1. Run:\n   ```bash\n   ls\n     -l\n   ```", markdown: true).last == .code("ls\n  -l", language: "bash"))
     #expect(AnswerBlock.all(in: "```\n  a\nb\n```", markdown: true) == [.code("  a\nb", language: "")])
 }
+
+@Test func aTranslationIsLaidOutOnlyWhenTheModelDidIt() {
+    let list = "- Cups: 20\n- Lemons: 40", table = "| Thing | Number |\n|---|---|\n| Cups | 20 |"
+    #expect(AnswerBlock.isLaidOut(table, from: list) && AnswerBlock.isLaidOut("## Shopping\n" + list, from: list) && AnswerBlock.isLaidOut("**Cups:** 20", from: list))
+    #expect(AnswerBlock.isLaidOut("- [ ] Buy cups\n- [ ] Call Hoa", from: "Buy cups. Call Hoa.") && AnswerBlock.isLaidOut("See [the map](https://example.com)", from: "See the map"))
+    #expect(!AnswerBlock.isLaidOut("Thing,Number\nCups,20", from: list) && !AnswerBlock.isLaidOut("Hi all,\n- one dash", from: "Hi"))
+    // Signs the text came with are its own.
+    #expect(!AnswerBlock.isLaidOut(list, from: "• Cốc: 20\n• Chanh: 40") && !AnswerBlock.isLaidOut(table, from: "| A | B |\n|---|---|\n| c | d |"))
+    #expect(!AnswerBlock.isLaidOut("**Bold** move", from: "**Mutig**") && !AnswerBlock.isLaidOut("a | b\n---\nc", from: "x"))
+}
+
+@Test func aTableDrawnWithSignsIsATable() {
+    let drawn = "Here:\n+------+----+\n| Cups | 20 |\n+------+----+\n| Lemons | 40 |\n+------+----+\nDone"
+    #expect(AnswerBlock.all(in: drawn, markdown: true) == [.text("Here:"), .table([["Cups", "20"], ["Lemons", "40"]]), .text("Done")])
+    #expect(AnswerBlock.isLaidOut(drawn, from: "Cups 20"))
+    #expect(AnswerBlock.all(in: "+--+\nno table", markdown: true) == [.text("+--+\nno table")])
+}

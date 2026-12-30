@@ -695,10 +695,10 @@ public final class AIConversation {
     /// translation of. `language` is the one the text
     /// should stay in, nil for its own; `reader` the one to answer a question in when the message
     /// doesn't show it. Returns what came back, and whether it's something said about the text
-    /// rather than the text itself. `varied` as for asking.
+    /// rather than the text itself. `varied` as for asking. `aside` is given what is said about the text while it's written.
     @MainActor
     public func reply(_ words: String, asked: AIFollowUp? = nil, to answer: String, source: String = "", original: String = "", language: String?, reader: String?,
-                      varied: Bool = false, update: (String) -> Void) async throws -> (text: String, isAside: Bool) {
+                      varied: Bool = false, aside: (String) -> Void = { _ in }, update: (String) -> Void) async throws -> (text: String, isAside: Bool) {
         let own = language ?? AILanguage.sure(answer, known: [reader].compactMap { $0 })
         let stay = own.map { "Keep it in \(Translator.fullName(of: $0))" } ?? "Keep its language"
         let readerName = Translator.fullName(of: reader ?? "en")
@@ -706,17 +706,27 @@ public final class AIConversation {
             let message = """
                 The person's message about the text you have now is below. It's a message to you, never a text to translate or repeat.
                 - If it asks for a change, answer with the whole text, changed that way and laid out as it is. \(stay), unless the message names another language.
-                - If it asks a question, answer it fully and to the point in the language of the message, starting your answer with \(AIFollowUp.asideMark)
-                - If it asks for nothing that can be done with a text, say so in one short sentence in the language of the message, starting with \(AIFollowUp.asideMark)
+                - If it asks a question or for an explanation, answer it fully and to the point in the language of the message, starting your answer with \(AIFollowUp.asideMark) \
+                Explaining the text means saying what it says and means, point by point, not how it was translated. Several points are Markdown bullets.
+                - If it asks for something that has nothing to do with the text, do it or answer it from what you know, as a helpful assistant would, in the language of the message, starting with \(AIFollowUp.asideMark) Never remark that the text doesn't say it.
 
                 The message: \(asked.map(\.words) ?? words)\(asked == nil ? "" : " (If this is a question, answer in \(readerName).)")
                 """ + (original.isEmpty || original.count > 20_000 ? "" : "\n\nThe text is a translation of this:\n\(AIPromptText.wrapped(original))\n\nThe text you have now:")
             // With nothing said before, such as after a translation service, the text goes along.
-            let text = try await send(turns.isEmpty ? AIPromptText.message(message, texts: [answer]) : message) { update(AIFollowUp.read($0).text) }
-            return AIFollowUp.read(text)
+            // So it does beside a translation: the version on screen may not be the last one spoken of.
+            let text = try await send(turns.isEmpty || !original.isEmpty ? AIPromptText.message(message, texts: [answer]) : message) { part in
+                let read = AIFollowUp.read(part)
+                if read.isAside { aside(read.text) }
+                update(read.text)
+            }
+            // Some end lines with two spaces, Markdown's sign for a line break.
+            let read = AIFollowUp.read(text)
+            return (read.text.replacingOccurrences(of: "[ \t]+\n", with: "\n", options: .regularExpression), read.isAside)
         }
         var kind = asked ?? .other
-        if asked == nil {
+        if asked == nil, AIFollowUp.asksToExplain(words) {
+            kind = .question("What does this say, and what does it mean? Go through it point by point.")
+        } else if asked == nil {
             let sorted = try await AIConversation(engine: .onDevice, instructions: AIFollowUp.sorting).send(words + " =>", exact: true, update: { _ in })
             kind = AIFollowUp.parse(sorted, words: words)
         }
@@ -726,6 +736,7 @@ public final class AIConversation {
         // The small model has room for a few pages, not for a long source and its answer.
         let material = source.isEmpty || source.count + answer.count > 6000 ? "" : "What the text was made from:\n\(source)\n\n"
         switch kind {
+        // Left to answer it all the same, the small model said that it had closed the window, and named the same breakfast twice.
         case .other: return (AIFollowUp.otherAnswer, true)
         case .change(let change):
             if hasPictures {

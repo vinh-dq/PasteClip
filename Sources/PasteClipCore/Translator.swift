@@ -636,12 +636,12 @@ public struct WebTranslator {
         text.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
-    /// Gemini's report of a used-up quota, a paragraph of links and metric names, in plain words;
-    /// nil for any other message.
+    /// Gemini's report of a used-up quota, a paragraph of links and metric names, or Groq's and OpenAI's of a rate limit, which
+    /// names the user's organization, in plain words; nil for any other message.
     static func quotaMessage(_ message: String, model: String, now: Date = Date()) -> String? {
-        guard message.contains("Quota exceeded for metric") else { return nil }
+        guard message.contains("Quota exceeded for metric") || message.contains("Rate limit reached") else { return nil }
         var wait = 0.0
-        if let match = message.firstMatch(of: #/retry in (?:(\d+)h)?(?:(\d+)m)?(?:(\d+)(?:\.\d+)?s)?/#) {
+        if let match = message.firstMatch(of: #/(?:retry|again) in (?:(\d+)h)?(?:(\d+)m)?(?:(\d+)(?:\.\d+)?s)?/#) {
             wait = (Double(match.1 ?? "") ?? 0) * 3600 + (Double(match.2 ?? "") ?? 0) * 60 + (Double(match.3 ?? "") ?? 0)
         }
         guard message.localizedCaseInsensitiveContains("per day") else {

@@ -16,8 +16,98 @@ enum Renders {
         NSApplication.shared.setActivationPolicy(.accessory)
         NSApp.finishLaunching()
         if args.last == "walk" { Walkthrough().run(); exit(0) }
+        if args.contains("wishes") { wishes(into: out, service: args.last ?? ""); exit(0) }
         if args.last == "search" { timeSearch() } else { draw(into: out, dark: args.last == "dark") }
         exit(0)
+    }
+
+    /// `--render <folder> wishes [others] gemini|groq|mac`: what people ask of a translation, sent for real to a service set up in the app on this
+    /// Mac, about a made-up text. Its key and settings are only read. Each answer is written to a file, with what Copy would take.
+    private static func wishes(into out: URL, service name: String) {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("pasteclip-wishes-\(UUID().uuidString)")
+        let suite = "pasteclip-wishes-\(ProcessInfo.processInfo.processIdentifier)", defaults = UserDefaults(suiteName: suite)!
+        defer {
+            defaults.removePersistentDomain(forName: suite)
+            // macOS leaves an empty file behind.
+            try? FileManager.default.removeItem(at: FileManager.default.urls(for: .libraryDirectory, in: .userDomainMask)[0].appendingPathComponent("Preferences/\(suite).plist"))
+            try? FileManager.default.removeItem(at: folder)
+        }
+        for (key, value) in UserDefaults.standard.persistentDomain(forName: "io.github.cmdn-vinhdang.pasteclip") ?? [:] { defaults.set(value, forKey: key) }
+        let home = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("PasteClip")
+        guard KeyFile(url: home.appendingPathComponent("api-keys")).read() != nil else { return print("no keys on this Mac") }
+        let settings = AppSettings(defaults: defaults), store = ClipStore(directory: folder, pasteboard: NSPasteboard(name: .init(suite)))
+        let access = AIAccess(store: store, settings: settings, keys: APIKeys(directory: home))
+        if name == "mac" { settings.aiProvider = .onDevice } else {
+            guard let service = TranslationService.allCases.first(where: { $0.isAI && $0.title.lowercased() == name.lowercased() }) else { return print("not set up: \(name)") }
+            settings.aiService = service
+            settings.aiProvider = .key
+        }
+        settings.aiBackup = "off"
+        access.refresh()
+        guard access.canAsk else { return print("AI isn't available: \(name)") }
+        let original = "Notes from the lemonade stand\nOrder 20 more cups before Friday (Hoa). Repaint the sign on Saturday (Nam). Lan signs for the lemons on Thursday at 8:00.\nA cup costs 15,000 and a jug 60,000. Ask about the second freezer."
+        let translation = "Ghi chú từ quầy nước chanh\nĐặt thêm 20 cái ly trước thứ Sáu (Hoa). Sơn lại bảng hiệu vào thứ Bảy (Nam). Lan ký nhận chanh lúc 8:00 thứ Năm.\nMột ly giá 15.000 và một bình giá 60.000. Hỏi về chiếc tủ đông thứ hai."
+        let all = ["viết thành bảng", "viết thành danh sách gạch đầu dòng", "đánh số từng việc", "thành checklist có ô tick", "chia thành các mục có tiêu đề", "in đậm tên người và ngày giờ",
+                   "bảng song ngữ Anh - Việt", "viết lại thành email lịch sự gửi cả nhóm", "gộp thành một đoạn văn", "chuyển thành JSON", "xuất ra CSV", "viết hoa toàn bộ", "ngắn gọn còn 1 câu", "thêm cột giá tiền vào bảng",
+                   "giải thích bản dịch này", "từ jug ở đây nghĩa là gì, sao dịch là bình?", "dịch sang tiếng Nhật", "cách nấu nước đường cho nước chanh?",
+                   "bảng 3 cột: người, việc, hạn", "bỏ hết xuống dòng thừa, mỗi câu một dòng", "thêm emoji cho sinh động", "đổi giá sang dạng 15k", "dịch trang trọng hơn", "format lại cho dễ đọc", "make it a numbered list", "表にして",
+                   "viết giúp tôi tin nhắn xin nghỉ ốm", "1 USD bằng khoảng bao nhiêu VND?", "+ còn từ sign?"]
+        // The free limits of Groq take one every eight seconds.
+        let others = ["cách nấu nước đường cho nước chanh?", "1 USD bằng khoảng bao nhiêu VND?", "viết giúp tôi tin nhắn xin nghỉ ốm", "thủ đô của Pháp là gì?", "how do I write a VLOOKUP?", "why is the sky blue?", "kể tên 3 món ăn sáng nhanh", "hôm nay thứ mấy?", "đóng cửa sổ đi", "giải thích bản dịch này", "thêm cột giá tiền vào bảng", "viết thành bảng"]
+        let isSlow = !["gemini", "mac"].contains(name.lowercased()), asked = CommandLine.arguments.contains("others") ? others + (isSlow ? [] : others.prefix(5)) : isSlow ? all.enumerated().filter { $0.offset % 2 == 1 || $0.offset > 25 }.map(\.element) : all
+        var lines = ""
+        let tuner = TranslationTuner(access: access)
+        let history = AnswerHistory(access: access)
+        tuner.newChat = { AnswerModel($0, access: access, history: history) }
+        for wish in asked {
+            tuner.begin(translation, original: original, target: "vi")
+            // Follows a question.
+            if wish.hasPrefix("+") { tuner.take(("Từ “jug” là cái bình lớn có tay cầm.", true), to: .init(title: "từ jug nghĩa là gì?"), by: "", maker: "") }
+            if wish.hasPrefix("thêm cột") { tuner.take(("| Việc | Người |\n|---|---|\n| Đặt ly | Hoa |\n| Sơn bảng hiệu | Nam |", false), to: .init(title: "viết thành bảng"), by: "", maker: "") }
+            let start = Date()
+            tuner.ask(.init(title: wish))
+            var began: Date?
+            while tuner.working, Date().timeIntervalSince(start) < 40 { RunLoop.main.run(until: Date().addingTimeInterval(0.05)); if tuner.note != nil, began == nil { began = Date() } }
+            let took = String(format: "%.1f s", Date().timeIntervalSince(start)) + (began.map { String(format: ", first words after %.1f s", $0.timeIntervalSince(start)) } ?? "")
+            if isSlow { RunLoop.main.run(until: Date().addingTimeInterval(7)) }
+            if let failure = tuner.failure { lines += "\n### \(wish) [\(took)] FAILED \(failure)\n"; RunLoop.main.run(until: Date().addingTimeInterval(4)); continue }
+            let answer = tuner.note?.answer ?? tuner.current ?? "", isLaidOut = tuner.note == nil && AnswerBlock.isLaidOut(answer, from: original)
+            lines += "\n### \(wish) [\(took)] \(tuner.note != nil ? "SAID BESIDE" : isLaidOut ? "VERSION, laid out" : "VERSION, plain")\n\(answer)\n"
+            if isLaidOut { lines += "--- copied:\n\(AnswerCopy(answer, markdown: true).plain)\n" }
+        }
+        try? lines.write(to: out.appendingPathComponent("wishes-\(name).txt"), atomically: true, encoding: .utf8)
+    }
+
+    /// A translation laid out as a table and asked about, with made-up answers, and its chat.
+    private static func translationAsked(into out: URL, dark: Bool, settings: AppSettings, access: AIAccess, tone: GlowTone) {
+        let look = dark ? "dark" : "light", keys = access.keys, history = AnswerHistory(access: access)
+        let model = TranslationModel(settings: settings, keys: keys, access: access), tuner = model.tuner
+        tuner.newChat = { AnswerModel($0, access: access, history: history) }
+        model.start("Save", target: "vi")
+        func panel(_ name: String) {
+            let view = TranslationView(model: model, tuner: tuner, settings: settings, keys: keys, tone: tone)
+            save(view, NSHostingView(rootView: view).fittingSize, to: out.appendingPathComponent("\(name)-\(look).png"), dark: dark)
+        }
+        panel("translation-short")
+        tuner.take(("| Việc | Người làm | Hạn |\n|---|---|---|\n| Mua thêm ly | Hoa | thứ Sáu |\n| Sơn lại bảng hiệu | Nam | thứ Bảy |\n| Nhận chanh lúc 8 giờ | Lan | thứ Năm |", false), to: .init(title: "Viết thành bảng"), by: "Gemini", maker: "Changed by Gemini")
+        panel("translation-table")
+        tuner.show()
+        tuner.take(("Bản dịch nói về ba việc cần làm:\n- **Ly:** mua thêm trước thứ Sáu.\n- **Bảng hiệu:** sơn lại vào cuối tuần.", true), to: .init(title: "Giải thích giúp tôi"), by: "Gemini", maker: "")
+        panel("translation-asked")
+        tuner.take(("| Món | Giá | Ghi chú |\n|---|---|---|\n" + (1...12).map { "| Nước chanh số \($0) | \($0 * 5).000 | Ít đường, nhiều đá, thêm một lát chanh và lá bạc hà ở trên |" }.joined(separator: "\n"), false), to: .init(title: "Bảng giá"), by: "Gemini", maker: "Changed by Gemini")
+        panel("translation-long")
+        settings.aiTextSize = .largest
+        panel("translation-larger")
+        settings.aiTextSize = .standard
+        tuner.dismissNote()
+        tuner.ask(.init(title: "Viết thành một đoạn văn thật dài"))
+        RunLoop.main.run(until: Date().addingTimeInterval(0.1))
+        panel("translation-waiting")
+        tuner.giveUp()
+        tuner.field = ""
+        guard let chat = model.goOnInChat() else { return print("no chat: AI isn't available on this Mac") }
+        let desk = AnswerDesk(chat, history: history)
+        save(AnswerDeskView(desk: desk, access: access, tone: tone, reader: AnswerReader()), AnswerWindow.defaultSize, to: out.appendingPathComponent("translation-chat-\(look).png"), dark: dark)
     }
 
     /// `--render <folder> search`: how long the shelf keeps the main thread at each letter typed in its search field, with
@@ -118,6 +208,11 @@ enum Renders {
         access.refresh()
         let tone = GlowTone()
         tone.light = !dark
+        // `--render <folder> translation light|dark`: only the panel for translations, and the chat it leads to.
+        if CommandLine.arguments.contains("translation") {
+            settings.aiProvider = .onDevice
+            return translationAsked(into: out, dark: dark, settings: settings, access: access, tone: tone)
+        }
         func item(_ kind: ClipKind) -> ClipItem { store.items.first { $0.kind == kind }! }
         if CommandLine.arguments.contains("shelf") { return shelf(into: out, dark: dark, store: store, settings: settings, access: access, tone: tone) }
         func panel(_ name: String, text: String, editing: Bool = false, set up: (CardPanelModel) -> Void = { _ in }) {
@@ -185,6 +280,7 @@ enum Renders {
             translation.copied.tell()
             let view = TranslationView(model: translation, tuner: translation.tuner, settings: settings, keys: keys, tone: tone)
             save(view, NSHostingView(rootView: view).fittingSize, to: out.appendingPathComponent("translation-\(look).png"), dark: dark)
+            translationAsked(into: out, dark: dark, settings: settings, access: access, tone: tone)
         }
         let small = HStack(spacing: 20) {
             DragHint.Words(words: "Pin to Work")

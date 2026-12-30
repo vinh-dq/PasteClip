@@ -92,6 +92,8 @@ final class AnswerModel: ObservableObject, Identifiable {
         var isCut: Bool?
         /// The service that stopped in the middle of it.
         var brokeOff: String?
+        /// A translation the model gave a layout of its own, as asked: a table, headings.
+        var isLaidOut: Bool?
     }
 
     let id: UUID
@@ -108,7 +110,7 @@ final class AnswerModel: ObservableObject, Identifiable {
     @Published private(set) var knowsYou = true
     private var settings: AppSettings { access.settings }
 
-    @Published private(set) var request: AnswerRequest { didSet { (foldedText, hasSigns) = (nil, nil) } }
+    @Published private(set) var request: AnswerRequest { didSet { (foldedText, hasSigns, ownSigns) = (nil, nil, nil) } }
     /// The last one is being answered while `working`.
     @Published private(set) var turns: [Turn] = [] { didSet { foldedText = nil } }
     let live = AnswerText()
@@ -521,6 +523,43 @@ final class AnswerModel: ObservableObject, Identifiable {
         settings.aiSpeed = .fast
         switchEngine()
     }
+
+    // MARK: - Asked elsewhere
+
+    /// Asked and answered in the panel for translations: kept, and gone on from, as if it had been here.
+    func add(answered turn: Turn, by service: String? = nil) {
+        var turn = turn
+        if !turn.isAside { turn.isLaidOut = isLaidOut(turn.answer) }
+        turns.append(turn)
+        // The model wasn't told of it.
+        conversation = nil
+        if let service { source = service }
+        used = Date()
+        history?.use(self)
+        history?.save(self)
+    }
+
+    /// Asked there and not answered yet. Typed words wait in the field while they can't go out.
+    func ask(_ title: String, request: String) {
+        guard canType else { return type(title) }
+        let turn = Turn(question: title, request: request)
+        if working { queued.append(turn) } else { add(turn) }
+    }
+
+    /// Nil for all but translations, which are plain unless something else is asked for.
+    private func isLaidOut(_ answer: String) -> Bool? {
+        guard request.action == .translate else { return nil }
+        let own = ownSigns ?? AnswerBlock.signs(in: request.text ?? request.texts.joined(separator: "\n"))
+        ownSigns = own
+        return AnswerBlock.isLaidOut(answer, besides: own) ? true : nil
+    }
+    private var ownSigns: Set<String>?
+
+    /// Still in the list: neither taken off it nor gone with a cleared history.
+    var isListed: Bool { history?.all.contains { $0 === self } ?? false }
+
+    /// Words typed elsewhere come after those already waiting here.
+    func type(_ words: String) { field = [field, words].filter { !$0.isEmpty }.joined(separator: "\n") }
 
     // MARK: - Asking
 
@@ -980,7 +1019,7 @@ final class AnswerModel: ObservableObject, Identifiable {
                 texts = material.texts + texts
                 images = material.images + images
             }
-            said += [AITurn(.user, AIPromptText.message(turn.request, texts: texts, pictures: images.count), images: images), AITurn(.assistant, turn.answer)]
+            said += [AITurn(.user, AIPromptText.message(turn.request, texts: texts, pictures: images.count), images: images), AITurn(.assistant, isChat ? turn.answer : AIFollowUp.said(turn.answer, isAside: turn.isAside))]
         }
         try Task.checkCancellation()
         let made = AIConversation(engine: engine, instructions: told, turns: said)
@@ -1141,6 +1180,7 @@ final class AnswerModel: ObservableObject, Identifiable {
         turns[turns.count - 1].isCut = isCut ? true : nil
         turns[turns.count - 1].isAside = isAside
         turns[turns.count - 1].answer = text
+        turns[turns.count - 1].isLaidOut = isAside ? nil : isLaidOut(text)
         replaced = nil
         reset()
         // The service doesn't know its answer was kept: told anew with the next question.
@@ -1237,8 +1277,10 @@ final class AnswerModel: ObservableObject, Identifiable {
     // MARK: - Using the answer
 
     /// Whether a model laid it out. A text to paste, or one read in a picture, has only signs of its own.
-    func isMarkdown(_ turn: Turn) -> Bool {
+    /// `written` is what there is of an answer still being written.
+    func isMarkdown(_ turn: Turn, written: String? = nil) -> Bool {
         if let suggestion = turn.suggestion, suggestion.standsAlone { return !suggestion.readsText && (isChat || suggestion.language == nil) }
+        if look == .asAsked, !turn.isAside { return written.map { isLaidOut($0) == true } ?? (turn.isLaidOut == true) }
         return isChat || turn.isAside || look != .plain
     }
 
@@ -1246,6 +1288,7 @@ final class AnswerModel: ObservableObject, Identifiable {
     private var look: AIPromptText.Look {
         // Of a picture, the words are copied out with tabs, for a spreadsheet.
         if request.action == .table, !request.items.contains(where: \.isImage) { return .table }
+        if request.action == .translate { return .asAsked }
         if let action = request.action { return action.look }
         return materialHasSigns ? .plain : .byRequest
     }

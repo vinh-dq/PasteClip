@@ -361,7 +361,7 @@ struct ClipFrameView: View {
         HStack(spacing: 7) {
             AISymbol()
             TextField("", text: $ask.field).textFieldStyle(.plain).tint(.brand).focused($focus, equals: .ask)
-                .prompt(!isAsking && !large ? "Ask AI…" : frame.chat != nil ? "Ask a follow-up…" : "Ask AI about \(frame.several ? "them" : "it")…", showing: ask.field.isEmpty)
+                .prompt(!isAsking && !large ? "Ask AI…" : frame.chat != nil ? "Ask a follow-up…" : frame.asksOfTranslation ? "Change it, or ask anything…" : "Ask AI about \(frame.several ? "them" : "it")…", showing: ask.field.isEmpty)
                 .font(.system(size: 12.5))
             if ask.field.allSatisfy(\.isWhitespace) {
                 KeyHint(keys: isAsking ? "esc" : "A", color: .faint).frame(minWidth: 20).padding(.trailing, isAsking ? 6 : 0)
@@ -434,6 +434,7 @@ struct ClipFrameView: View {
     private var third: Third? {
         if frame.showsMade {
             if case .answer = frame.made { return Third(title: "Chat", symbol: "bubble.left", help: "Go on in the AI window") { frame.goOnInChat() } }
+            if case .translation(let model) = frame.made, model.offersChat { return Third(title: "Chat", symbol: "bubble.left", help: "Go on in the AI window, with this translation") { frame.goOnInChat() } }
             if case .picture = frame.made { return Third(title: "Float", symbol: "pip", help: "Keep the translated picture on screen") { actions.floatMade() } }
         }
         guard let item else { return nil }
@@ -812,7 +813,7 @@ private struct FrameAnswer: View {
                     if let refusal = model.refusal { Label(refusal, systemImage: "exclamationmark.circle").font(.system(size: 12)).foregroundStyle(.quiet) }
                     if let turn = model.turns.last {
                         if model.working {
-                            if model.writing { LiveAnswer(live: model.live, markdown: model.isMarkdown(turn), scale: scale) } else {
+                            if model.writing { LiveAnswer(live: model.live, markdown: { model.isMarkdown(turn, written: $0) }, scale: scale) } else {
                                 AIWaiting()
                                 SlowAnswer(live: model.live, model: model)
                             }

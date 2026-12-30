@@ -51,6 +51,18 @@ public enum AnswerBlock: Equatable {
                 blocks.append(.table(even(rows)))
                 continue
             }
+            // Drawn with signs, as some models do whatever they are told.
+            if markdown, isDrawnRule(line), i + 1 < lines.count, lines[i + 1].trimmingCharacters(in: .whitespaces).hasPrefix("|") {
+                endWords()
+                var rows: [[String]] = []
+                while i < lines.count {
+                    let line = lines[i].trimmingCharacters(in: .whitespaces)
+                    if line.hasPrefix("|") { if !isRule(line) { rows.append(cells(line)) } } else if !isDrawnRule(line) { break }
+                    i += 1
+                }
+                blocks.append(.table(even(rows)))
+                continue
+            }
             var end = i
             while end < lines.count, lines[end].contains("\t") { end += 1 }
             if end - i > 1 {
@@ -81,7 +93,7 @@ public enum AnswerBlock: Equatable {
     public static func tabbed(_ rows: [[String]]) -> String { rows.map { $0.map(bare).joined(separator: "\t") }.joined(separator: "\n") }
 
     /// The words of a heading line; nil if it's none.
-    public static func heading(_ line: String) -> String? { line.firstMatch(of: #/^#{1,6}\s+(.+)$/#).map { String($0.1) } }
+    public static func heading(_ line: String) -> String? { !line.hasPrefix("#") ? nil : line.firstMatch(of: #/^#{1,6}\s+(.+)$/#).map { String($0.1) } }
 
     /// As it's pasted: without the signs around bold words and names, and with the address of a link after its words.
     public static func bare(_ text: String) -> String {
@@ -109,6 +121,11 @@ public enum AnswerBlock: Equatable {
             let dashes = cell.drop { $0 == ":" }.prefix { $0 == "-" }.count, colons = cell.count - dashes
             return dashes >= 2 && colons == (cell.hasPrefix(":") ? 1 : 0) + (cell.hasSuffix(":") ? 1 : 0)
         }
+    }
+
+    /// “+-----+-----+”
+    private static func isDrawnRule(_ line: String) -> Bool {
+        line.count > 3 && line.hasPrefix("+") && line.hasSuffix("+") && line.contains("--") && line.allSatisfy { "+-".contains($0) }
     }
 
     private static func cells(_ line: String) -> [String] {
@@ -196,6 +213,29 @@ extension AnswerBlock {
     /// Whether a text has signs of its own that would be taken for layout, such as code or a Markdown file.
     public static func hasSigns(_ text: String) -> Bool {
         text.contains("**") || text.contains("```") || text.firstMatch(of: #/(?m)^\s*(#{1,6}\s|\|.*\|)/#) != nil
+    }
+
+    /// Whether a model gave `text` a layout of its own: a table, headings, a list, bold words, links or code that `original`, which
+    /// it was made from, doesn't have. Signs that were there already belong to the text.
+    public static func isLaidOut(_ text: String, from original: String) -> Bool { isLaidOut(text, besides: signs(in: original)) }
+
+    /// The same for one still being written, with the `signs` of what it's made from, which stay the same.
+    public static func isLaidOut(_ text: String, besides own: Set<String>) -> Bool { !signs(in: text).isSubset(of: own) }
+
+    /// The kinds of layout a text has signs of.
+    public static func signs(in text: String) -> Set<String> {
+        var kinds: Set<String> = []
+        if text.contains("**") { kinds.insert("bold") }
+        if text.contains("`") { kinds.insert("code") }
+        if text.contains("~~") { kinds.insert("struck") }
+        if text.contains("](http") { kinds.insert("link") }
+        // One line alone may only begin with a number or a dash.
+        if AnswerLine.all(in: text).count(where: { if case .point = $0 { true } else { false } }) > 1 { kinds.insert("list") }
+        for line in text.components(separatedBy: "\n").map({ $0.trimmingCharacters(in: .whitespaces) }) {
+            if heading(line) != nil { kinds.insert("heading") }
+            if line.contains("|") && isRule(line) || isDrawnRule(line) { kinds.insert("table") }
+        }
+        return kinds
     }
 
     /// How wide the columns of a table are in `room`. Each has what it needs (`ideal`) when that fits, and what is left over

@@ -65,6 +65,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         screenText.onTranslate = { [weak self] text in self?.translation.show(text) }
         shelf.onTranslateInto = { [weak self] items, language in self?.translation.show(items, target: language) }
         shelf.frame.start = { [weak self] in self?.answers.answer($0) }
+        shelf.frame.newChat = { [weak self] in self?.answers.chat($0) }
+        translation.newChat = { [weak self] in self?.answers.chat($0) }
+        translation.openChat = { [weak self] in self?.answers.open($0) }
         shelf.frame.isElsewhere = { [weak self] in self?.answers.shows($0) ?? false }
         answers.isInShelf = { [weak self] in self?.shelf.frame.holds($0) ?? false }
         shelf.onOpenChat = { [weak self] in self?.answers.open($0) }
@@ -405,6 +408,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     /// a chat. Pressed again it closes the chat, and in the panel for selected text goes between asking about it and changing it.
     @objc private func askAI() {
         if let window = answers.active { return window.close() }
+        if translation.offersChat { return translation.goOnInChat() }
         if shelf.isVisible { return shelf.askAI() }
         if textPanel.isVisible {
             if textPanel.model.hasSides { textPanel.model.switchSide() } else { textPanel.hide() }

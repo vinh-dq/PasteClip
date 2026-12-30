@@ -12,6 +12,8 @@ struct AnswerWords: View, Equatable {
     var scale = 1.0
     /// Said about a text rather than being it.
     var quiet = false
+    /// How wide it will be, where that is known: a window as tall as its words is measured before it's laid out.
+    var room: CGFloat = 0
     let copy: (AnswerCopy) -> Void
     /// The room for a table.
     @StateObject private var width = ViewState(CGFloat(0))
@@ -32,7 +34,7 @@ struct AnswerWords: View, Equatable {
                             .padding(.horizontal, 12).padding(.vertical, 9)
                     }
                 case .table(let rows):
-                    framed("Table", copies: AnswerCopy(table: rows)) { AnswerTable(rows: rows, scale: scale, room: width.value) }
+                    framed("Table", copies: AnswerCopy(table: rows)) { AnswerTable(rows: rows, scale: scale, room: width.value > 0 ? width.value : room) }
                 }
             }
         }

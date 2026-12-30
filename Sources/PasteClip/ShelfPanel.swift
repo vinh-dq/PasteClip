@@ -344,7 +344,7 @@ final class ShelfController {
     /// The AI shortcut, as the Ask AI button: goes on with the answer the frame shows, else a chat about the cards chosen, if any.
     func askAI() {
         frame.follow()
-        if let chat = frame.chat { return frame.openChat(chat) }
+        if frame.goOnInChat() { return }
         state.onOpenChats(state.chosenItems)
     }
 

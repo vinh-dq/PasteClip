@@ -50,6 +50,8 @@ final class FrameModel: ObservableObject {
     var start: (AnswerRequest) -> AnswerModel? = { _ in nil }
     /// Goes on with a chat in the AI window.
     var openChat: (AnswerModel) -> Void = { _ in }
+    /// Starts one in its list.
+    var newChat: (AnswerRequest) -> AnswerModel? = { _ in nil }
 
     init(state: ShelfState, store: ClipStore, settings: AppSettings, access: AIAccess) {
         self.state = state
@@ -233,10 +235,20 @@ final class FrameModel: ObservableObject {
         ask.leaveField()
     }
 
+    /// What is typed is about the translation on screen rather than the clip.
+    var asksOfTranslation: Bool { if showsMade, case .translation(let model) = made { model.offersChat } else { false } }
+
     /// Return in the field, or its arrow.
     func submit() {
         if ask.field.isEmpty, ask.pressHighlighted() { return }
         let words = ask.field.trimmingCharacters(in: .whitespacesAndNewlines)
+        // Beside a translation it's about that one, as in the panel: its chat answers here.
+        if asksOfTranslation, !words.isEmpty, case .translation(let model) = made, let chat = model.goOnInChat() {
+            keep(.answer(chat), changes: chat.objectWillChange)
+            chat.ask(words, request: words)
+            ask.field = ""
+            return closeList()
+        }
         guard let chat, !words.isEmpty else { return ask.submit() }
         // A question after an answer is about that answer too.
         chat.field = words
@@ -261,9 +273,18 @@ final class FrameModel: ObservableObject {
         }
     }
 
-    func goOnInChat() {
-        guard case .answer(let model) = made else { return }
-        openChat(model)
+    /// With the answer or the translation shown. False if there's neither.
+    @discardableResult
+    func goOnInChat() -> Bool {
+        guard showsMade else { return false }
+        switch made {
+        case .answer(let model): openChat(model)
+        case .translation(let model):
+            guard let chat = model.goOnInChat() else { return false }
+            openChat(chat)
+        default: return false
+        }
+        return true
     }
 
     // MARK: - Translating
@@ -304,14 +325,20 @@ final class FrameModel: ObservableObject {
         if !unread.isEmpty { return translate(items, reading: unread, into: language) }
         let text = items.compactMap { $0.isImage ? $0.ocrText : $0.translatableText }.filter { !$0.isEmpty }.joined(separator: "\n\n")
         guard !text.isEmpty else { return NSSound.beep() }
-        let model = TranslationModel(settings: settings, keys: access.keys, access: access)
+        let model = newTranslation()
         keep(.translation(model), changes: model.objectWillChange)
         model.start(text, target: language)
     }
 
+    private func newTranslation() -> TranslationModel {
+        let model = TranslationModel(settings: settings, keys: access.keys, access: access)
+        model.tuner.newChat = { [weak self] in self?.newChat($0) }
+        return model
+    }
+
     /// The words of pictures that weren't read when they were copied are read first.
     private func translate(_ items: [ClipItem], reading unread: [ClipItem], into language: String?) {
-        let model = TranslationModel(settings: settings, keys: access.keys, access: access)
+        let model = newTranslation()
         model.wait()
         keep(.translation(model), changes: model.objectWillChange)
         var texts = Dictionary(items.map { ($0.id, ($0.isImage ? $0.ocrText : $0.translatableText) ?? "") }, uniquingKeysWith: { a, _ in a }), left = unread.count

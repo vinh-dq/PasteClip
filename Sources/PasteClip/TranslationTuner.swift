@@ -31,10 +31,31 @@ final class TranslationTuner: ObservableObject {
     @Published private(set) var index = 0
     /// Who made each version; nil for the service's own.
     private var makers: [String?] = []
+    /// Which of them AI gave a layout of their own. Told once for each: they're drawn with every letter typed.
+    private var laidOut: [Bool] = []
     /// Asks the field to take the cursor.
     @Published var focusRequest = 0
     @Published private(set) var note: Note?
-    @Published private(set) var working = false
+    @Published private(set) var working = false {
+        didSet {
+            guard working != oldValue else { return }
+            clock?.cancel()
+            waited = 0
+            guard working else { return }
+            clock = Task { @MainActor [weak self] in
+                try? await Task.sleep(for: .seconds(8))
+                for seconds in 8... {
+                    // What is being written shows by itself.
+                    guard !Task.isCancelled, let self, self.working, self.note == nil else { return }
+                    self.waited = seconds
+                    try? await Task.sleep(for: .seconds(1))
+                }
+            }
+        }
+    }
+    /// Seconds without an answer, once that's longer than it usually takes; else 0.
+    @Published private(set) var waited = 0
+    private var clock: Task<Void, Never>?
     @Published private(set) var failure: String?
     @Published private(set) var asksConsent = false
     /// When consent was asked for, so the Return that asked the question doesn't also give it.
@@ -42,6 +63,14 @@ final class TranslationTuner: ObservableObject {
 
     /// Asked while there's no translation to ask about: one is made first.
     var askBefore: (Ask) -> Void = { _ in }
+
+    /// Starts a chat in the list of the AI window.
+    var newChat: (AnswerRequest) -> AnswerModel? = { _ in nil }
+    /// Where all that was asked about this translation is kept, to be found again and gone on with. None until something is:
+    /// most translations are only read, and would bury the chats.
+    private(set) var chat: AnswerModel?
+    /// The version of the text that chat has last, and how many answers it had then.
+    private var kept: String?, count = 0
 
     /// What is being translated, and into which language.
     var original = ""
@@ -53,6 +82,7 @@ final class TranslationTuner: ObservableObject {
 
     /// The version shown, which Copy and Paste take.
     var current: String? { versions.indices.contains(index) ? versions[index] : nil }
+    var isLaidOut: Bool { laidOut.indices.contains(index) && laidOut[index] }
     var maker: String? { makers.indices.contains(index) ? makers[index] : nil }
     var source: String { access.provider }
 
@@ -61,10 +91,12 @@ final class TranslationTuner: ObservableObject {
         cancel()
         versions = translation.map { [$0] } ?? []
         makers = translation.map { _ in [nil] } ?? []
+        laidOut = translation.map { _ in [false] } ?? []
         index = 0
         note = nil
         failure = nil
         asksConsent = false
+        (chat, kept) = (nil, nil)
         self.original = original
         self.target = target
     }
@@ -85,7 +117,11 @@ final class TranslationTuner: ObservableObject {
         access.prepare(for: [])
     }
 
-    func dismissNote() { note = nil }
+    /// Still being written, it isn't wanted any more.
+    func dismissNote() {
+        cancel()
+        note = nil
+    }
 
     /// The cursor left the field: what it offered goes, unless there's something to read or decide.
     func left() {
@@ -102,6 +138,7 @@ final class TranslationTuner: ObservableObject {
     func giveUp() {
         if last?.kind == nil, field.isEmpty { field = last?.title ?? "" }
         cancel()
+        note = nil
     }
 
     func step(_ delta: Int) {
@@ -150,28 +187,90 @@ final class TranslationTuner: ObservableObject {
         }
         working = true
         let maker = access.usesKey ? "Changed by \(source)" : "Changed by AI on this Mac"
-        let original = original, target = target
+        let original = original, target = target, source = source, earlier = earlier
         task = Task { @MainActor [weak self] in
             do {
-                // Each request stands on its own: it's about the version on screen, which may be an earlier one.
-                let reply = try await AIConversation(engine: engine, instructions: AIPromptText.instructions(language: target))
+                // About the version on screen, which may be an earlier one; what was asked before is known, for “and the other word?”.
+                var drawn = Date.distantPast
+                let reply = try await AIConversation(engine: engine, instructions: AIPromptText.instructions(language: target, look: .asAsked), turns: earlier)
                     .reply(ask.title, asked: ask.kind, to: text, original: original, language: target,
-                           reader: self?.access.settings.translationTargets.first, update: { _ in })
+                           reader: self?.access.settings.translationTargets.first, aside: { [weak self] part in
+                        // Read as it's written. A new version takes the place of the old one only when it's whole.
+                        guard !Task.isCancelled, !part.isEmpty, Date().timeIntervalSince(drawn) > 0.1 else { return }
+                        drawn = Date()
+                        self?.note = Note(question: ask.title, answer: part)
+                    }, update: { _ in })
                 guard !Task.isCancelled, let self else { return }
                 self.working = false
-                if reply.isAside {
-                    self.note = Note(question: ask.title, answer: reply.text)
-                } else {
-                    self.makers.append(other.map { "Changed by \($0.title)" } ?? maker)
-                    self.versions.append(reply.text)
-                    self.index = self.versions.count - 1
-                }
+                self.take(reply, to: ask, by: other?.title ?? source, maker: other.map { "Changed by \($0.title)" } ?? maker)
             } catch {
                 guard !Task.isCancelled, !(error is CancellationError), let self else { return }
                 self.working = false
+                self.note = nil
                 self.failure = error.localizedDescription
             }
         }
+    }
+}
+
+// MARK: - Its chat
+
+extension TranslationTuner {
+    /// The translation as a question to AI: what its chat begins with.
+    var request: AnswerRequest {
+        AnswerRequest(text: original, title: AIAction.translate.title, request: AIAction.translate.request(language: target, subject: .text), action: .translate, language: target)
+    }
+
+    /// Gone on with in the AI window since, or removed there: what is asked here is no part of it any more.
+    private var wentOn: Bool { chat.map { $0.working || $0.turns.count != count || !$0.isListed } ?? false }
+
+    /// What was asked here before, as the model is told it.
+    private var earlier: [AITurn] {
+        guard let chat, !wentOn else { return [] }
+        return chat.turns.dropFirst().suffix(6).flatMap { [AITurn(.user, $0.question ?? ""), AITurn(.assistant, AIFollowUp.said($0.answer, isAside: $0.isAside))] }
+    }
+
+    /// An answer: a new version of the text, or something said about it. Either way it's kept in the chat.
+    func take(_ reply: (text: String, isAside: Bool), to ask: Ask, by service: String, maker: String) {
+        if wentOn { (chat, kept) = (nil, nil) }
+        let chat = chatSoFar()
+        chat?.add(answered: AnswerModel.Turn(question: ask.title, request: ask.kind?.words ?? ask.title, answer: reply.text, isAside: reply.isAside), by: service)
+        count = chat?.turns.count ?? 0
+        if reply.isAside { return note = Note(question: ask.title, answer: reply.text) }
+        makers.append(maker)
+        laidOut.append(AnswerBlock.isLaidOut(reply.text, from: original))
+        versions.append(reply.text)
+        index = versions.count - 1
+        kept = reply.text
+    }
+
+    /// The chat, with the version on screen as its last: that is what is asked about next, and what Paste takes there.
+    private func chatSoFar() -> AnswerModel? {
+        guard let current, let first = versions.first else { return nil }
+        if chat == nil, let made = newChat(request) {
+            made.add(answered: AnswerModel.Turn(request: made.request.request, answer: first))
+            (chat, kept, count) = (made, first, 1)
+        }
+        if let chat, current != kept {
+            // Asked again in the chat, it gives the same.
+            chat.add(answered: AnswerModel.Turn(question: "Go on from this version", request: "Go on from this version of the text. Answer with it alone, word for word:\n\n\(current)", answer: current))
+            (kept, count) = (current, chat.turns.count)
+        }
+        return chat
+    }
+
+    /// The chat for the AI window. What was typed goes along, and so does a question that has no answer yet.
+    func handOver() -> AnswerModel? {
+        let unanswered = working || asksConsent || failure != nil ? last : nil
+        // Opened before and gone on with there: the same one, unless another version is on screen.
+        if wentOn, current != kept || unanswered != nil || chat?.isListed == false { (chat, kept) = (nil, nil) }
+        guard let chat = chatSoFar() else { return nil }
+        cancel()
+        chat.type(field)
+        field = ""
+        (asksConsent, failure, note) = (false, nil, nil)
+        if let unanswered { chat.ask(unanswered.title, request: unanswered.kind?.words ?? unanswered.title) }
+        return chat
     }
 }
 
@@ -188,14 +287,15 @@ struct TranslationAskField: View {
             AISymbol()
             TextField("", text: $tuner.field)
                 .textFieldStyle(.plain).tint(.brand).focused($typing)
-                .prompt("Change it, or ask about it…", showing: tuner.field.isEmpty)
-                .font(.system(size: 13))
-            if !tuner.field.isEmpty {
-                Button { tuner.submit() } label: {
-                    Image(systemName: "arrow.up").font(.system(size: 11, weight: .bold)).foregroundStyle(.white)
+                .prompt(!tuner.working || tuner.note != nil ? "Change it, or ask anything…" : tuner.waited > 0 ? "Still waiting · \(tuner.waited) s" : "AI is writing…", showing: tuner.field.isEmpty)
+                .font(.system(size: 13)).monospacedDigit()
+            // One place for both: stops an answer, sends what's typed.
+            if tuner.working || !tuner.field.isEmpty {
+                Button { tuner.working ? tuner.giveUp() : tuner.submit() } label: {
+                    Image(systemName: tuner.working ? "stop.fill" : "arrow.up").font(.system(size: tuner.working ? 9 : 11, weight: .bold)).foregroundStyle(.white)
                         .frame(width: 24, height: 24).background(Circle().fill(Color.brandFill))
                 }
-                .buttonStyle(.plain).focusable(false).accessibilityLabel("Ask")
+                .buttonStyle(.plain).focusable(false).help(tuner.working ? "Stop (Esc)" : "Ask (Return)").accessibilityLabel(tuner.working ? "Stop" : "Ask")
             }
         }
         .padding(.leading, 12).padding(.trailing, 5)
@@ -207,7 +307,7 @@ struct TranslationAskField: View {
         .contentShape(Capsule())
         .onTapGesture { typing = true }
         // No tooltip: it would cover the suggestions under the field.
-        .accessibilityLabel("Change the translation with AI, or ask about it")
+        .accessibilityLabel("Change the translation with AI, or ask anything")
         .onChange(of: tuner.focusRequest) { typing = true }
         .onChange(of: typing) { _, now in
             if now {
@@ -225,6 +325,8 @@ struct TranslationAskField: View {
 struct TranslationTunerView: View {
     @ObservedObject var tuner: TranslationTuner
     let dismiss: () -> Void
+    /// Copies a table or code in an answer.
+    let copy: (AnswerCopy) -> Void
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -262,10 +364,8 @@ struct TranslationTunerView: View {
                 }
                 .buttonStyle(.plain).focusable(false).help("Dismiss (Esc)").accessibilityLabel("Dismiss")
             }
-            TranslationView.fitting(maxHeight: 150) {
-                Text(note.answer).font(.system(size: 13)).lineSpacing(3).foregroundStyle(Color.primary.opacity(0.8)).textSelection(.enabled)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .fixedSize(horizontal: false, vertical: true)
+            TranslationView.fitting(maxHeight: 200) {
+                AnswerWords(text: note.answer, markdown: true, scale: 13 / 14 * tuner.access.settings.aiTextSize.scale, quiet: true, room: TranslationView.width - 61, copy: copy)
             }
             .padding(.trailing, 14)
         }

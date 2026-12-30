@@ -33,6 +33,10 @@ final class TranslationController {
     private var imageItem: ClipItem?
     var onShowOnImage: (ClipItem, String) -> Void = { _, _ in }
     var openSettings: () -> Void = {}
+    /// Goes on with a chat in the AI window.
+    var openChat: (AnswerModel) -> Void = { _ in }
+    /// Starts a chat in its list.
+    var newChat: (AnswerRequest) -> AnswerModel? = { _ in nil }
 
     init(store: ClipStore, settings: AppSettings, keys: APIKeys, access: AIAccess) {
         self.store = store
@@ -55,6 +59,9 @@ final class TranslationController {
             self?.openSettings()
         }
         hosting.rootView.onShowOnImage = { [weak self] in self?.showOnImage() }
+        hosting.rootView.onChat = { [weak self] in self?.goOnInChat() }
+        hosting.rootView.onCopyPart = { [weak self] in self?.keep($0) }
+        model.tuner.newChat = { [weak self] in self?.newChat($0) }
         hosting.rootView.onDownload = { [weak self] source, target in self?.download(source, target) }
         // Once dragged, the panel stays where it was put, growing downwards from there.
         NotificationCenter.default.publisher(for: NSWindow.didMoveNotification, object: panel)
@@ -66,7 +73,7 @@ final class TranslationController {
             .store(in: &subscriptions)
         model.tuner.$open.sink { [weak self] open in if open { self?.growDown() } }.store(in: &subscriptions)
         // Fit the panel to its content after each change has been laid out.
-        model.objectWillChange.merge(with: keys.objectWillChange, model.tuner.objectWillChange)
+        model.objectWillChange.merge(with: keys.objectWillChange, model.tuner.objectWillChange, settings.$aiTextSize.map { _ in }.eraseToAnyPublisher())
             .receive(on: DispatchQueue.main)
             .sink { [weak self] _ in self?.fit() }
             .store(in: &subscriptions)
@@ -104,6 +111,7 @@ final class TranslationController {
         let placed = panel.isVisible
         model.start(text, target: target, withAI: withAI)
         if !placed { position() }
+        panel.level = .statusBar
         panel.makeKeyAndOrderFront(nil)
         // A window coming to the front gives its first field the cursor; here the keys pick
         // languages until the user asks for the field.
@@ -153,6 +161,7 @@ final class TranslationController {
         let placed = panel.isVisible
         model.wait()
         if !placed { position() }
+        panel.level = .statusBar
         panel.orderFrontRegardless()
         halo.syncVisibility()
     }
@@ -272,13 +281,31 @@ final class TranslationController {
     // MARK: - Actions
 
     private func copy() {
-        guard let text = model.shown else { return NSSound.beep() }
-        // Copy and Paste both keep the translation in the clip list, from "Translation".
-        if let item = store.addText(text, source: "Translation") {
+        guard let text = model.shownCopy else { return NSSound.beep() }
+        keep(text)
+    }
+
+    /// Copy and Paste both keep the translation in the clip list, from "Translation".
+    private func keep(_ text: AnswerCopy) {
+        if let item = store.addText(text.plain, source: "Translation", html: text.html) {
             store.copyToPasteboard(item)
         } else {
-            store.copyWithoutSaving(text)
+            store.copyWithoutSaving(text.plain, html: text.html)
         }
+    }
+
+    /// Takes the keys now, and AI can be asked: the AI shortcut goes on from this translation.
+    var offersChat: Bool { panel.isKeyWindow && model.offersChat }
+
+    /// The text, its translation and all that was asked about it move to the AI window.
+    func goOnInChat() {
+        // The text was just changed: with its own translation.
+        if model.pending { return model.finish { [weak self] in self?.goOnInChat() } }
+        guard let chat = model.goOnInChat() else { return NSSound.beep() }
+        letGo()
+        // Pinned, it stays, but not over the window that comes.
+        panel.level = .floating
+        openChat(chat)
     }
 
     private func copyAndClose() {
@@ -392,6 +419,11 @@ final class TranslationController {
             return true
         }
         if flags == .command, key == "p" { model.pinned.toggle(); return true }
+        // Larger or smaller words, as in the AI window. + is ⇧= on most keyboards.
+        if flags == .command || flags == [.command, .shift], let size = AnswerWindow.textSize(for: key ?? "", from: settings.aiTextSize) {
+            size == settings.aiTextSize ? NSSound.beep() : (settings.aiTextSize = size)
+            return true
+        }
         // One press, one step: held, it went through all of them and closed the panel.
         if event.keyCode == 53, event.isARepeat { return true }
         // The field for AI has the keys.
@@ -528,6 +560,7 @@ final class TranslationModel: ObservableObject {
     @Published private(set) var pending = false
     /// The last translation, shown faded while the next one comes.
     @Published private(set) var previous: String?
+    private(set) var previousIsLaidOut = false
     @Published private(set) var target = Translator.defaultTargets[0]
     /// The language the text is in, once known.
     @Published private(set) var source: String?
@@ -634,6 +667,25 @@ final class TranslationModel: ObservableObject {
     /// The version on screen, which Copy and Paste take.
     var shown: String? { translation == nil ? nil : tuner.current ?? translation }
 
+    /// The same as it's copied: a table or headings AI made at the user's wish, as such.
+    var shownCopy: AnswerCopy? { shown.map { AnswerCopy($0, markdown: tuner.isLaidOut) } }
+
+    var offersChat: Bool { settings.aiEnabled && access.canAsk && hasText }
+
+    /// The chat to go on in; without a translation yet, AI makes one there.
+    func goOnInChat() -> AnswerModel? {
+        guard offersChat else { return nil }
+        if translation != nil { return tuner.handOver() }
+        guard let chat = tuner.newChat(tuner.request) else { return nil }
+        let ask = waiting
+        waiting = nil
+        chat.start()
+        chat.type(tuner.field)
+        tuner.field = ""
+        if let ask { chat.ask(ask.title, request: ask.kind?.words ?? ask.title) }
+        return chat
+    }
+
     /// Who translates, for the menu's label.
     var serviceName: String {
         if let maker = tuner.maker { return maker }
@@ -739,7 +791,7 @@ final class TranslationModel: ObservableObject {
 
     /// Translates the translation back: it becomes the text, going into the language the text was in.
     func reverse() {
-        guard let translation = shown else { return NSSound.beep() }
+        guard let translation = shownCopy?.plain else { return NSSound.beep() }
         let from = source
         editWork?.cancel()
         text = translation
@@ -828,7 +880,7 @@ final class TranslationModel: ObservableObject {
     private var cacheKey: String { "\(usesAI ? "ai " + access.provider : service.rawValue)|\(target)|\(text)" }
 
     private func run() {
-        if let shown { previous = shown }
+        if let shown { (previousIsLaidOut, previous) = (tuner.isLaidOut, shown) }
         tuner.begin(nil, original: text, target: target)
         downloadWatch?.cancel()
         task?.cancel()
@@ -1239,8 +1291,11 @@ struct TranslationView: View {
     var onClose: () -> Void = {}
     var openSettings: () -> Void = {}
     var onShowOnImage: () -> Void = {}
+    var onChat: () -> Void = {}
+    var onCopyPart: (AnswerCopy) -> Void = { _ in }
     var onDownload: (String, String) -> Void = { _, _ in }
     @StateObject private var hoveringText = ViewState(false)
+    @StateObject private var hoveringChat = ViewState(false)
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -1254,7 +1309,7 @@ struct TranslationView: View {
             engine.padding(.top, 5)
             footer.padding(.top, 10)
             if tuner.open {
-                TranslationTunerView(tuner: tuner, dismiss: tuner.dismissNote).padding(.top, 10)
+                TranslationTunerView(tuner: tuner, dismiss: tuner.dismissNote, copy: onCopyPart).padding(.top, 10)
             }
         }
         .padding(Self.padding)
@@ -1385,7 +1440,7 @@ struct TranslationView: View {
                 .frame(maxWidth: .infinity, minHeight: 22, alignment: .leading)
         case .working:
             if let previous = model.previous {
-                Self.fitting(maxHeight: Self.maxTranslationHeight) { translation(previous) }
+                Self.fitting(maxHeight: Self.maxTranslationHeight) { translation(previous, isLaidOut: model.previousIsLaidOut) }
                     .opacity(0.45)
                     .overlay(alignment: .topTrailing) { ProgressView().controlSize(.mini) }
             } else {
@@ -1397,9 +1452,10 @@ struct TranslationView: View {
             }
         case .done(let result):
             VStack(alignment: .leading, spacing: 6) {
-                Self.fitting(maxHeight: Self.maxTranslationHeight) { translation(model.shown ?? result.text) }
-                    .opacity(model.pending || tuner.working ? 0.45 : 1)
-                    .animation(.easeOut(duration: 0.12), value: model.pending || tuner.working)
+                Self.fitting(maxHeight: Self.maxTranslationHeight) { translation(model.shown ?? result.text, isLaidOut: tuner.isLaidOut) }
+                    // Not while something is said about it: then it stays as it is.
+                    .opacity(model.pending || tuner.working && tuner.note == nil ? 0.45 : 1)
+                    .animation(.easeOut(duration: 0.12), value: model.pending || tuner.working && tuner.note == nil)
                 if model.shortened {
                     Text("Only the first \(Translator.maxLength.formatted()) characters were translated.")
                         .font(.caption).foregroundStyle(.quiet).padding(.horizontal, Self.indent)
@@ -1458,14 +1514,20 @@ struct TranslationView: View {
         .fixedSize(horizontal: false, vertical: true)
     }
 
-    private func translation(_ text: String) -> some View {
-        Text(text)
-            .font(.system(size: 16))
-            .lineSpacing(3)
-            .textSelection(.enabled)
-            .padding(.horizontal, Self.indent)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .fixedSize(horizontal: false, vertical: true)
+    @ViewBuilder
+    private func translation(_ text: String, isLaidOut: Bool) -> some View {
+        let scale = settings.aiTextSize.scale
+        if isLaidOut {
+            AnswerWords(text: text, markdown: true, scale: scale, room: Self.width - (Self.padding + Self.indent) * 2, copy: onCopyPart).equatable().padding(.horizontal, Self.indent)
+        } else {
+            Text(text)
+                .font(.system(size: 16 * scale))
+                .lineSpacing(3 * scale)
+                .textSelection(.enabled)
+                .padding(.horizontal, Self.indent)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .fixedSize(horizontal: false, vertical: true)
+        }
     }
 
     // MARK: Footer
@@ -1537,6 +1599,22 @@ struct TranslationView: View {
                 ? "\(model.asked.title) is busy, limiting requests, or can't be reached. Settings → \(model.asked.isAI ? "AI" : "Translation") can turn this off" : "Who translates (↑ ↓), and which AI is asked")
             Spacer(minLength: 0)
             if tuner.versions.count > 1 { versions }
+            // Last, so that it stays where it is when versions come.
+            if settings.aiEnabled, tuner.access.canAsk {
+                Button(action: onChat) {
+                    HStack(spacing: 5) {
+                        Image(systemName: "bubble.left").font(.system(size: 10.5, weight: .medium))
+                        Text("Chat").font(.system(size: 12, weight: .medium))
+                    }
+                    .foregroundStyle(.quiet)
+                    .padding(.horizontal, 10).frame(height: 26)
+                    .background(RaisedFill(shape: Capsule(), hovering: hoveringChat.value))
+                    .contentShape(Capsule())
+                }
+                .buttonStyle(PressedStyle()).focusable(false).disabled(!model.hasText).opacity(model.hasText ? 1 : 0.4)
+                .onHover { inside in withAnimation(.easeOut(duration: 0.12)) { hoveringChat.value = inside } }
+                .help("Go on in the AI window\(settings.aiHotKey.map { " (\($0.display))" } ?? ""). What you ask here is kept there")
+            }
         }
         .frame(height: 26).padding(.top, 4)
     }

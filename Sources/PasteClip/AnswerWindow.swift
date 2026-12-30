@@ -52,6 +52,13 @@ final class AnswerWindows {
 
     func show(_ request: AnswerRequest) { open(answer(request)) }
 
+    /// A chat for something done in another panel, in the list from now on. In no window yet.
+    func chat(_ request: AnswerRequest) -> AnswerModel {
+        let model = AnswerModel(request, access: access, history: history)
+        history.use(model)
+        return model
+    }
+
     /// The window as it is, if there's one; else a new chat, with the earlier ones beside it.
     func open() {
         access.refresh()
@@ -553,7 +560,7 @@ final class AnswerWindow {
         access.settings.aiShowsChats.toggle()
     }
 
-    private static func textSize(for chars: String, from size: AITextSize) -> AITextSize? {
+    static func textSize(for chars: String, from size: AITextSize) -> AITextSize? {
         switch chars {
         case "+", "=": size.step(1)
         case "-", "_": size.step(-1)
@@ -738,7 +745,10 @@ private struct AnswerRow: View {
     let remove: () -> Void
     @StateObject private var hovering = ViewState(false)
 
-    private var name: String { [model.title, model.subjectLine].filter { !$0.isEmpty }.joined(separator: " · ") }
+    /// What was done, when that is one of the ready-made things: its symbol at the end says it, and the line has room for what it's about.
+    private var action: AIAction? { model.subjectLine.isEmpty ? nil : model.request.action }
+    private var full: String { [model.title, model.subjectLine].filter { !$0.isEmpty }.joined(separator: " · ") }
+    private var name: String { action == nil ? full : model.subjectLine }
 
     var body: some View {
         Button(action: pick) {
@@ -750,6 +760,7 @@ private struct AnswerRow: View {
                 Spacer(minLength: 0)
                 // Another one still being answered.
                 if model.working, !on, !hovering.value { AISymbol(size: 10) }
+                else if let action, !hovering.value { Image(systemName: action.symbol).font(.system(size: 9.5, weight: .medium)).foregroundStyle(.quiet).frame(width: 14) }
                 if model.isPinned, !hovering.value { Image(systemName: "pin.fill").font(.system(size: 9)).foregroundStyle(.quiet) }
             }
             .padding(.leading, 9).padding(.trailing, hovering.value ? (model.isNew ? 28 : 52) : 9).frame(height: line == nil ? 30 : 42)
@@ -759,7 +770,7 @@ private struct AnswerRow: View {
             }
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain).focusable(false).help(name)
+        .buttonStyle(.plain).focusable(false).help(full).accessibilityLabel(full)
         .accessibilityAddTraits(on ? .isSelected : [])
         .overlay(alignment: .trailing) {
             if hovering.value {
@@ -1317,7 +1328,7 @@ private struct AnswerThread: View {
 
     @ViewBuilder private func said(_ turn: AnswerModel.Turn, last: Bool) -> some View {
         if last, model.working {
-            if model.writing { LiveAnswer(live: model.live, markdown: model.isMarkdown(turn), scale: scale) } else {
+            if model.writing { LiveAnswer(live: model.live, markdown: { model.isMarkdown(turn, written: $0) }, scale: scale) } else {
                 AIWaiting()
                 SlowAnswer(live: model.live, model: model)
             }
@@ -1671,8 +1682,9 @@ private struct AnswerDone: View {
 
 struct LiveAnswer: View {
     @ObservedObject var live: AnswerText
-    let markdown: Bool
+    /// Asked anew as it grows: whether it's a table only shows after a line or two.
+    let markdown: (String) -> Bool
     let scale: Double
 
-    var body: some View { AnswerWords(text: live.text, markdown: markdown, scale: scale) { _ in } }
+    var body: some View { AnswerWords(text: live.text, markdown: markdown(live.text), scale: scale) { _ in } }
 }

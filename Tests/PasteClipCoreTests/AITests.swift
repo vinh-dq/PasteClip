@@ -394,6 +394,8 @@ private final class AIStub: URLProtocol {
     let minute = "* Quota exceeded for metric: x/generate_content_free_tier_requests, limit: 10\nPlease retry in 31.5s."
     #expect(WebTranslator.quotaMessage(minute, model: "m") == "Too many requests to m at once. Try again in a minute.")
     #expect(WebTranslator.quotaMessage("You ran out of credit", model: "m") == nil)
+    let groq = "Rate limit reached for model `m` in organization `org_1` on tokens per minute (TPM): Limit 8000, Used 7507, Requested 876. Please try again in 2.87s."
+    #expect(WebTranslator.quotaMessage(groq, model: "m") == "Too many requests to m at once. Try again in a minute.")
 }
 
 @Test func aTypedMessageIsSortedBeforeItIsAnswered() {
@@ -519,6 +521,7 @@ private final class AIStub: URLProtocol {
     // The same sentence under two names is said once.
     let said = AIGuide.laidOut(gist: "Two bugs.", points: [("Fix", "Send the words along. Then restart the app."), ("What to do", "1. Then restart the app. 2. Try once more.")])
     #expect(said == "Two bugs.\n- **Fix:** Send the words along. Then restart the app.\n- **What to do:** 2. Try once more.")
+    #expect(AIFollowUp.asksToExplain("Giải thích bản dịch này") && AIFollowUp.asksToExplain("please explain it") && !AIFollowUp.asksToExplain("viết lại, giải thích ngắn hơn"))
     #expect(AIFollowUp.asksForLess("ngắn hơn nữa") && AIFollowUp.asksForLess("Make it short") && !AIFollowUp.asksForLess("Which way is shorter if I walk along the river in the evening?"))
 }
 

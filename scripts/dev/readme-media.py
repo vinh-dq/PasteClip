@@ -299,7 +299,8 @@ def translate():
     p += icon("pin", 525, 28, 13, SOFT) + text(22, 67, jp, 12.5, SOFT) + f'<path d="M22 82h508" stroke="{INK}" stroke-opacity=".1"/>'
     p += s.show(0, 5.2, text(22, 109, en, 16), .12) + s.show(5.3, 11, text(22, 109, vi, 16), .12)
     p += text(22, 133, "Google Translate", 11.5, SOFT) + icon("down", 121, 129.5, 8, SOFT)
-    p += field(14, 150, 360, 34) + star(32, 167, 13) + text(48, 171.5, "Change it, or ask about it…", 12.5, FAINT) + text(410, 171.5, "Copy", 13, INK, 650, "middle") + filled(447, 150, 91, 34, "Paste", "⌘↩")
+    p += raised(474, 118, 64, 23, 11.5) + icon("bubble", 488, 129.5, 11, SOFT) + text(498, 133.5, "Chat", 11.5, SOFT, 550)
+    p += field(14, 150, 360, 34) + star(32, 167, 13) + text(48, 171.5, "Change it, or ask anything…", 12.5, FAINT) + text(410, 171.5, "Copy", 13, INK, 650, "middle") + filled(447, 150, 91, 34, "Paste", "⌘↩")
     for x, words, wide in ((14, "More natural", 100), (120, "Shorter", 69), (195, "Explain", 67)): p += outlined(x, 194, words, wide, 27)
     s.add(s.show(2.2, 8.8, f'<g transform="translate(110 150)">{p}</g>'))
     s.pointer([(0, {"x": 102, "y": 112, "opacity": 1}), (.6, {"x": 102}), (1.3, {"x": 316, "y": 120}), (2.4, {"opacity": 1}), (2.6, {"opacity": 0})])

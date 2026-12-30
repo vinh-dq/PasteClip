@@ -13,6 +13,8 @@ final class Walkthrough {
     private var state: ShelfState { shelf.state }
     private var frame: FrameModel { shelf.frame }
     private var passed = 0, failed: [String] = []
+    /// Kept, as in the app: macOS goes on telling it of the trackpad.
+    private var triedPinches: PinchWatch?
     private var part = ""
 
     private func check(_ what: String, _ right: Bool) {
@@ -102,6 +104,90 @@ final class Walkthrough {
         }
         settings.shelfEdge = .bottom; settings.aiPrompts = []
         open()
+    }
+
+    /// Its answers are made up: what becomes of them is what's tried. A label is translated without asking anybody.
+    private func translations(_ history: AnswerHistory) {
+        func translated(_ target: String) -> TranslationModel {
+            let model = TranslationModel(settings: settings, keys: access.keys, access: access)
+            model.tuner.newChat = { [unowned self] in
+                let chat = AnswerModel($0, access: self.access, history: history)
+                history.use(chat)
+                return chat
+            }
+            model.start("Save", target: target); wait(0.1)
+            return model
+        }
+        part = "a translation"
+        let model = translated("vi"), tuner = model.tuner, first = model.shown ?? ""
+        check("is there (\(first))", !first.isEmpty)
+        check("only read, it's in no chat", history.all.isEmpty && tuner.chat == nil)
+        let table = "| A | B |\n|---|---|\n| Lưu | 1 |"
+        tuner.take((table, false), to: .init(title: "as a table"), by: "Gemini", maker: "Changed by Gemini")
+        check("changed, it's in a chat with its text", history.all.count == 1 && tuner.chat?.request.text == "Save" && tuner.chat?.turns.map(\.answer) == [first, table])
+        check("a table is copied as one", model.shownCopy?.plain == "A\tB\nLưu\t1" && model.shownCopy?.html?.contains("<table") == true)
+        check("and shown as one in the chat", tuner.chat.map { $0.isMarkdown($0.turns[1]) && !$0.isMarkdown($0.turns[0]) } == true)
+        tuner.take(("It keeps your work.", true), to: .init(title: "What does it do?"), by: "Gemini", maker: "")
+        check("an answer is kept too, and Paste stays with the text", tuner.chat?.turns.count == 3 && tuner.chat?.answer == table && model.shown == table)
+        // The panel's own buttons, under the mouse.
+        var pressed: [String] = []
+        var view = TranslationView(model: model, tuner: tuner, settings: settings, keys: access.keys, tone: GlowTone())
+        view.onChat = { pressed.append("chat") }
+        view.onPaste = { pressed.append("paste") }
+        let host = HostingView(rootView: view), size = host.fittingSize
+        let window = NSWindow(contentRect: NSRect(origin: .zero, size: size), styleMask: .borderless, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        window.level = .init(Int(CGWindowLevelForKey(.desktopWindow)) - 1)
+        window.orderBack(nil); wait(0.3)
+        func press(_ x: CGFloat, _ y: CGFloat) {
+            for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+                window.sendEvent(NSEvent.mouseEvent(with: type, location: NSPoint(x: x, y: y), modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                                                    windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)!); wait(0.05)
+            }
+        }
+        press(size.width - 45, 71); press(size.width - 30, 71 + 10); press(size.width - 60, 31)
+        check("Chat and Paste answer to a click, Chat at its edge too (\(pressed))", pressed == ["chat", "chat", "paste"])
+        press(size.width - 150, 71); wait(0.1)
+        check("so does the version before (\(tuner.index))", tuner.index == 0)
+        tuner.step(1); window.close()
+
+        tuner.step(-1); tuner.field = "Now politely"
+        let chat = model.goOnInChat()
+        check("the chat goes on from the version on screen", chat === tuner.chat && chat?.answer == first && chat?.turns.count == 4)
+        check("with the words typed", chat?.field == "Now politely" && tuner.field.isEmpty)
+        check("a second time nothing is added", model.goOnInChat() === chat && chat?.turns.count == 4 && history.all.count == 1)
+        chat?.add(answered: .init(question: "Longer", request: "Longer", answer: "Lưu lại"), by: "Gemini")
+        check("gone on with there, it's still the one that opens", model.goOnInChat() === chat && chat?.turns.count == 5 && history.all.count == 1)
+        history.flush()
+        let again = AnswerHistory(access: access); wait(0.3)
+        check("it's there after a restart", again.all.count == 1 && again.all.first?.turns.count == 5 && again.all.first.map { $0.isMarkdown($0.turns[1]) } == true)
+        tuner.take(("Lưu nhé", false), to: .init(title: "casual"), by: "Gemini", maker: "")
+        check("asked in the panel again, that is a chat of its own", tuner.chat !== chat && tuner.chat?.answer == "Lưu nhé" && chat?.turns.count == 5 && history.all.count == 2)
+        // Removed by the user, or gone with a cleared history.
+        if let own = tuner.chat { history.remove(own) }
+        tuner.take(("Lưu nha", false), to: .init(title: "casual again"), by: "Gemini", maker: "")
+        check("a chat that was removed doesn't come back", history.all.count == 2 && tuner.chat?.turns.contains { $0.answer == "Lưu nhé" && $0.question == "casual" } == false && tuner.chat?.answer == "Lưu nha")
+        tuner.chat?.field = "a draft"; tuner.field = "more"
+        check("words typed in both places are kept", model.goOnInChat()?.field == "a draft\nmore")
+        model.choose("ja"); wait(0.1)
+        check("another language is another chat", tuner.chat == nil && history.all.count == 2)
+        check("asked for without a change, it opens too", model.goOnInChat().map { $0 !== chat && $0.turns.count == 1 && !$0.answer.isEmpty } == true && history.all.count == 3)
+
+        part = "a translation in the shelf"
+        store.addText("Save", title: "Label"); wait(0.1); choose("Label")
+        var opened: AnswerModel?
+        frame.newChat = { [unowned self] in AnswerModel($0, access: self.access, history: history) }
+        frame.openChat = { opened = $0 }
+        frame.translate(into: "vi"); wait(0.2)
+        shelf.askAI()
+        check("the AI shortcut goes on with it", opened?.request.text == "Save" && opened?.answer == first)
+        open(); choose("Label"); wait(0.1)
+        if frame.showsMade == false { frame.show(.made) }
+        check("the field is about the translation", frame.asksOfTranslation)
+        frame.ask.field = "make it friendlier"; frame.submit(); wait(0.1)
+        check("what is typed there is asked of it, and answered in the frame", frame.chat?.request.text == "Save" && frame.chat?.turns.last?.question == "make it friendlier" && frame.ask.field.isEmpty)
+        frame.chat?.stop()
     }
 
     private func choose(_ title: String) {
@@ -406,6 +492,7 @@ final class Walkthrough {
         if AXIsProcessTrusted(), !NSApp.isActive {
             var came: [CGFloat] = []
             let watch = PinchWatch { came.append($0.magnification) }
+            triedPinches = watch
             watch.pointer = { .zero }
             watch.cover([CGRect(x: -1, y: -1, width: 2, height: 2)])
             watch.start()
@@ -476,6 +563,12 @@ final class Walkthrough {
             return done(nil)
         }
         if CommandLine.arguments.contains("scroll") { return scroll() }
+        // `translation walk`: a translation changed and asked about, then gone on with in the chat.
+        if CommandLine.arguments.contains("translation") {
+            guard access.canAsk else { return done("AI isn't available on this Mac: nothing was tried") }
+            translations(history)
+            return done(nil)
+        }
         // `asks walk`, `asks top walk`: only the list of all there is to ask, with the mouse.
         if CommandLine.arguments.contains("asks") {
             guard access.canAsk else { return done("AI isn't available on this Mac: nothing was tried") }
