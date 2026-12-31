@@ -60,7 +60,7 @@ public struct KeyFile {
         HKDF<SHA256>.deriveKey(inputKeyMaterial: SymmetricKey(data: Data(machine.utf8)), salt: Data(salt), info: Data("PasteClip API keys".utf8), outputByteCount: 32)
     }
 
-    private static let thisMac: String = {
+    static let thisMac: String = {
         let service = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("IOPlatformExpertDevice"))
         defer { IOObjectRelease(service) }
         return IORegistryEntryCreateCFProperty(service, kIOPlatformUUIDKey as CFString, kCFAllocatorDefault, 0)?.takeRetainedValue() as? String ?? "PasteClip"

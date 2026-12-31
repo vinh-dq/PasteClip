@@ -153,7 +153,7 @@ Skipped one? PasteClip offers it when you need it, or open **Settings → Genera
 
 ### Images and the screen
 
-- **Screenshots**: ⇧⌘1 opens PasteClip's own picker: drag an area, press Space once for a **scrolling capture** (drag a region, scroll it yourself, Space to finish; the frames are joined into one tall image), Space again for a window or popup. Everything on screen is in the picture as it was when you pressed the shortcut: open menus and popups of any app, and PasteClip's own shelf, timers and notes. The result is an image clip, copied; a card in the corner then offers Edit (E), Float (P) and Translate (T); any other key closes it and goes on to the app you're typing in
+- **Screenshots**: ⇧⌘1 opens PasteClip's own picker: drag an area, or switch with the bar at the top (click, or press 1, 2, 3; Space goes on to the next; drag it away from what you want to capture) to a **scrolling capture** (drag a region, scroll it yourself, Space to finish; the frames are joined into one tall image) or a window or popup. Everything on screen is in the picture as it was when you pressed the shortcut: open menus and popups of any app, and PasteClip's own shelf, timers and notes. The result is an image clip, copied; a card in the corner then offers Edit (E), Float (P) and Translate (T); any other key closes it and goes on to the app you're typing in
 - **Mark up images**: ⌘E on an image clip opens an editor with arrows, boxes, text, highlighter, numbers, pixelate, spotlight (dims everything outside the boxes you draw, as many as you like) and crop, each on one key. Esc saves the result as a new clip
 - **Float images**: ⌃F keeps an image above every window. Its text can be selected (drag; double click a word, triple click a row, ⌘A all) and copied (⌘C), read the same way translation reads it, so Vietnamese, English and Japanese in one sentence copy right. Scroll up or down to make it clearer or fainter, pinch to zoom
 - **Copy text from the screen**: ⇧⌘1, pick an area, press C, and its text is copied. Do it often? Give it a shortcut of its own in Settings → Shortcuts. English, Vietnamese, Japanese and Chinese by default; more languages in Settings → Capture. Read on your Mac with Vision (needs Screen Recording permission)
@@ -166,15 +166,17 @@ Skipped one? PasteClip offers it when you need it, or open **Settings → Genera
 
 - **Notes on the screen edge**: a slim bar with a coloured pill per note sits on the right edge of the screen. Rest the pointer on it and it opens into one tab per note; point at a tab to peek at the note, click to write. Drag a tab to reorder your notes; right-click one to pin, colour, copy, archive or delete it. Not while you scroll or drag
 - **Writing**: plain Markdown that is styled as you type, with the marks out of the way (bold, italic, strikethrough, highlight, code, headings, lists, quotes, tasks you tick with a click); Type `/` on an empty line for a format menu (title, checklist, list, quote, highlight, code), or select text for a bar of formats; Return continues a list, Tab and ⇧Tab indent and outdent; drag a line by the grip in its left margin, or by its bullet or checkbox, to reorder it (its sub-items go along, Esc cancels, ⌘Z undoes); find, undo, font and size, eight colours on tinted Liquid Glass. Links open with ⌘-click. Notes save as you type; pin one to keep it on screen, archive or delete it (with Undo)
-- **Save as Note**: right-click a text clip in the shelf. ⌥⌘N a new note, ⌥⌘A all notes, ⌥⌘L archived notes (changeable). Notes live in a file on this Mac, not encrypted; import and export in Settings → Notes
+- **Save as Note**: right-click a text clip in the shelf. ⌥⌘N a new note, ⌥⌘A all notes, ⌥⌘L archived notes (changeable). Notes live in an encrypted file on this Mac; import and export in Settings → Notes
 
 ### Privacy and settings
 
 - **Only what you need**: Settings → Features has a switch for each part of the app: paste stack, capture, floating images, AI, translation, timers, notes. Off, its buttons, menu items and shortcuts go away; nothing you made is deleted
 - **Settings that show what they do**: the shelf, screenshots, translation, timers and notes each open with a short looping picture of the feature that follows your settings and shortcuts, and short choices sit side by side instead of in menus
-- **Privacy**: skips clips that password managers mark as private, and anything copied in apps you exclude
+- **Privacy**: skips clips that password managers mark as private, and anything copied in apps you exclude. Links in a copied text open only web pages, e-mail and phone numbers
+- **Encrypted**: clips, pinboards, AI chats, notes and timers are files on this Mac, in `~/Library/Application Support/PasteClip`, encrypted for this Mac (AES-256). A copy of them or a backup can't simply be read; on another Mac they can't be opened, so export your notes before you move. It doesn't stop a program made to attack PasteClip that already runs under your account
+- **Keys and passwords**: API keys, tokens, private keys, `.env` values and passwords in links are recognised on this Mac, covered in the shelf and deleted from it after 10 minutes (or an hour, a day, like others). They paste in full; ⌘J shows them, ⌘K keeps them, and in the shelf AI and translation get them only if you say so. A password standing alone looks like any word and isn't recognised
 - **Light or dark**: the sun / moon button at the top right of the shelf switches PasteClip between light and dark; Settings → General → Appearance goes back to following the system
-- **Settings**: paste into the front app or only copy, always plain text, history retention, translation (languages and their order, service, API keys), privacy options (screen sharing, link previews (off unless you turn them on), passwords, temporary clips, ignored apps), shortcuts, sounds, launch at login
+- **Settings**: paste into the front app or only copy, always plain text, how long and how many clips are kept (10 minutes to a month, 10 to 5,000), translation (languages and their order, service, API keys), privacy options (screen sharing, link previews (off unless you turn them on), passwords, temporary clips, ignored apps), shortcuts, sounds, launch at login
 
 See [docs/SPEC.md](docs/SPEC.md) for the full functional spec.
 
@@ -208,7 +210,7 @@ shortcuts, so change any that get in the way.
 | ⌃V | Open or close the shelf |
 | ⌃⇧C | Start or stop the paste stack |
 | ⌃⇧V | Paste the next clip from the stack |
-| ⇧⌘1 | Screenshot: an area, then Space for a scrolling capture (scroll by hand, Space to finish), Space again for a window, Space again for the area; saved as a clip and copied; a card in the corner offers Copy Text C, Edit E, Float P, Translate T, Ask AI A (Settings → Capture can instead always copy, edit or float) |
+| ⇧⌘1 | Screenshot: 1 an area, 2 a scrolling capture (scroll by hand, Space to finish), 3 a window; Space goes from one to the next; saved as a clip and copied; a card in the corner offers Copy Text C, Edit E, Float P, Translate T, Ask AI A (Settings → Capture can instead always copy, edit or float) |
 | ⇧⌘2 | Translate an area of the screen in one step: the translation floats over it, where the text was (not set on a new install; use ⇧⌘1, then T) |
 | ⌥&#96; | Copy text from an area of the screen in one step (not set on a new install; use ⇧⌘1, then C) |
 | ⌃F | Float the latest image (with the shelf open: the selected images) |
@@ -315,6 +317,8 @@ Sources/
     TextRecognizer.swift  Text in images through Vision, one pass per writing system, merged line by line
     ImageMarkup.swift     Image marks, drawing and saving them; opacity steps of floating images
     ImageTranslation.swift  Lines into paragraphs, and translations drawn where the text was
+    Vault.swift           Everything saved, encrypted for this Mac
+    Secrets.swift         Keys and passwords in a copied text, told by their looks
     PictureTranslator.swift Translates the text of a picture with a model that sees it
     AIActions.swift       Ready-made AI actions, saved prompts and what models are told
     DocumentText.swift    The text of PDF, Word, Excel and PowerPoint files

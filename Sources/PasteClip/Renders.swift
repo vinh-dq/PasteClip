@@ -439,6 +439,19 @@ enum Renders {
         }
         shot("color", store.items.first { $0.kind == .color })
         shot("link", store.items.first { $0.kind == .link })
+        // Made up, and put together here: written out whole it would be taken for a leaked one.
+        store.addText("-----BEGIN PRIVATE KEY-----\n" + String(repeating: "madeUpLemon0", count: 5) + "\n-----END PRIVATE KEY-----", source: "Terminal")
+        func copied(_ text: String) -> ClipItem? { board.clearContents(); board.setString(text, forType: .string); store.poll(); return store.items.first }
+        let key = copied("sk-proj-" + String(repeating: "Lem0nade", count: 6) + "4F9a")
+        let env = copied("APP_NAME=lemonade-stand\nAPP_PORT=8080\nDB_PASSWORD=made-up-sour-lemon\nPAYMENT_SECRET=demo51LemonNotReal\nMAP_API_KEY=demo-map-000-111")
+        store.addText("postgres://lemon:made-up-sour@db.example.com:5432/stand", source: "Terminal")
+        shot("secret", key)
+        shot("secret-env", env)
+        shot("secret-shown", env) { frame.toggleSecret() }
+        shot("secret-large", env, large: true)
+        shot("secret-kept", key) { frame.keepSecret(); RunLoop.main.run(until: Date().addingTimeInterval(0.1)); frame.follow() }
+        shot("secret-asked", env) { frame.translate() }
+        shot("secret-asked-large", env, large: true) { frame.translate() }
         shot("file", store.items.first { $0.kind == .file })
         shot("edit", long) { frame.edit() }
         frame.leaveEditing()

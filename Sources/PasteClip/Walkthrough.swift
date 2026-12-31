@@ -24,7 +24,7 @@ final class Walkthrough {
     private func wait(_ seconds: TimeInterval = 0.06) { RunLoop.main.run(until: Date().addingTimeInterval(seconds)) }
 
     // Letters, digits and signs by the key they are on.
-    private static let codes: [String: UInt16] = ["a": 0, "s": 1, "f": 3, "c": 8, "e": 14, "r": 15, "y": 16, "1": 18, "2": 19, "3": 20, "n": 45, "z": 6, "i": 34, "=": 24, "-": 27, "0": 29,
+    private static let codes: [String: UInt16] = ["a": 0, "s": 1, "f": 3, "c": 8, "e": 14, "r": 15, "y": 16, "1": 18, "2": 19, "3": 20, "n": 45, "z": 6, "i": 34, "j": 38, "k": 40, "=": 24, "-": 27, "0": 29,
                                                   "return": 36, "tab": 48, "space": 49, "delete": 51, "esc": 53, "left": 123, "right": 124, "down": 125, "up": 126]
 
     private func press(_ key: String, _ held: NSEvent.ModifierFlags = []) {
@@ -503,6 +503,141 @@ final class Walkthrough {
         press("esc"); press("esc")
     }
 
+    private func picture(_ name: String, _ window: NSWindow) {
+        try? FileManager.default.createDirectory(atPath: CommandLine.arguments[2], withIntermediateDirectories: true)
+        let shot = Process()
+        shot.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
+        shot.arguments = ["-x", "-o", "-l\(window.windowNumber)", CommandLine.arguments[2] + "/picker-\(name).png"]
+        try? shot.run(); shot.waitUntilExit()
+    }
+
+    private func picker() {
+        part = "picker"
+        let picker = ScreenPicker()
+        guard let screen = NSScreen.screens.first, let back = NSImage(data: Renders.sample(CGSize(width: 1600, height: 1000), lines: ["Lemonade stand"]))?.cgImage(forProposedRect: nil, context: nil, hints: nil),
+              let window = picker.tryOut(over: back) else { return check("opens", false) }
+        wait(0.4)
+        func mouse(_ type: NSEvent.EventType, _ x: CGFloat, _ y: CGFloat) {
+            window.sendEvent(NSEvent.mouseEvent(with: type, location: NSPoint(x: x, y: screen.frame.height - y), modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)!)
+            wait(0.05)
+        }
+        func key(_ code: UInt16, _ letters: String) {
+            window.sendEvent(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber, context: nil, characters: letters, charactersIgnoringModifiers: letters, isARepeat: false, keyCode: code)!)
+            wait(0.05)
+        }
+        // Its buttons, from its left: the grip, then Area, Scroll and Window.
+        let middle = screen.frame.width / 2
+        func bar() -> CGRect { picker.switchFrame(from: screen) }
+        func modes(_ where_: String) {
+            for (name, x, mode) in [("Window", bar().maxX - 50, PickMode.window), ("Scroll", bar().minX + 175, .scroll), ("Area", bar().minX + 75, .area)] {
+                mouse(.leftMouseDown, x, bar().midY); mouse(.leftMouseUp, x, bar().midY)
+                check("\(name) with the mouse\(where_)", picker.mode == mode && picker.isOpen && !picker.isDragging)
+            }
+        }
+        func drag(_ x: CGFloat, _ y: CGFloat, by dx: CGFloat, _ dy: CGFloat) {
+            mouse(.leftMouseDown, x, y)
+            for step in 1...6 { mouse(.leftMouseDragged, x + dx * CGFloat(step) / 6, y + dy * CGFloat(step) / 6) }
+            mouse(.leftMouseUp, x + dx, y + dy)
+        }
+        modes("")
+        var kept = CGPoint.zero
+        picker.onSwitchMoved = { kept = $0 }
+        let start = bar()
+        drag(start.minX + 15, start.midY, by: -120, 200)
+        check("dragged by its grip", abs(bar().minX - start.minX + 120) < 2 && abs(bar().minY - start.minY - 200) < 2 && kept == picker.switchPlace && picker.mode == .area)
+        drag(bar().maxX - 50, bar().midY, by: 90, 60)
+        check("dragged by a button, which isn't pressed", abs(bar().minX - start.minX + 30) < 2 && picker.mode == .area && !picker.isDragging)
+        modes(" after a drag")
+        mouse(.leftMouseDown, start.midX, start.midY); mouse(.leftMouseDragged, start.midX + 50, start.midY + 40)
+        check("an area begins where it was", picker.isDragging)
+        mouse(.leftMouseDragged, start.midX, start.midY); mouse(.leftMouseUp, start.midX, start.midY)
+        for (name, dx, dy) in [("top left", -4000.0, -4000.0), ("bottom left", 0, 4000), ("bottom right", 4000, 0), ("top right", 0, -4000)] {
+            drag(bar().minX + 15, bar().midY, by: dx, dy); wait(0.1)
+            check("whole on the screen, \(name)", CGRect(origin: .zero, size: screen.frame.size).insetBy(dx: 10, dy: 10).contains(bar()))
+            modes(" at the \(name)")
+            picture("at-\(name.replacingOccurrences(of: " ", with: "-"))", window)
+        }
+        picker.switchPlace = PickModel.start; wait(0.2)
+        check("back where it starts", abs(bar().minX - start.minX) < 1 && abs(bar().minY - start.minY) < 1)
+        for (code, letters, mode) in [(20, "3", PickMode.window), (19, "2", .scroll), (18, "1", .area), (85, "3", .window), (84, "2", .scroll), (83, "1", .area)] as [(UInt16, String, PickMode)] {
+            key(code, letters); check("\(letters) after a press", picker.mode == mode)
+        }
+        for mode in [PickMode.scroll, .window, .area] { key(49, " "); check("Space goes on", picker.mode == mode) }
+        // The hint, and all beside the switch, let the pointer through: an area can begin there.
+        for (what, y) in [("under the hint", start.maxY + 25), ("below", 400), ("above", 30)] {
+            mouse(.leftMouseDown, middle, y); mouse(.leftMouseDragged, middle + 60, y + 60)
+            check("a drag begins \(what)", picker.isDragging)
+            key(20, "3"); check("no switch while dragging", picker.mode == .area)
+            // Back to where it began: nothing is taken.
+            mouse(.leftMouseDragged, middle, y); mouse(.leftMouseUp, middle, y)
+            check("too small to be one", !picker.isDragging && picker.isOpen)
+        }
+        for (code, name) in [(18, "area"), (19, "scroll"), (20, "window")] as [(UInt16, String)] {
+            window.appearance = NSAppearance(named: name == "window" ? .darkAqua : .aqua)
+            key(code, ""); wait(0.4)
+            picture(name, window)
+        }
+        key(53, "\u{1b}"); check("Esc closes it", !picker.isOpen)
+    }
+
+    private func secrets() {
+        part = "secrets"
+        // Nobody's: nothing is sent anywhere.
+        let service = OtherService(name: "Stand", address: "https://stand.invalid/v1")
+        settings.otherServices = [service]
+        settings.translationService = .other(service.id)
+        let words = "APP_NAME=stand\nDB_PASSWORD=made-up-sour-lemon"
+        /// As another app copies it, which is what is deleted early.
+        func copy(_ text: String) { shelf.hide(); board.clearContents(); board.setString(text, forType: .string); store.poll(); wait(0.2); open() }
+        copy(words)
+        // Where the frame draws it: the row under the text, and the one with Paste.
+        func row(_ fromRight: CGFloat) { click(frame.place.maxX - fromRight, frame.place.maxY - 71) }
+        func action(_ fromRight: CGFloat) { click(frame.place.maxX - fromRight, frame.place.maxY - 28) }
+        func text() -> String { views(NSTextView.self, in: shelf.frameHost).map(\.string).joined(separator: "|") }
+        var sent: String? { if case .translation(let model) = frame.made { model.text } else { nil } }
+        func chooseCopied() { while state.selection > 0 { press("left") }; wait(0.2) }
+        chooseCopied(); frame.translate(); wait(0.2); press("e", .command); wait(0.3); press("esc"); wait(0.2)
+        check("changing the clip takes the question away", frame.secretQuestion == nil && !state.editing)
+        if access.canAsk {
+            frame.translate(); wait(0.2); press("a"); wait(0.3)
+            check("the list of AI takes its place", frame.listShown && frame.secretQuestion == nil && isWriting)
+            press("esc"); wait(0.2)
+        }
+        for large in [false, true] {
+            if state.enlarged != large { press("space") }
+            chooseCopied()
+            check("covered", !text().contains("sour") && text().contains("APP_NAME=stand"))
+            press("j", .command); wait(0.2); check("⌘J shows it", text().contains("made-up-sour-lemon"))
+            press("j", .command); wait(0.2); check("⌘J covers it again", !text().contains("sour"))
+            row(146); wait(0.2); check("Show is pressed with the mouse", text().contains("made-up-sour-lemon"))
+            press("right"); press("left"); wait(0.2); check("covered again after walking on", !text().contains("sour"))
+            frame.translate(); wait(0.25)
+            check("a service asks first, and sees no password", frame.secretQuestion != nil && sent == nil && !text().contains("sour") && text().contains("[hidden]"))
+            press("esc"); wait(0.2); check("Esc sends nothing", frame.secretQuestion == nil && frame.made == nil && shelf.isVisible)
+            frame.translate(); wait(0.2); press("return"); wait(0.2)
+            check("Return sends it without them", sent?.contains("[hidden]") == true && sent?.contains("sour") == false && shelf.isVisible)
+            frame.drop(); wait(0.2)
+            if !large {
+                frame.translate(); wait(0.2); action(60); wait(0.2); check("Cancel with the mouse", frame.secretQuestion == nil && frame.made == nil)
+                frame.translate(); wait(0.2); action(159); wait(0.2); check("Send All with the mouse", sent == words)
+                frame.drop(); wait(0.2)
+                frame.translate(); wait(0.2); click(frame.place.minX + 60, frame.place.maxY - 28); wait(0.2); check("Send Without Secrets with the mouse", sent?.contains("[hidden]") == true)
+                frame.drop(); wait(0.2)
+                frame.translate(); wait(0.2); press("right"); wait(0.1); check("walking on leaves the question", frame.secretQuestion == nil && frame.made == nil)
+                chooseCopied()
+            }
+        }
+        check("still to be deleted", state.selectedItem?.goesAt != nil)
+        press("space"); wait(0.2); row(58); wait(0.2)
+        check("Keep with the mouse", state.selectedItem?.goesAt == nil && state.selectedItem?.secret != nil)
+        copy("ghp_" + String(repeating: "Lem0", count: 9)); chooseCopied(); check("goes early", state.selectedItem?.goesAt != nil)
+        press("k", .command); wait(0.1); check("⌘K keeps it", state.selectedItem?.goesAt == nil)
+        press("return"); wait(0.2)
+        check("Return pastes it whole", board.string(forType: .string) == "ghp_" + String(repeating: "Lem0", count: 9) && !shelf.isVisible)
+        open(); choose("Clip 3"); press("j", .command); press("k", .command); wait(0.1)
+        check("an ordinary clip has none of it", frame.secret == nil && text().contains("Line 3") && shelf.isVisible)
+    }
+
     func run() {
         try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         let defaults = UserDefaults(suiteName: suite)!
@@ -573,6 +708,16 @@ final class Walkthrough {
         if CommandLine.arguments.contains("asks") {
             guard access.canAsk else { return done("AI isn't available on this Mac: nothing was tried") }
             pressAsks(atTop: CommandLine.arguments.contains("top")) { asked.last?.title }
+            return done(nil)
+        }
+        // `picker walk`: the ways of taking a screenshot, switched with the mouse and by keys. Takes none.
+        if CommandLine.arguments.contains("picker") {
+            picker()
+            return done(nil)
+        }
+        // `secrets walk`: clips with keys and passwords, by keys and with the mouse.
+        if CommandLine.arguments.contains("secrets") {
+            secrets()
             return done(nil)
         }
         if CommandLine.arguments.contains("fade") {

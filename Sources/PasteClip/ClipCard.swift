@@ -26,7 +26,7 @@ struct ClipCard: View {
         .frame(height: Self.height)
         .contentShape(RoundedRectangle(cornerRadius: Self.cornerRadius, style: .continuous))
         .onReceive(Publishers.MergeMany(CardLook.awaited(item, store: store, previews: showLinkPreview)).receive(on: DispatchQueue.main)) { _ in arrivals.value += 1 }
-        .accessibilityLabel(item.title ?? item.text ?? item.kind.label)
+        .accessibilityLabel(item.title ?? item.shownText ?? item.kind.label)
     }
 }
 

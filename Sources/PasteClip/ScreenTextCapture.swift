@@ -66,7 +66,7 @@ final class ScreenTextCapture {
     /// `isOwn` for a file made only to be read, which goes then.
     private func recognize(_ file: URL, isOwn: Bool = true) {
         // No file means the selection was cancelled.
-        guard let source = CGImageSourceCreateWithURL(file as CFURL, nil),
+        guard let source = Vault.shared.picture(at: file),
               let image = CGImageSourceCreateImageAtIndex(source, 0, nil)
         else {
             if isOwn { try? FileManager.default.removeItem(at: file) }
@@ -126,6 +126,8 @@ final class ScreenshotCapture {
     init(store: ClipStore, settings: AppSettings) {
         self.store = store
         self.settings = settings
+        if settings.pickerPlace.count == 2 { picker.switchPlace = CGPoint(x: min(max(settings.pickerPlace[0], 0), 1), y: min(max(settings.pickerPlace[1], 0), 1)) }
+        picker.onSwitchMoved = { settings.pickerPlace = [$0.x, $0.y] }
     }
 
     /// `hiding` (the card about the last screenshot) stays out of the picture, as this one's own

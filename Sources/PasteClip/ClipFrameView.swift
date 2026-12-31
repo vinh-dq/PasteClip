@@ -123,7 +123,7 @@ struct ClipFrameView: View {
         if state.renamingID == item.id {
             NameField(item: item, store: store, focus: $focus, field: .name) { if state.renamingID == item.id { state.renamingID = nil } }
         } else {
-            Text(item.title ?? item.sourceName ?? item.kind.label).font(.system(size: 13, weight: .semibold)).lineLimit(1)
+            Text(item.title ?? item.secret ?? item.sourceName ?? item.kind.label).font(.system(size: 13, weight: .semibold)).lineLimit(1)
                 .frame(maxWidth: large ? 240 : frame.made == nil || writes ? 140 : 74, alignment: .leading).fixedSize(horizontal: true, vertical: false)
                 .contentShape(Rectangle())
                 .onTapGesture { state.startRenaming(state.selection) }
@@ -169,12 +169,19 @@ struct ClipFrameView: View {
     // MARK: - Content
 
     private var content: some View {
+        VStack(spacing: 8) {
+            shownContent
+            if !writes, frame.secretQuestion == nil, let secret = frame.secret { SecretRow(item: secret, isShown: frame.uncovered == secret.id, toggle: frame.toggleSecret, keep: frame.keepSecret) }
+        }
+    }
+
+    private var shownContent: some View {
         ZStack(alignment: .topLeading) {
-            if writes { editor } else if frame.items.isEmpty { empty } else if side == .both { both } else if frame.showsMade { made } else { original }
+            if writes { editor } else if let question = frame.secretQuestion { SecretAsked(question: question) } else if frame.items.isEmpty { empty } else if side == .both { both } else if frame.showsMade { made } else { original }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .overlay(alignment: .bottomTrailing) {
-            if !large, !writes, overflows.value, readsOn {
+            if !large, !writes, frame.secretQuestion == nil, overflows.value, readsOn {
                 ReadAll { state.enlarge(true) }.padding(2)
             }
         }
@@ -225,8 +232,13 @@ struct ClipFrameView: View {
 
     private var textSize: CGFloat { side == .both ? FrameText.beside : large ? FrameText.large : FrameText.small }
 
+    private func isCovered(_ item: ClipItem) -> Bool { item.secret != nil && frame.uncovered != item.id }
+
     @ViewBuilder private func clip(_ item: ClipItem, beside: Bool = false) -> some View {
         switch item.kind {
+        case .text where isCovered(item), .link where isCovered(item):
+            FrameText(text: FrameText.plain(item.shownText ?? "", size: textSize, isCode: true),
+                      inset: large ? NSSize(width: beside ? 8 : 12, height: 8) : NSSize(width: 0, height: 2)) { overflows.value = $0 }
         case .text:
             FrameText(text: FrameText.words(of: item, store: store, size: textSize, settled: frame.settled),
                       inset: large ? NSSize(width: beside ? 8 : 12, height: 8) : NSSize(width: 0, height: 2)) { overflows.value = $0 }
@@ -322,6 +334,11 @@ struct ClipFrameView: View {
             if writes {
                 FrameButton(title: "Save", key: "esc", prominent: true, fills: !large, width: large ? 134 : nil, help: "Save (Esc or ⌘S)") { frame.save() }
                 FrameButton(title: "Discard", key: "⌥esc", fills: !large, width: large ? 134 : nil, help: "Leave it as it was (⌥Esc)") { frame.leaveEditing() }
+                if large { Spacer(minLength: 0) }
+            } else if frame.secretQuestion != nil {
+                FrameButton(title: "Send Without Secrets", key: "↩", prominent: true, fills: !large, width: large ? 200 : nil, help: "They are left out (Return)") { frame.answerSecretQuestion(sendsAll: false) }
+                FrameButton(title: "Send All", width: 86, help: "With the keys and passwords in it") { frame.answerSecretQuestion(sendsAll: true) }
+                FrameButton(title: "Cancel", key: "esc", width: 96, help: "Send nothing (Esc)") { frame.answerSecretQuestion(sendsAll: nil) }
                 if large { Spacer(minLength: 0) }
             } else if !frame.items.isEmpty {
                 let isAsking = frame.listShown && frame.asks
@@ -493,6 +510,44 @@ private struct ReadAll: View {
     }
 }
 
+/// Under a clip whose keys and passwords are covered: how long it stays, a look at it, and a way to keep it.
+private struct SecretRow: View {
+    let item: ClipItem
+    let isShown: Bool
+    let toggle: () -> Void, keep: () -> Void
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Image(systemName: "lock.fill").font(.system(size: 10.5)).foregroundStyle(.quiet).accessibilityHidden(true)
+            // Told anew while the shelf stays open.
+            TimelineView(.periodic(from: .now, by: 15)) { _ in
+                Text(item.timeLeft.map { "Deletes in \($0)" } ?? "Kept like other clips").font(.system(size: 12)).foregroundStyle(.quiet).monospacedDigit().lineLimit(1)
+            }
+            Spacer(minLength: 0)
+            FrameButton(title: isShown ? "Hide" : "Show", key: "⌘J", width: 82, height: 26, help: isShown ? "Cover it again (⌘J)" : "Show the whole text (⌘J)", action: toggle)
+            if item.timeLeft != nil { FrameButton(title: "Keep", key: "⌘K", width: 82, height: 26, help: "Keep it as long as other clips (⌘K)", action: keep) }
+        }
+        .padding(.leading, 11).padding(.trailing, 5).frame(height: 36)
+        .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Color.primary.opacity(0.05)))
+    }
+}
+
+/// Before a clip with secrets goes to a service: what it would get without them.
+private struct SecretAsked: View {
+    let question: FrameModel.SecretQuestion
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text(question.isOfSeveral ? "Keys or passwords are in these clips" : question.name == ".env" ? "This clip has keys or passwords" : "This clip has a secret: \(question.name)").font(.system(size: 13, weight: .semibold))
+            Text("\(question.service) would get this, without them:").font(.system(size: 12)).foregroundStyle(.quiet)
+            FrameText(text: FrameText.plain(question.words, size: FrameText.small, isCode: true), inset: NSSize(width: 6, height: 8))
+                .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Color.primary.opacity(0.05)))
+                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous)).padding(.top, 5)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+    }
+}
+
 /// Two or three views of the same, one picked.
 struct FrameSegments: View {
     let choices: [String]
@@ -539,6 +594,7 @@ struct FrameButton: View {
     var fills = false
     /// As wide whatever it says, so that those beside it stay where they are.
     var width: CGFloat?
+    var height: CGFloat = 32
     let help: String
     let action: () -> Void
     @StateObject private var hovering = ViewState(false)
@@ -553,7 +609,7 @@ struct FrameButton: View {
                 if let key { Text(key).font(.system(size: 11, weight: .medium, design: .rounded)).opacity(0.7).fixedSize() }
             }
             .foregroundStyle(!isEnabled ? Color.faint : prominent ? .onInk : .primary)
-            .padding(.horizontal, width != nil ? 0 : title == nil ? 9 : 14).frame(maxWidth: fills ? .infinity : nil).frame(width: width, height: 32)
+            .padding(.horizontal, width != nil ? 0 : title == nil ? 9 : 14).frame(maxWidth: fills ? .infinity : nil).frame(width: width, height: height)
             .background { if prominent, isEnabled { FlatFill(shape: shape, hovering: hovering.value) } else if prominent { shape.fill(Color.primary.opacity(0.07)) } else { RaisedFill(shape: shape, hovering: hovering.value && isEnabled) } }
             .contentShape(shape)
         }
@@ -628,7 +684,7 @@ private struct SeveralClips: View {
                     HStack(spacing: 8) {
                         ClipIcon(item: item, size: 16)
                         Text(item.title ?? (item.kind == .image ? "Picture" : item.kind == .file ? (item.filePaths ?? []).map { ($0 as NSString).lastPathComponent }.joined(separator: ", ")
-                             : String((item.text ?? "").prefix(200)).split(whereSeparator: \.isWhitespace).joined(separator: " "))).font(.system(size: 12.5)).lineLimit(1)
+                             : String((item.shownText ?? "").prefix(200)).split(whereSeparator: \.isWhitespace).joined(separator: " "))).font(.system(size: 12.5)).lineLimit(1)
                     }
                     .frame(height: 22)
                 }

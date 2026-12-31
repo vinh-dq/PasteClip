@@ -106,12 +106,13 @@ struct AnswerAttachment: Identifiable, Codable {
         if item.kind == .file, !item.isImage, let path = item.filePaths?.first { return await file(URL(fileURLWithPath: path)) }
         if item.isImage {
             guard let made = store.pictureURL(for: item).flatMap(AIPicture.jpeg(at:)).map({ AnswerAttachment(name: item.title ?? "Picture", content: .picture($0)) }) else { return .failure(.picture) }
-            if let url = store.pictureURL(for: item), let data = try? Data(contentsOf: url) {
+            if let url = store.pictureURL(for: item), let data = Vault.shared.read(url) {
                 readLater(made) { await AIPicture.text(in: data, languages: TextRecognizer.defaultLanguages) }
             }
             return .success(made)
         }
-        return item.text.map { .success(.text($0, name: item.title)) } ?? .failure(.kind)
+        // Whoever wants a key in a chat types or pastes it there.
+        return item.withoutSecrets.text.map { .success(.text($0, name: item.title ?? item.secret)) } ?? .failure(.kind)
     }
 
     /// What ⌘V should attach, made ready by the closure away from the main thread; nil in it for what
@@ -306,7 +307,7 @@ struct AttachMenu: View {
         if let title = item.title { return title }
         guard !item.isImage else { return "Picture · " + item.date.formatted(date: .omitted, time: .shortened) }
         if let path = item.filePaths?.first { return (path as NSString).lastPathComponent }
-        return (item.text ?? "").prefix(length * 3).split(whereSeparator: \.isWhitespace).joined(separator: " ").prefix(length).description
+        return (item.shownText ?? "").prefix(length * 3).split(whereSeparator: \.isWhitespace).joined(separator: " ").prefix(length).description
     }
 
     private func choose() {

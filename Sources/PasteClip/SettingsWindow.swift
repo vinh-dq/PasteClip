@@ -347,9 +347,11 @@ private struct GeneralPage: View {
         }
         PermissionsGroup(settings: settings)
         SettingsGroup("History", footer: "Clips on a pinboard are always kept.") {
-            SettingRow("Keep clips for") { RetentionSlider(name: "Keep clips for", days: $settings.retentionDays) }
+            SettingRow("Keep clips for") {
+                StepSlider(name: "Keep clips for", steps: ClipAge.steps, title: ClipAge.title, value: Binding { settings.retentionMinutes } set: { keep(settings.historyLimit, for: $0) })
+            }
             SettingRow("Keep at most") {
-                PillPicker(label: "Keep at most", values: AppSettings.historyLimits, selection: $settings.historyLimit) { $0.formatted() }
+                StepSlider(name: "Keep at most", steps: AppSettings.historyLimits, title: { "\($0.formatted()) clips" }, value: Binding { settings.historyLimit } set: { keep($0, for: settings.retentionMinutes) })
             }
             SettingRow("Erase history", "Deletes every clip that isn't on a pinboard.") {
                 Button("Erase…", role: .destructive, action: eraseHistory)
@@ -364,6 +366,27 @@ private struct GeneralPage: View {
         } catch {
             launchAtLogin.value = SMAppService.mainApp.status == .enabled
             NSAlert(error: error).runModal()
+        }
+    }
+
+    /// A slider is let go in the wrong place easily, and what goes then doesn't come back: said first.
+    private func keep(_ limit: Int, for minutes: Int) {
+        guard limit != settings.historyLimit || minutes != settings.retentionMinutes else { return }
+        let set = {
+            if settings.historyLimit != limit { settings.historyLimit = limit }
+            if settings.retentionMinutes != minutes { settings.retentionMinutes = minutes }
+        }
+        // By what is kept now: clips given time by an update aren't counted as lost by the other slider.
+        let lost = store.losing(limit: limit, minutes: minutes == settings.retentionMinutes ? 0 : minutes)
+        guard lost > 0 else { return set() }
+        // After the slider has let go of the mouse.
+        DispatchQueue.main.async {
+            let alert = NSAlert()
+            alert.messageText = lost == 1 ? "Delete 1 clip now?" : "Delete \(lost.formatted()) clips now?"
+            alert.informativeText = "They are older or more than what you want to keep. Clips on a pinboard stay. This can't be undone."
+            alert.addButton(withTitle: "Delete")
+            alert.addButton(withTitle: "Cancel")
+            if alert.runModal() == .alertFirstButtonReturn { set() }
         }
     }
 
@@ -409,35 +432,49 @@ private struct ShelfPage: View {
     }
 }
 
-/// Day / Week / Month / 3 months / Year.
+/// How long chats are kept.
 private struct RetentionSlider: View {
     let name: String
     var steps = RetentionStep.allCases
     @Binding var days: Int
+
+    var body: some View {
+        StepSlider(name: name, steps: steps.map(\.rawValue), title: { RetentionStep(days: $0).title }, value: $days)
+    }
+}
+
+/// A few lengths or numbers on a slider, the one under the knob said beside it.
+private struct StepSlider: View {
+    let name: String
+    let steps: [Int]
+    let title: (Int) -> String
+    @Binding var value: Int
     /// The step under the knob while it's dragged. It counts once let go: passing over Day on the
     /// way to Week must not delete what's older than a day.
     @StateObject private var draggedState = ViewState<Int?>(nil)
     @StateObject private var dragging = ViewState(false)
     private var dragged: Int? { draggedState.value }
-    private var shown: Int { dragged ?? days }
+    private var shown: Int { dragged ?? value }
+    /// The step nearest to a value from an earlier version.
+    private func index(_ value: Int) -> Int { steps.indices.min { abs(steps[$0] - value) < abs(steps[$1] - value) } ?? 0 }
 
     var body: some View {
         HStack(spacing: 10) {
-            Text(RetentionStep(days: shown).title).font(.system(size: 12.5)).foregroundStyle(.quiet)
+            Text(title(steps[index(shown)])).font(.system(size: 12.5)).foregroundStyle(.quiet)
             FlatSlider(value: Binding(
-                get: { Double(steps.firstIndex(of: RetentionStep(days: shown)) ?? steps.count - 1) },
+                get: { Double(index(shown)) },
                 set: {
-                    let step = steps[Int($0.rounded())].rawValue
-                    if dragging.value { draggedState.value = step } else { days = step }
+                    let step = steps[Int($0.rounded())]
+                    if dragging.value { draggedState.value = step } else { value = step }
                 }
             ), range: 0...Double(steps.count - 1), label: name) { editing in
                 dragging.value = editing
                 if !editing, let step = dragged {
-                    days = step
+                    value = step
                     draggedState.value = nil
                 }
             }
-            .accessibilityValue(RetentionStep(days: shown).title)
+            .accessibilityValue(title(steps[index(shown)]))
         }
     }
 }
@@ -450,7 +487,7 @@ private struct ScreenshotsPage: View {
 
     var body: some View {
         ScreenshotPreview(action: settings.activeScreenshotAction)
-        SettingsGroup(footer: "Drag an area; Space switches to a scrolling capture or a window, Esc cancels. "
+        SettingsGroup(footer: "Drag an area. At the top, or with 1, 2, 3 or Space, switch to a scrolling capture or a window; Esc cancels. "
                       + "The screenshot is always copied and kept as a clip.") {
             SettingRow("Capture the screen") { ShortcutField(combo: $settings.screenshotHotKey, settings: settings) }
             SettingRow("Afterwards") {
@@ -1756,6 +1793,14 @@ private struct PrivacyPage: View {
             SettingToggle("Skip passwords", "Don't save clips that password managers mark as private.", isOn: $settings.skipConcealed)
             SettingToggle("Skip temporary clips", "Don't save clips that apps mark as temporary or generated automatically.", isOn: $settings.skipTransient)
         }
+        SettingsGroup("Keys and passwords", footer: "Clips, notes and chats are saved on this Mac, encrypted.") {
+            SettingToggle("Hide keys and secrets", "API keys, tokens, private keys and .env values are covered in the shelf, and AI gets them only if you say so.", isOn: $settings.hidesSecrets)
+            if settings.hidesSecrets {
+                SettingRow("Delete them after", "Only from PasteClip. What is on the clipboard can still be pasted.") {
+                    PillPicker(label: "Delete them after", values: AppSettings.secretTimes, selection: $settings.secretMinutes) { $0 == 0 ? "Like others" : $0 < 60 ? "\($0) min" : $0 == 60 ? "1 hour" : "1 day" }
+                }
+            }
+        }
         SettingsGroup("Ignore these apps", note: "Nothing you copy while one of these apps is in front is saved.") {
             Button("Add App…", action: addApp)
         } content: {
@@ -1903,7 +1948,7 @@ private struct NotesPage: View {
             NotesKeyList().padding(.vertical, 6).settingsRow()
         }
         SettingsGroup("Your notes", footer: (message.value.map { $0 + " " } ?? "")
-                      + "Notes are kept in a file on this Mac, not encrypted; exported files aren't either.") {
+                      + "Notes are kept encrypted on this Mac; exported files aren't.") {
             SettingRow("\(notes.notes.count) \(notes.notes.count == 1 ? "note" : "notes") on this Mac") {
                 HStack(spacing: 6) {
                     Button("Import…") { importNotes() }

@@ -786,7 +786,7 @@ public enum AIPicture {
     /// The longest side models look at; anything larger is only slower and dearer.
     static let side = 1568
 
-    public static func jpeg(at url: URL) -> Data? { CGImageSourceCreateWithURL(url as CFURL, nil).flatMap(jpeg(from:)) }
+    public static func jpeg(at url: URL) -> Data? { Vault.shared.picture(at: url).flatMap(jpeg(from:)) }
 
     /// From a picture in any format macOS reads, such as one on the clipboard.
     public static func jpeg(from data: Data) -> Data? { CGImageSourceCreateWithData(data as CFData, nil).flatMap(jpeg(from:)) }

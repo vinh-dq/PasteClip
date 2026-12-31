@@ -124,7 +124,7 @@ final class AnswerHistory: ObservableObject {
             encoder.outputFormat = .binary
             guard let data = try? encoder.encode(chat) else { return }
             try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-            try? data.write(to: url, options: .atomic)
+            try? Vault.shared.write(data, to: url)
         }
     }
 
@@ -151,10 +151,12 @@ final class AnswerHistory: ObservableObject {
         guard access.settings.aiKeepsChats else { return }
         let folder = folder
         queue.async { [weak self] in
+            // From before they were sealed. Here, where chats are saved too, none is put back as it was.
+            Vault.shared.sealFiles(in: folder) { $0.pathExtension == "plist" }
             let files = (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? []
             var chats: [SavedChat] = []
             for file in files where file.pathExtension == "plist" {
-                guard let chat = (try? Data(contentsOf: file)).flatMap({ try? PropertyListDecoder().decode(SavedChat.self, from: $0) }) else { continue }
+                guard let chat = Vault.shared.read(file).flatMap({ try? PropertyListDecoder().decode(SavedChat.self, from: $0) }) else { continue }
                 chats.append(chat)
             }
             chats.sort { $0.used > $1.used }

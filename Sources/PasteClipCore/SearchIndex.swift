@@ -4,12 +4,12 @@ import Foundation
 /// clip at each letter typed held the search field up, a quarter of a second for one clip a megabyte long.
 public final class SearchIndex: @unchecked Sendable {
     private struct Entry {
-        let title: String?, text: String?, files: [String]?, ocr: String?, source: String?
+        let title: String?, text: String?, secret: String?, files: [String]?, ocr: String?, source: String?
         let words: [UInt8]
 
         /// Strings that share their storage, as those of an unchanged clip do, compare at once.
         func isOf(_ item: ClipItem) -> Bool {
-            title == item.title && text == item.text && files == item.filePaths && ocr == item.ocrText && source == item.sourceName
+            title == item.title && text == item.text && secret == item.secret && files == item.filePaths && ocr == item.ocrText && source == item.sourceName
         }
     }
 
@@ -31,7 +31,7 @@ public final class SearchIndex: @unchecked Sendable {
     func words(of item: ClipItem) -> [UInt8] {
         if let entry = lock.withLock({ entries[item.id] }), entry.isOf(item) { return entry.words }
         // Not under the lock: a long clip being made ready doesn't keep the others waiting.
-        let entry = Entry(title: item.title, text: item.text, files: item.filePaths, ocr: item.ocrText, source: item.sourceName,
+        let entry = Entry(title: item.title, text: item.text, secret: item.secret, files: item.filePaths, ocr: item.ocrText, source: item.sourceName,
                           words: Self.bytes(item.searchableText))
         lock.withLock { entries[item.id] = entry }
         return entry.words

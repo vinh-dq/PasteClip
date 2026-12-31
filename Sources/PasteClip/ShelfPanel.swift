@@ -79,6 +79,7 @@ final class ShelfController {
         shortcutsSheet = ShortcutsSheetController(settings: settings)
         var actions = FrameActions()
         frameHost = FrameHost(rootView: FrameLayer(frame: frame, state: state, store: store, settings: settings, actions: actions, size: size))
+        store.holdsStill = { [weak self] in self?.isVisible == true }
         state.isBusy = { [weak frame] in frame.map { $0.showsMade || $0.listShown || !$0.ask.field.isEmpty || $0.state.renamingID != nil } ?? false }
         state.onPaste = { [weak self] item, plain in self?.paste([item], plainText: plain) }
         state.onOpenSettings = { [weak self] in
@@ -255,6 +256,7 @@ final class ShelfController {
         }
         add("Paste as Plain Text", "textformat", "\r", Self.flag(settings.plainTextModifier)) { [weak self] in self?.paste(items, plainText: true) }
         if one != nil { add("Rename", "character.cursor.ibeam", "r") { [weak self] in self.map { $0.state.startRenaming($0.state.selection) } } }
+        if let one, one.secret != nil { add("Not a Secret", "lock.open") { [weak self] in self?.store.isNoSecret(one) } }
         if let one, one.isImage, let text = one.ocrText, !text.isEmpty {
             add("Copy Text in Image", "text.viewfinder") { [weak self] in
                 guard let self else { return }
@@ -782,6 +784,12 @@ final class ShelfController {
             return false
         }
         frame.follow()
+        if frame.secretQuestion != nil {
+            // The Return that asked, still held, doesn't answer.
+            if event.isARepeat { return true }
+            if [36, 76].contains(event.keyCode) { frame.answerSecretQuestion(sendsAll: false); return true }
+            if event.keyCode == 53 { frame.answerSecretQuestion(sendsAll: nil); return true }
+        }
         if state.typesQuestion, editor != nil { return handleQuestionKey(event) }
         return handleShelfKey(event, typing: editor != nil)
     }
@@ -958,6 +966,12 @@ final class ShelfController {
             // The large frame lies over the field.
             state.enlarge(false)
             state.focusToken = UUID()
+            return true
+        case "j" where frame.secret != nil:
+            frame.toggleSecret()
+            return true
+        case "k" where frame.secret != nil:
+            frame.keepSecret()
             return true
         case "i":
             state.toggleImagesOnly()

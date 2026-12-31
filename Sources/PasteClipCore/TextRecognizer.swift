@@ -33,7 +33,7 @@ public enum TextRecognizer {
     public static func recognize(imageAt url: URL, languages: [String], keepLineBreaks: Bool = true,
                                  waitedFor: Bool = false, completion: @escaping (String?) -> Void) {
         (waitedFor ? wanted : inTurn).async {
-            let text = CGImageSourceCreateWithURL(url as CFURL, nil)
+            let text = Vault.shared.picture(at: url)
                 .flatMap { CGImageSourceCreateImageAtIndex($0, 0, nil) }
                 .flatMap { recognize($0, languages: languages, keepLineBreaks: keepLineBreaks) }
             DispatchQueue.main.async { completion(text) }

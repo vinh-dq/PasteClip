@@ -20,7 +20,25 @@ public final class ClipStore: ObservableObject {
     /// The user cleared the history: what quotes the clips goes too.
     public var onCleared: () -> Void = {}
     /// 0 for no limit.
-    public var retentionDays = 0 { didSet { limitsChanged() } }
+    public var retentionMinutes = 0 { didSet { limitsChanged() } }
+    /// Cover keys and passwords in what is copied, and delete those clips early.
+    public var hidesSecrets = true {
+        didSet {
+            guard !hidesSecrets, items.contains(where: { $0.secret != nil }) else { return }
+            for i in items.indices { (items[i].secret, items[i].goesAt) = (nil, nil) }
+            save()
+        }
+    }
+    /// How long such a clip stays; 0 for as long as the others.
+    public var secretMinutes = 10
+    /// The user chose another length: it counts from now, but a clip they keep is kept.
+    public func restartSecrets() {
+        guard items.contains(where: { $0.goesAt != nil }) else { return }
+        for i in items.indices where items[i].goesAt != nil { items[i].goesAt = secretEnd }
+        save()
+    }
+    /// While true no clip goes for its age: what is on screen isn't taken away under the user's eyes.
+    public var holdsStill: () -> Bool = { false }
     /// Copies made while one of these apps is frontmost are not recorded.
     public var excludedBundleIDs: Set<String> = []
     /// Skip clips that password managers mark as concealed.
@@ -80,6 +98,9 @@ public final class ClipStore: ObservableObject {
         richDir = self.directory.appendingPathComponent("rich", isDirectory: true)
         deletedDir = self.directory.appendingPathComponent("deleted", isDirectory: true)
         try? FileManager.default.removeItem(at: deletedDir)
+        // Closed to the Mac's other accounts, also if the folder above it weren't.
+        try? FileManager.default.createDirectory(at: self.directory, withIntermediateDirectories: true)
+        try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: self.directory.path)
         try? FileManager.default.createDirectory(at: imageDir, withIntermediateDirectories: true)
         try? FileManager.default.createDirectory(at: richDir, withIntermediateDirectories: true)
         lastChangeCount = pasteboard.changeCount
@@ -87,15 +108,29 @@ public final class ClipStore: ObservableObject {
     }
 
     public func start() {
+        sealWhatIsLeft()
+        Self.removeOutside(all: true)
         timer = Timer.scheduledTimer(withTimeInterval: 0.4, repeats: true) { [weak self] _ in
             self?.poll()
         }
         timer?.tolerance = 0.1
     }
 
+    /// What has been here long enough goes, also when nothing new is copied.
+    func tidyNow() {
+        nextTidy = Date().addingTimeInterval(5)
+        if applyLimits() { save() }
+        tidyOutside()
+    }
+
+    // For tests: time goes by.
+    func endSecrets() { for i in items.indices where items[i].goesAt != nil { items[i].goesAt = .distantPast } }
+    func age(by seconds: TimeInterval) { for i in items.indices { items[i].date -= seconds } }
+
     // MARK: - Capture
 
     public func poll() {
+        if Date() >= nextTidy { tidyNow() }
         guard pasteboard.changeCount != lastChangeCount else { return }
         lastChangeCount = pasteboard.changeCount
         guard !paused, !captureSuspended else { return }
@@ -169,7 +204,7 @@ public final class ClipStore: ObservableObject {
         var item = item
         item.sourceBundleID = front?.bundleIdentifier
         item.sourceName = front?.localizedName
-        let stored = insert(item)
+        let stored = insert(item, isCopied: true)
         onCapture?(stored)
     }
 
@@ -177,7 +212,7 @@ public final class ClipStore: ObservableObject {
     private func imageItem(_ png: Data) -> ClipItem? {
         var item = ClipItem(kind: .image)
         let name = "\(item.id.uuidString).png"
-        guard (try? png.write(to: imageDir.appendingPathComponent(name))) != nil else { return nil }
+        guard (try? Vault.shared.write(png, to: imageDir.appendingPathComponent(name))) != nil else { return nil }
         item.imageFile = name
         return item
     }
@@ -263,7 +298,7 @@ public final class ClipStore: ObservableObject {
         }
         if item.kind != .color, let (data, type) = rich {
             let name = "\(item.id.uuidString).\(type)"
-            if (try? data.write(to: richDir.appendingPathComponent(name))) != nil {
+            if (try? Vault.shared.write(data, to: richDir.appendingPathComponent(name))) != nil {
                 item.richFile = name
                 item.richType = type
             }
@@ -274,7 +309,7 @@ public final class ClipStore: ObservableObject {
 
     private func write(_ contents: [[String: Data]], name: String) -> String? {
         guard let data = try? PropertyListSerialization.data(fromPropertyList: contents, format: .binary, options: 0),
-              (try? data.write(to: richDir.appendingPathComponent(name))) != nil else { return nil }
+              (try? Vault.shared.write(data, to: richDir.appendingPathComponent(name))) != nil else { return nil }
         return name
     }
 
@@ -324,7 +359,7 @@ public final class ClipStore: ObservableObject {
     /// What `pasteboardFile` holds.
     func pasteboardContents(for item: ClipItem) -> [[String: Data]]? {
         guard let name = item.pasteboardFile,
-              let data = try? Data(contentsOf: richDir.appendingPathComponent(name)) else { return nil }
+              let data = Vault.shared.read(richDir.appendingPathComponent(name)) else { return nil }
         return try? PropertyListSerialization.propertyList(from: data, format: nil) as? [[String: Data]]
     }
 
@@ -376,9 +411,9 @@ public final class ClipStore: ObservableObject {
         guard item.hasFormatting else { return nil }
         let slack = item.pasteboardFile.map(richDir.appendingPathComponent(_:)), url = richURL(for: item), type = item.richType
         return { size in
-            if let slack, let data = try? Data(contentsOf: slack), let contents = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [[String: Data]],
+            if let slack, let data = Vault.shared.read(slack), let contents = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [[String: Data]],
                let text = SlackFormatting.attributedString(from: contents) { return text }
-            guard let url, let data = try? Data(contentsOf: url) else { return nil }
+            guard let url, let data = Vault.shared.read(url) else { return nil }
             return type == "rtf" ? NSAttributedString(rtf: data, documentAttributes: nil) : HTMLLook.text(from: Self.htmlSource(data), size: size)
         }
     }
@@ -390,7 +425,7 @@ public final class ClipStore: ObservableObject {
     /// Adds a clip at the top. A clip with the same content is moved up instead, keeping its
     /// id, title, pin and pinboard. Returns the clip as stored.
     @discardableResult
-    func insert(_ item: ClipItem) -> ClipItem {
+    func insert(_ item: ClipItem, isCopied: Bool = false) -> ClipItem {
         var item = item
         // Changed on a copy and put back at once: whoever watches `items` must never see a clip
         // that's only moving as gone (the preview would jump to the one beside it).
@@ -410,6 +445,7 @@ public final class ClipStore: ObservableObject {
             }
             item = existing
         }
+        judge(&item, isCopied: isCopied)
         changed.insert(item, at: 0)
         items = changed
         if stackMode {
@@ -455,13 +491,15 @@ public final class ClipStore: ObservableObject {
     /// Drops unkept clips beyond the history limit or older than the retention period. True if any were.
     @discardableResult
     private func applyLimits() -> Bool {
-        let cutoff = retentionDays > 0 ? Date().addingTimeInterval(-Double(retentionDays) * 86_400) : nil
+        let cutoff = retentionMinutes > 0 ? Date().addingTimeInterval(-Double(retentionMinutes) * 60) : nil, now = Date(), stays = holdsStill(), waiting = Set(stack)
         var count = 0
         var removed: [ClipItem] = []
         let kept = items.filter { item in
-            if item.isKept { return true }
+            // What waits on the paste stack is still to be pasted.
+            if item.isKept || waiting.contains(item.id) { return true }
             count += 1
-            if count > historyLimit || cutoff.map({ item.date < $0 }) == true {
+            let isOver = item.goesAt.map { $0 <= now } == true
+            if count > historyLimit || !stays && (isOver || cutoff.map { item.date < $0 } == true) {
                 removed.append(item)
                 return false
             }
@@ -493,6 +531,7 @@ public final class ClipStore: ObservableObject {
         var changed = items
         var moved = changed.remove(at: i)
         moved.date = Date()
+        if moved.goesAt != nil { moved.goesAt = secretEnd }
         changed.insert(moved, at: 0)
         items = changed
         save()
@@ -526,7 +565,7 @@ public final class ClipStore: ObservableObject {
         case .image:
             if plainText, let text = item.ocrText {
                 pasteboard.setString(text, forType: .string)
-            } else if let png = imageURL(for: item).flatMap({ try? Data(contentsOf: $0) }) {
+            } else if let png = imageURL(for: item).flatMap(Vault.shared.read) {
                 pasteboard.writeObjects([Self.pictureEntry(png)])
             }
         case .file:
@@ -574,6 +613,7 @@ public final class ClipStore: ObservableObject {
             var moved = changed.remove(at: i)
             // A moment apart, so sorting by date keeps them in this order.
             moved.date = now.addingTimeInterval(-Double(n) / 1000)
+            if moved.goesAt != nil { moved.goesAt = secretEnd }
             changed.insert(moved, at: 0)
         }
         self.items = changed
@@ -594,7 +634,7 @@ public final class ClipStore: ObservableObject {
         if texts.allSatisfy({ $0 == nil }) {
             // Nothing but the files: chats then take them all from one ⌘V, while with a picture beside
             // its file some (Orca) take that one and leave the rest.
-            let paths = items.flatMap { $0.kind == .image ? [pictureURL(for: $0)?.path].compactMap { $0 } : $0.filePaths ?? [] }
+            let paths = items.flatMap { $0.kind == .image ? [outside($0)?.path].compactMap { $0 } : $0.filePaths ?? [] }
             pasteboard.writeObjects(paths.filter { seenFiles.insert($0).inserted }.map { URL(fileURLWithPath: $0) as NSURL })
         } else if texts.allSatisfy({ $0 != nil }) {
             pasteboard.setString(texts.compactMap { $0 }.joined(separator: "\n"), forType: .string)
@@ -610,8 +650,8 @@ public final class ClipStore: ObservableObject {
                     return [entry]
                 case .image:
                     let entry = NSPasteboardItem()
-                    if let url = pictureURL(for: item) { entry.setString(url.absoluteString, forType: .fileURL) }
-                    if let png = imageURL(for: item).flatMap({ try? Data(contentsOf: $0) }) { entry.setData(png, forType: .png) }
+                    if let url = outside(item) { entry.setString(url.absoluteString, forType: .fileURL) }
+                    if let png = imageURL(for: item).flatMap(Vault.shared.read) { entry.setData(png, forType: .png) }
                     return entry.types.isEmpty ? [] : [entry]
                 case .file:
                     return (item.filePaths ?? []).filter { seenFiles.insert($0).inserted }.map { path in
@@ -660,7 +700,7 @@ public final class ClipStore: ObservableObject {
         item.title = title
         if let html, item.kind == .text {
             let name = "\(item.id.uuidString).html"
-            if (try? Data(html.utf8).write(to: richDir.appendingPathComponent(name))) != nil { (item.richFile, item.richType) = (name, "html") }
+            if (try? Vault.shared.write(Data(html.utf8), to: richDir.appendingPathComponent(name))) != nil { (item.richFile, item.richType) = (name, "html") }
         }
         return insert(item)
     }
@@ -673,11 +713,11 @@ public final class ClipStore: ObservableObject {
         var item = ClipItem(kind: .image, sourceBundleID: Bundle.main.bundleIdentifier, sourceName: source)
         item.screenFrame = screenFrame
         let name = "\(item.id.uuidString).png"
-        guard (try? png.write(to: imageDir.appendingPathComponent(name))) != nil else { return nil }
+        guard (try? Vault.shared.write(png, to: imageDir.appendingPathComponent(name))) != nil else { return nil }
         item.imageFile = name
         if let base, let spotlights, !spotlights.isEmpty {
             let baseName = "\(item.id.uuidString)-base.png"
-            if (try? base.write(to: imageDir.appendingPathComponent(baseName))) != nil {
+            if (try? Vault.shared.write(base, to: imageDir.appendingPathComponent(baseName))) != nil {
                 item.spotlightBase = baseName
                 item.spotlights = spotlights
             }
@@ -688,7 +728,10 @@ public final class ClipStore: ObservableObject {
 
     public func setTitle(_ item: ClipItem, _ title: String) {
         let t = title.trimmingCharacters(in: .whitespacesAndNewlines)
-        update(item.id) { $0.title = t.isEmpty ? nil : t }
+        update(item.id) {
+            $0.title = t.isEmpty ? nil : t
+            if !t.isEmpty { $0.goesAt = nil }
+        }
     }
 
     /// Replaces the text of a text, link or colour clip. Formatting is dropped and the kind re-detected.
@@ -702,6 +745,7 @@ public final class ClipStore: ObservableObject {
             $0.richFile = nil
             $0.richType = nil
             $0.pasteboardFile = nil
+            judge(&$0)
         }
     }
 
@@ -711,7 +755,7 @@ public final class ClipStore: ObservableObject {
         guard let data = Self.rtf(of: SlackFormatting.portable(text)) else { return updateText(item, text.string) }
         // New names for every edit, so views that cache the formatting by file see the change.
         let stem = "\(item.id.uuidString)-\(UUID().uuidString.prefix(8))"
-        guard (try? data.write(to: richDir.appendingPathComponent("\(stem).rtf"))) != nil else { return }
+        guard (try? Vault.shared.write(data, to: richDir.appendingPathComponent("\(stem).rtf"))) != nil else { return }
         // Slack's formatting is rewritten with the new text; other apps' own formats still hold
         // the old text, so they go.
         let appFormats = pasteboardContents(for: current)
@@ -724,6 +768,7 @@ public final class ClipStore: ObservableObject {
             $0.richFile = "\(stem).rtf"
             $0.richType = "rtf"
             $0.pasteboardFile = appFormats
+            judge(&$0)
         }
     }
 
@@ -829,6 +874,31 @@ public final class ClipStore: ObservableObject {
         save()
     }
 
+    // MARK: - Secrets
+
+    private var secretEnd: Date? { secretMinutes > 0 ? Date().addingTimeInterval(Double(secretMinutes) * 60) : nil }
+
+    /// Looks for keys and passwords in a clip just copied or changed. One the user keeps, or said has none, stays so. Only what was
+    /// copied elsewhere goes early: what the user wrote here, or gave a name, is meant to stay.
+    private func judge(_ item: inout ClipItem, isCopied: Bool = false) {
+        guard item.isTextual, item.kind != .color, hidesSecrets, item.isNoSecret != true, let text = item.text, let found = Secrets.find(in: text) else { return (item.secret, item.goesAt) = (nil, nil) }
+        let isKeptOn = item.secret != nil && item.goesAt == nil
+        item.secret = found.name
+        item.goesAt = isKeptOn || !isCopied || item.title != nil || text.utf16.count > Secrets.shortEnough ? nil : secretEnd
+    }
+
+    /// It stays as long as other clips; still covered.
+    public func keepSecret(_ item: ClipItem) { update(item.id) { $0.goesAt = nil } }
+
+    /// Nothing in it needs covering.
+    public func isNoSecret(_ item: ClipItem) { update(item.id) { ($0.secret, $0.goesAt, $0.isNoSecret) = (nil, nil, true) } }
+
+    /// How many clips a shorter time or a smaller number would delete at once.
+    public func losing(limit: Int, minutes: Int) -> Int {
+        let cutoff = Date().addingTimeInterval(-Double(minutes) * 60), others = items.filter { !$0.isKept && !stack.contains($0.id) }
+        return others.enumerated().filter { $0.offset >= limit || minutes > 0 && $0.element.date < cutoff }.count
+    }
+
     // MARK: - Pinboards
 
     @discardableResult
@@ -915,12 +985,48 @@ public final class ClipStore: ObservableObject {
         return nil
     }
 
+    // MARK: - Pictures for other apps
+
+    /// Other apps take several pictures as files and can't read ours, so those are written out for them, and removed once
+    /// something else has been on the clipboard for a while: a chat may still be sending them.
+    private static let outsideFolder = FileManager.default.temporaryDirectory.appendingPathComponent("PasteClip-pictures", isDirectory: true)
+    private static let outsideTime: TimeInterval = 600
+    private var wroteOutside: Date?
+    private var nextTidy = Date.distantPast
+
+    private func outside(_ item: ClipItem) -> URL? {
+        guard let name = item.imageFile, let source = imageURL(for: item) else { return pictureURL(for: item) }
+        let url = Self.outsideFolder.appendingPathComponent(name)
+        guard let png = Vault.shared.read(source) else { return nil }
+        try? FileManager.default.createDirectory(at: Self.outsideFolder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        guard (try? png.write(to: url, options: .atomic)) != nil else { return nil }
+        wroteOutside = Date()
+        return url
+    }
+
+    private func tidyOutside() {
+        guard let wroteOutside, Date().timeIntervalSince(wroteOutside) > Self.outsideTime else { return }
+        // Still what ⌘V would paste.
+        let onClipboard = pasteboard.pasteboardItems?.contains { $0.string(forType: .fileURL)?.contains("PasteClip-pictures/") == true } ?? false
+        if onClipboard { return self.wroteOutside = Date() }
+        Self.removeOutside(all: false)
+        self.wroteOutside = nil
+    }
+
+    private static func removeOutside(all: Bool) {
+        let old = Date().addingTimeInterval(-outsideTime)
+        for url in (try? FileManager.default.contentsOfDirectory(at: outsideFolder, includingPropertiesForKeys: [.contentModificationDateKey])) ?? [] {
+            let made = (try? url.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate ?? .distantPast
+            if all || made < old { try? FileManager.default.removeItem(at: url) }
+        }
+    }
+
     // MARK: - Files
 
     public func image(for item: ClipItem) -> NSImage? {
         guard let name = item.imageFile else { return nil }
         if let cached = imageCache.object(forKey: name as NSString) { return cached }
-        guard let image = NSImage(contentsOf: imageDir.appendingPathComponent(name)) else { return nil }
+        guard let image = Vault.shared.read(imageDir.appendingPathComponent(name)).flatMap(NSImage.init(data:)) else { return nil }
         let pixels = image.representations.map { $0.pixelsWide * $0.pixelsHigh }.max() ?? 0
         imageCache.setObject(image, forKey: name as NSString, cost: pixels * 4)
         return image
@@ -947,7 +1053,7 @@ public final class ClipStore: ObservableObject {
     /// The formatted text and its type (`rtf` or `html`), if the clip has any.
     public func richData(for item: ClipItem) -> (Data, String)? {
         guard let url = richURL(for: item), let type = item.richType,
-              let data = try? Data(contentsOf: url) else { return nil }
+              let data = Vault.shared.read(url) else { return nil }
         return (data, type)
     }
 
@@ -1000,14 +1106,32 @@ public final class ClipStore: ObservableObject {
             items[i].ocrText = nil
         }
         pinboards = Self.read(Pinboard.self, from: pinboardsURL)
+        // From before they were sealed, or another Mac's, which `read` has put aside.
+        let lists = [historyURL, pinboardsURL].compactMap { try? Data(contentsOf: $0, options: .mappedIfSafe) }
+        isFromAnotherMac = lists.contains { Vault.shared.open($0) == nil }
+        if isFromAnotherMac || lists.contains(where: { !Vault.isSealed($0) }) { save() }
+    }
+
+    /// What was here can't be opened on this Mac. It's kept beside the new files, as `.bak`.
+    public private(set) var isFromAnotherMac = false
+
+    /// Pictures and formatting from before they were sealed, and lists put aside then. Slow with many: in the background, a
+    /// file at a time, and what is left goes on at the next launch.
+    private func sealWhatIsLeft() {
+        let folders = [imageDir, richDir], directory = directory
+        DispatchQueue.global(qos: .utility).async {
+            // By their kind: what macOS writes there for a moment, while a file is being saved, isn't touched.
+            folders.forEach { Vault.shared.sealFiles(in: $0) { ["png", "rtf", "html", "pasteboard"].contains($0.pathExtension) } }
+            Vault.shared.sealFiles(in: directory) { $0.pathExtension == "bak" || $0.lastPathComponent.contains("-unreadable-") }
+        }
     }
 
     /// The entries of a saved list, read one by one: one that can't be read is left out instead
     /// of losing the whole list (the next save would then write an empty one over it). When
     /// anything can't be read, the file is first kept beside it as `<name>.<date>.bak`.
     static func read<T: Decodable>(_ type: T.Type, from url: URL) -> [T] {
-        guard let data = try? Data(contentsOf: url) else { return [] }
-        let entries = try? JSONDecoder().decode([Lenient<T>].self, from: data)
+        guard let file = try? Data(contentsOf: url) else { return [] }
+        let entries = Vault.shared.open(file).flatMap { try? JSONDecoder().decode([Lenient<T>].self, from: $0) }
         let values = entries?.compactMap(\.value) ?? []
         if values.count != entries?.count {
             let stamp = ISO8601DateFormatter().string(from: Date()).replacingOccurrences(of: ":", with: "-")
@@ -1039,8 +1163,8 @@ public final class ClipStore: ObservableObject {
     private func writeUnsaved() {
         guard let (items, pinboards) = unsaved else { return }
         do {
-            try JSONEncoder().encode(items).write(to: historyURL, options: .atomic)
-            try JSONEncoder().encode(pinboards).write(to: pinboardsURL, options: .atomic)
+            try Vault.shared.write(JSONEncoder().encode(items), to: historyURL)
+            try Vault.shared.write(JSONEncoder().encode(pinboards), to: pinboardsURL)
             unsaved = nil
         } catch {
             // Kept, to be written by the next save or at quit.

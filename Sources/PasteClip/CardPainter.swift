@@ -19,7 +19,7 @@ struct CardLook: @unchecked Sendable {
     var size = CGSize.zero, scale: CGFloat = 2, dark = false
     var icon: CGImage?, title = "", time = ""
     /// Small symbols after the name (on the paste stack) and before the time (something was made of it).
-    var stack: CGImage?, mark: CGImage?
+    var stack: CGImage?, mark: CGImage?, lock: CGImage?
     var fill: NSColor?, wash: NSColor?, board: NSColor?
     var content = Content.words("", found: [], isCode: false)
     let palette: Palette
@@ -75,12 +75,14 @@ struct CardLook: @unchecked Sendable {
             right -= width + 4
         }
         let left = row.minX + 22, name = NSAttributedString(string: title, attributes: [.font: NSFont.systemFont(ofSize: 11, weight: .semibold), .foregroundColor: words, .paragraphStyle: Self.oneLine])
-        let nameSize = name.size(), room = right - left - (stack == nil ? 0 : 14), width = min(ceil(nameSize.width), room)
+        let nameSize = name.size(), room = right - left - (stack == nil ? 0 : 14) - (lock == nil ? 0 : 13), width = min(ceil(nameSize.width), room)
         guard width > 0 else { return }
         name.draw(with: CGRect(x: left, y: row.midY - nameSize.height / 2, width: width, height: nameSize.height), options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine])
-        if let stack {
-            let size = CGSize(width: CGFloat(stack.width) / scale, height: CGFloat(stack.height) / scale)
-            CardArt.draw(stack, in: CGRect(x: left + width + 4, y: row.midY - size.height / 2, width: size.width, height: size.height), context)
+        var next = left + width + 4
+        for symbol in [lock, stack].compactMap({ $0 }) {
+            let size = CGSize(width: CGFloat(symbol.width) / scale, height: CGFloat(symbol.height) / scale)
+            CardArt.draw(symbol, in: CGRect(x: next, y: row.midY - size.height / 2, width: size.width, height: size.height), context)
+            next += size.width + 4
         }
     }
 
@@ -199,8 +201,9 @@ struct CardLook: @unchecked Sendable {
         var look = CardLook(palette: CardArt.palette(dark: dark))
         (look.size, look.scale, look.dark) = (size, scale, dark)
         look.icon = CardArt.icon(of: item, scale: scale)
-        look.title = item.title ?? item.sourceName ?? item.kind.label
-        look.time = item.date.formatted(.relative(presentation: .named, unitsStyle: .abbreviated))
+        look.title = item.title ?? item.secret ?? item.sourceName ?? item.kind.label
+        look.time = item.timeLeft.map { "\($0) left" } ?? item.date.formatted(.relative(presentation: .named, unitsStyle: .abbreviated))
+        if item.secret != nil { look.lock = CardArt.symbol("lock.fill", 8.5, .regular, look.palette.quiet, dark: dark, scale: scale) }
         if inStack { look.stack = CardArt.symbol("square.stack.3d.up.fill", 8.5, .regular, look.palette.quiet, dark: dark, scale: scale) }
         if isMarked { look.mark = CardArt.symbol(AIColors.symbol, 10, .semibold, NSColor(AIColors.accent), dark: dark, scale: scale) }
         if let board { look.board = NSColor(board.color).usingColorSpace(.sRGB) }
@@ -208,9 +211,9 @@ struct CardLook: @unchecked Sendable {
             look.wash = NSColor(tint).usingColorSpace(.sRGB)?.withAlphaComponent(dark ? 0.17 : 0.12)
         }
         switch item.kind {
-        case .text:
-            let (words, found) = CardWords.of(item.text ?? "", searched: searched)
-            look.content = .words(words, found: found.map { NSRange($0, in: words) }, isCode: FrameText.looksLikeCode(item.text ?? ""))
+        case .text, .link where item.secret != nil: // a link with a password in it is shown as text
+            let (words, found) = CardWords.of(item.shownText ?? "", searched: searched)
+            look.content = .words(words, found: found.map { NSRange($0, in: words) }, isCode: item.secret != nil || FrameText.looksLikeCode(item.text ?? ""))
         case .color: look.content = .colour((item.text ?? "").uppercased())
         case .link:
             let link = item.text ?? "", preview = previews ? LinkPreviews.shared.preview(for: link) : nil
@@ -238,7 +241,7 @@ struct CardLook: @unchecked Sendable {
     /// What a card waits for: asked for here, told by the publishers.
     static func awaited(_ item: ClipItem, store: ClipStore, previews: Bool) -> [ObservableObjectPublisher] {
         switch item.kind {
-        case .link:
+        case .link where item.secret == nil:
             guard previews, let link = item.text else { return [] }
             LinkPreviews.shared.load(link)
             return LinkPreviews.shared.preview(for: link) == nil ? [LinkPreviews.shared.slot(for: link).objectWillChange] : []
@@ -346,5 +349,14 @@ enum CardArt {
             renderer.scale = scale
             return renderer.cgImage
         }
+    }
+}
+
+extension ClipItem {
+    /// How long a clip with a secret still stays, for its card; nil for one that goes with the others.
+    var timeLeft: String? {
+        guard let goesAt, !isKept else { return nil }
+        let minutes = max(1, Int((goesAt.timeIntervalSinceNow / 60).rounded(.up)))
+        return minutes < 60 ? "\(minutes) min" : minutes <= 90 ? "1 hour" : "\(Int((Double(minutes) / 60).rounded())) hours"
     }
 }

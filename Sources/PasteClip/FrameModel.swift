@@ -32,6 +32,18 @@ final class FrameModel: ObservableObject {
     @Published var listShown = false
     /// How closely its picture is looked at.
     let zoom = FrameZoom()
+    /// The clip whose keys and passwords are shown for now.
+    @Published private(set) var uncovered: UUID?
+    /// Whether AI, or a service that translates, may have the secrets in what it's asked about.
+    struct SecretQuestion {
+        let name: String, service: String
+        /// What it gets without them.
+        let words: String
+        let isOfSeveral: Bool
+        /// Without them, or with all.
+        let go: (_ hides: Bool) -> Void
+    }
+    @Published private(set) var secretQuestion: SecretQuestion?
     /// Which file of a clip with several.
     @Published var file = 0
     /// The text being changed or written.
@@ -96,6 +108,8 @@ final class FrameModel: ObservableObject {
         items = chosen
         ask.about(chosen)
         guard others else { return }
+        if uncovered != nil { uncovered = nil }
+        if secretQuestion != nil { secretQuestion = nil }
         if listShown { listShown = false }
         zoom.forget()
         if file != 0 { file = 0 }
@@ -120,6 +134,31 @@ final class FrameModel: ObservableObject {
     func showFile(_ n: Int) {
         let n = min(max(n, 0), files.count - 1)
         if n >= 0, n != file { file = n }
+    }
+
+    // MARK: - Secrets
+
+    /// The clip with its secrets covered, which the row under it is about.
+    var secret: ClipItem? { showsMade ? nil : item.flatMap { $0.secret == nil ? nil : $0 } }
+
+    func toggleSecret() { if let secret { uncovered = uncovered == secret.id ? nil : secret.id } }
+    func keepSecret() { if let secret, secret.timeLeft != nil { store.keepSecret(secret) } }
+
+    /// Goes on at once when there's nothing to hide or it stays on this Mac; else asks first, in the frame.
+    private func withConsent(to service: String?, _ go: @escaping (_ hides: Bool) -> Void) {
+        guard let service, let first = items.first(where: { $0.secret != nil }) else { return go(false) }
+        let words = items.filter(\.isTextual).compactMap(\.withoutSecrets.text).joined(separator: "\n\n")
+        closeList()
+        changes.send()
+        secretQuestion = SecretQuestion(name: first.secret ?? "", service: service, words: String(words.prefix(4000)), isOfSeveral: several, go: go)
+    }
+
+    /// Nil leaves it.
+    func answerSecretQuestion(sendsAll: Bool?) {
+        guard let question = secretQuestion else { return }
+        changes.send()
+        secretQuestion = nil
+        if let sendsAll { question.go(!sendsAll) }
     }
 
     // MARK: - Kept with the clips
@@ -223,6 +262,11 @@ final class FrameModel: ObservableObject {
 
     func openList() {
         guard asks else { return NSSound.beep() }
+        if secretQuestion != nil {
+            answerSecretQuestion(sendsAll: nil)
+            // Once the field is there again to take the cursor.
+            return DispatchQueue.main.async { [weak self] in self?.openList() }
+        }
         listShown = true
         ask.focusField()
         // Who asks will ask soon: the picture is made small and the service's line opened meanwhile.
@@ -258,6 +302,14 @@ final class FrameModel: ObservableObject {
     }
 
     private func asked(_ request: AnswerRequest) {
+        withConsent(to: access.usesKey && access.keyService?.isLocal != true ? access.provider : nil) { [weak self] hides in
+            var request = request
+            if hides { request.items = request.items.map(\.withoutSecrets) }
+            self?.send(request)
+        }
+    }
+
+    private func send(_ request: AnswerRequest) {
         guard let model = start(request) else { return }
         ask.field = ""
         closeList()
@@ -321,8 +373,13 @@ final class FrameModel: ObservableObject {
             show(side == .both ? .both : .made)
             return model.choose(language ?? model.target)
         }
-        let unread = items.filter { $0.isImage && $0.ocrText == nil }
-        if !unread.isEmpty { return translate(items, reading: unread, into: language) }
+        withConsent(to: settings.translationService.isLocal ? nil : settings.translationService.title) { [weak self, items] hides in
+            let items = hides ? items.map(\.withoutSecrets) : items, unread = items.filter { $0.isImage && $0.ocrText == nil }
+            if unread.isEmpty { self?.translate(items, into: language) } else { self?.translate(items, reading: unread, into: language) }
+        }
+    }
+
+    private func translate(_ items: [ClipItem], into language: String?) {
         let text = items.compactMap { $0.isImage ? $0.ocrText : $0.translatableText }.filter { !$0.isEmpty }.joined(separator: "\n\n")
         guard !text.isEmpty else { return NSSound.beep() }
         let model = newTranslation()
@@ -429,6 +486,7 @@ final class FrameModel: ObservableObject {
 
     func edit() {
         guard let item, item.isTextual, !state.composing else { return NSSound.beep() }
+        answerSecretQuestion(sendsAll: nil)
         closeList()
         draft.begin(item.text ?? "", of: item.id)
         state.commitEdit = { [weak self] in self?.save() }
@@ -439,6 +497,7 @@ final class FrameModel: ObservableObject {
         // Written already: that isn't thrown away for an empty one.
         if state.composing { return }
         if state.editing { save() }
+        answerSecretQuestion(sendsAll: nil)
         closeList()
         draft.begin("")
         state.renamingID = nil
@@ -531,7 +590,7 @@ final class PictureTranslation: ObservableObject {
         if let image, let reading { return (image, reading) }
         let url = url
         let loaded = await Task.detached(priority: .userInitiated) { () -> CGImage? in
-            CGImageSourceCreateWithURL(url as CFURL, nil).flatMap { source in
+            Vault.shared.picture(at: url).flatMap { source in
                 // Turned as it's shown, when it's kept another way.
                 let kept = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any]
                 guard let way = kept?[kCGImagePropertyOrientation] as? Int, way != 1, let w = kept?[kCGImagePropertyPixelWidth] as? Int, let h = kept?[kCGImagePropertyPixelHeight] as? Int else {

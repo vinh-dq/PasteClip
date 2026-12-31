@@ -1,6 +1,8 @@
 import AppKit
 import PasteClipCore
 
+SavedRequests.stop()
+
 // Run as a helper that reads the text in one image, PasteClip quits once it has.
 TextReadingProcess.runIfAsked()
 TextRecognizer.readElsewhere = TextReadingProcess.read

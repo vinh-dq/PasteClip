@@ -127,7 +127,7 @@ struct StackView: View {
     private func preview(_ item: ClipItem) -> String {
         switch item.kind {
         case .text, .link, .color:
-            return (item.text ?? "").replacingOccurrences(of: "\n", with: " ")
+            return (item.shownText ?? "").replacingOccurrences(of: "\n", with: " ")
         case .file:
             return item.filePaths?.map { ($0 as NSString).lastPathComponent }.joined(separator: ", ") ?? "Files"
         case .image:

@@ -261,7 +261,7 @@ final class AnswerModel: ObservableObject, Identifiable {
             let title = item.title ?? request.pages?.first?.title ?? LinkPreviews.shared.preview(for: link.absoluteString)?.title
             return title.map { "\(oneLine($0)) · \(PageText.site(link))" } ?? link.absoluteString
         }
-        return item.title ?? (item.isImage ? "Picture" : oneLine(item.text ?? ""))
+        return item.title ?? (item.isImage ? "Picture" : oneLine(item.shownText ?? ""))
     }
 
     /// The answer Paste and Copy act on: the last finished one that is the text itself.
@@ -1235,7 +1235,7 @@ final class AnswerModel: ObservableObject, Identifiable {
         }
         if !pictures, request.pictureTexts == nil, !request.pictures.isEmpty {
             // From the clips as they are, while there are any: fine print is lost in what is sent.
-            let files = request.items.filter(\.isImage).compactMap(store.pictureURL).compactMap { try? Data(contentsOf: $0, options: .mappedIfSafe) }
+            let files = request.items.filter(\.isImage).compactMap(store.pictureURL).compactMap(Vault.shared.read)
             let images = files.isEmpty ? request.pictures : files, languages = store.recognitionLanguages
             let read = await Task.detached {
                 var texts: [String] = []

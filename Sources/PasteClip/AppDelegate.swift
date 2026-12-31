@@ -63,7 +63,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         screenText.onCopied = { [weak self] in self?.play("Tink") }
         screenText.onTranslate = { [weak self] text in self?.translation.show(text) }
-        shelf.onTranslateInto = { [weak self] items, language in self?.translation.show(items, target: language) }
+        shelf.onTranslateInto = { [weak self] items, language in self?.translation.show(items.map(\.withoutSecrets), target: language) }
         shelf.frame.start = { [weak self] in self?.answers.answer($0) }
         shelf.frame.newChat = { [weak self] in self?.answers.chat($0) }
         translation.newChat = { [weak self] in self?.answers.chat($0) }
@@ -141,6 +141,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         PermissionCard.shared.say = { [weak self] in self?.say($0, symbol: "doc.on.clipboard") }
         openFromArguments()
+        if store.isFromAnotherMac { DispatchQueue.main.async { [store] in Self.sayFromAnotherMac(store.directory) } }
+    }
+
+    private static func sayFromAnotherMac(_ folder: URL) {
+        let alert = NSAlert()
+        alert.messageText = "Your earlier clips can't be opened on this Mac"
+        alert.informativeText = "PasteClip encrypts them for the Mac they were copied on. The old files are kept, and what you copy from now on is saved as usual."
+        alert.addButton(withTitle: "OK")
+        alert.addButton(withTitle: "Show Files")
+        NSApp.activate()
+        if alert.runModal() == .alertSecondButtonReturn { NSWorkspace.shared.open(folder) }
     }
 
     /// A few words at the bottom of the screen.
@@ -251,7 +262,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private func bindSettings() {
         settings.$historyLimit.sink { [store] in store.historyLimit = $0 }.store(in: &subscriptions)
-        settings.$retentionDays.sink { [store, settings] in store.retentionDays = settings.clipDays($0) }.store(in: &subscriptions)
+        settings.$retentionMinutes.sink { [store, settings] in store.retentionMinutes = settings.clipMinutes($0) }.store(in: &subscriptions)
+        settings.$hidesSecrets.sink { [store] in store.hidesSecrets = $0 }.store(in: &subscriptions)
+        settings.$secretMinutes.sink { [store] in store.secretMinutes = $0 }.store(in: &subscriptions)
+        settings.$secretMinutes.dropFirst().sink { [store] _ in store.restartSecrets() }.store(in: &subscriptions)
         settings.$excludedBundleIDs.sink { [store] in store.excludedBundleIDs = Set($0) }.store(in: &subscriptions)
         settings.$skipConcealed.sink { [store] in store.skipConcealed = $0 }.store(in: &subscriptions)
         settings.$skipTransient.sink { [store] in store.skipTransient = $0 }.store(in: &subscriptions)

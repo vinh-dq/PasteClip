@@ -107,7 +107,7 @@ public struct HTMLLook {
         case "h1", "h2": (new.bold, new.size) = (true, 1.25)
         case "h3": (new.bold, new.size) = (true, 1.12)
         case "h4", "h5", "h6": new.bold = true
-        case "a": new.link = HTMLText.attribute("href", in: attributes).map(HTMLText.decode).flatMap { URL(string: $0) }.flatMap { ["http", "https", "mailto", "tel"].contains($0.scheme?.lowercased() ?? "") ? $0 : nil }
+        case "a": new.link = HTMLText.attribute("href", in: attributes).map(HTMLText.decode).flatMap { URL(string: $0) }.flatMap { $0.isSafeLink ? $0 : nil }
         case _ where Self.skipped.contains(name): new.hidden = true
         default: break
         }
@@ -302,4 +302,10 @@ public extension NSFont {
     func with(_ trait: NSFontDescriptor.SymbolicTraits) -> NSFont {
         NSFont(descriptor: fontDescriptor.withSymbolicTraits(fontDescriptor.symbolicTraits.union(trait)), size: pointSize) ?? self
     }
+}
+
+extension URL {
+    /// A web page, an e-mail address or a phone number. Copied text can name anything else behind its words: an app, a file,
+    /// another app's command.
+    public var isSafeLink: Bool { ["http", "https", "mailto", "tel"].contains(scheme?.lowercased() ?? "") }
 }

@@ -332,8 +332,9 @@ public struct WebTranslator {
     public var key: String
     /// The Azure region of a Microsoft Translator resource, if it isn't global.
     public var region: String
-    /// Tests answer requests themselves; otherwise the shared session, or Bing's own.
+    /// Tests answer requests themselves; otherwise one that keeps nothing on the disk, or Bing's own.
     var session: URLSession?
+    var usedSession: URLSession { session ?? (service == .bing ? bing.urlSession : .unsaved) }
     var bing = BingSession.shared
     var standIns = StandIns.shared
     /// The model for an AI service; empty for its default.
@@ -359,7 +360,7 @@ public struct WebTranslator {
     }
 
     public func translate(_ text: String, to target: String) async throws -> TranslationResult {
-        let session = session ?? (service == .bing ? bing.urlSession : .shared)
+        let session = usedSession
         // Services limit the size of a request, Bing's page to 1,000 characters. The pieces of a
         // long text go out together, a few at a time, and are put back in order.
         let chunks = Translator.chunks(of: text, limit: service == .bing ? 1000 : service.isAI ? 4000 : 4500)
@@ -402,7 +403,7 @@ public struct WebTranslator {
     /// so the translation itself doesn't wait for them. Most of a first translation after a pause
     /// went on setting up the connection (0.9 s, against 0.1 s once open).
     public func warmUp() async {
-        let session = session ?? (service == .bing ? bing.urlSession : .shared)
+        let session = usedSession
         if service == .bing {
             _ = try? await bing.credentials(using: session, refresh: false)
             return
@@ -587,7 +588,7 @@ public struct WebTranslator {
     /// The models the provider offers this key for writing text, newest names included, so the
     /// list in Settings doesn't depend on PasteClip being updated.
     public func models() async throws -> [String] {
-        let session = session ?? .shared
+        let session = session ?? .unsaved
         let (data, response) = try await Self.load(modelsRequest(), using: session)
         try check(response as? HTTPURLResponse, data, target: "")
         return parseModels(data)

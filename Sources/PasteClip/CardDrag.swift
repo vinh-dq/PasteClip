@@ -138,7 +138,7 @@ final class CardDragMonitor: NSObject, NSDraggingSource {
             provider.clipID = id
             return [(provider, { Self.thumbnail(at: source.path) })]
         case .text, .link, .color:
-            return [(TextWriter(clip: clip, store: store, id: id), { Self.picture(ofText: clip.text ?? "") })]
+            return [(TextWriter(clip: clip, store: store, id: id), { Self.picture(ofText: clip.shownText ?? "") })]
         }
     }
 
@@ -311,7 +311,8 @@ final class PictureFilePromise: NSObject, NSFilePromiseProviderDelegate {
     func filePromiseProvider(_ provider: NSFilePromiseProvider, writePromiseTo url: URL, completionHandler: @escaping (Error?) -> Void) {
         do {
             try? FileManager.default.removeItem(at: url)
-            try FileManager.default.copyItem(at: source, to: url)
+            guard let picture = Vault.shared.read(source) else { throw CocoaError(.fileReadCorruptFile) }
+            try picture.write(to: url)
             completionHandler(nil)
         } catch {
             completionHandler(error)

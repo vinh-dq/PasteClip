@@ -491,7 +491,7 @@ final class CardsDocument: NSView {
             elements[item.id] = element
             element.setAccessibilityRole(.button)
             element.setAccessibilityParent(self)
-            element.setAccessibilityLabel([item.title ?? item.sourceName ?? item.kind.label, item.text.map { String($0.prefix(200)) } ?? item.filePaths?.map { ($0 as NSString).lastPathComponent }.joined(separator: ", ") ?? "", item.date.formatted(.relative(presentation: .named))].filter { !$0.isEmpty }.joined(separator: ", "))
+            element.setAccessibilityLabel([item.title ?? item.secret ?? item.sourceName ?? item.kind.label, item.shownText.map { String($0.prefix(200)) } ?? item.filePaths?.map { ($0 as NSString).lastPathComponent }.joined(separator: ", ") ?? "", item.date.formatted(.relative(presentation: .named))].filter { !$0.isEmpty }.joined(separator: ", "))
             element.setAccessibilitySelected(state.selectionModel.isSelected(i, id: item.id))
             if let place = plan.frame(of: i), let window { element.setAccessibilityFrame(window.convertToScreen(convert(place, to: nil))) }
             element.press = { [weak self] in self?.choose(item.id) }

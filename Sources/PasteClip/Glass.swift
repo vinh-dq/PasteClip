@@ -1,4 +1,5 @@
 import AppKit
+import PasteClipCore
 import ImageIO
 import QuickLookThumbnailing
 import SwiftUI
@@ -325,6 +326,12 @@ final class CoveredTextView: NSTextView {
         }
     }
 
+    /// The link itself stays in the clip, to be pasted as it was copied; it just isn't opened from here.
+    override func clicked(onLink link: Any, at index: Int) {
+        guard (link as? URL ?? (link as? String).flatMap(URL.init(string:)))?.isSafeLink == true else { return NSSound.beep() }
+        super.clicked(onLink: link, at: index)
+    }
+
     override func mouseMoved(with event: NSEvent) { if isUnder(event) { super.mouseMoved(with: event) } else { NSCursor.arrow.set() } }
     override func cursorUpdate(with event: NSEvent) { if isUnder(event) { super.cursorUpdate(with: event) } else { NSCursor.arrow.set() } }
     override func mouseEntered(with event: NSEvent) { if isUnder(event) { super.mouseEntered(with: event) } }
@@ -387,6 +394,10 @@ final class FileThumbnails {
     /// Pixel size from the image file's header, without decoding the image.
     static func pixelSize(of path: String) -> CGSize? {
         if let size = sizes[path] { return size }
+        if let size = Vault.shared.pngSize(at: URL(fileURLWithPath: path)) {
+            sizes[path] = size
+            return size
+        }
         guard let source = CGImageSourceCreateWithURL(URL(fileURLWithPath: path) as CFURL, nil),
               let props = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
               let w = props[kCGImagePropertyPixelWidth] as? Int,
@@ -417,7 +428,7 @@ final class FileThumbnails {
                                         kCGImageSourceCreateThumbnailWithTransform: true,
                                         kCGImageSourceShouldCacheImmediately: true,
                                         kCGImageSourceThumbnailMaxPixelSize: maxPixels]
-        guard let source = CGImageSourceCreateWithURL(URL(fileURLWithPath: path) as CFURL, nil),
+        guard let source = Vault.shared.picture(at: URL(fileURLWithPath: path)),
               let cgImage = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else { return nil }
         let image = NSImage(cgImage: cgImage, size: NSSize(width: cgImage.width, height: cgImage.height))
         downsampled.setObject(image, forKey: key, cost: cgImage.width * cgImage.height * 4)

@@ -455,7 +455,7 @@ private func ops(in contents: [[String: Data]]?) throws -> [[String: Any]] {
     store.insert(oldPinned)
     store.insert(ClipItem(kind: .text, text: "new"))
 
-    store.retentionDays = 1
+    store.retentionMinutes = 1440
     #expect(store.items.map(\.text) == ["new", "old pinned"])
 }
 
@@ -470,7 +470,7 @@ private func ops(in contents: [[String: Data]]?) throws -> [[String: Any]] {
     stale.date = old.date
     store.insert(stale)
 
-    store.retentionDays = 1
+    store.retentionMinutes = 1440
     store.insert(ClipItem(kind: .text, text: "new"))
     #expect(store.items.map(\.text) == ["new", "old on board"])
 }
@@ -604,33 +604,35 @@ private func ops(in contents: [[String: Data]]?) throws -> [[String: Any]] {
 
 @Test func retentionStepsSnapToNearest() {
     #expect(RetentionStep(days: 0) == .year)
-    #expect(RetentionStep(days: 1) == .day)
     #expect(RetentionStep(days: 10) == .week)
-    #expect(RetentionStep(days: 90) == .quarter)
     #expect(RetentionStep(days: 300) == .year)
+    #expect(ClipAge.steps.map(ClipAge.title) == ["10 min", "1 hour", "8 hours", "Day", "Week", "2 weeks", "Month"])
 }
 
-@Test func historyKeptForeverBecomesAYearWithTimeToSaveWhatIsOld() {
-    let later = Date().addingTimeInterval(31 * 86_400)
-    for before in [0, nil] as [Int?] {
+/// A month is the longest there is. Who had longer, or forever, gets a month to pin what is old.
+@Test func aLongerHistoryBecomesAMonthWithTimeToSaveWhatIsOld() {
+    let later = Date().addingTimeInterval(31 * 86_400), month = ClipAge.month
+    for before in [0, nil, 90, 365] as [Int?] {
         let defaults = Scratch.defaults()
         if let before { defaults.set(before, forKey: "retentionDays") }
         let first = AppSettings(defaults: defaults)
-        #expect(first.retentionDays == 365 && first.retentionWasUnset == (before == nil))
-        #expect(first.clipDays(365) == 0 && first.clipDays(365, now: later) == 365)
+        #expect(first.retentionMinutes == month && first.retentionWasUnset == (before == nil))
+        #expect(first.clipMinutes(month) == 0 && first.clipMinutes(month, now: later) == month)
         // The same after another launch; it isn't put off again.
         let again = AppSettings(defaults: defaults)
-        #expect(!again.retentionWasUnset && again.clipDays(365) == 0 && again.clipDays(365, now: later) == 365)
+        #expect(!again.retentionWasUnset && again.clipMinutes(month) == 0 && again.clipMinutes(month, now: later) == month)
         // A choice of the user's counts at once, also while it's being made.
-        #expect(again.clipDays(30) == 30)
-        again.retentionDays = 30
-        #expect(again.clipDays(30) == 30)
-        again.retentionDays = 365
-        #expect(again.clipDays(365) == 365 && AppSettings(defaults: defaults).clipDays(365) == 365)
+        #expect(again.clipMinutes(10) == 10)
+        again.retentionMinutes = 10
+        again.retentionMinutes = month
+        #expect(again.clipMinutes(month) == month && AppSettings(defaults: defaults).clipMinutes(month) == month)
     }
-    let defaults = Scratch.defaults()
-    defaults.set(7, forKey: "retentionDays")
-    #expect(AppSettings(defaults: defaults).clipDays(7) == 7)
+    for days in [1, 7, 30] {
+        let defaults = Scratch.defaults()
+        defaults.set(days, forKey: "retentionDays")
+        let settings = AppSettings(defaults: defaults)
+        #expect(settings.retentionMinutes == days * 1440 && settings.clipMinutes(days * 1440) == days * 1440)
+    }
 }
 
 @Test func chatsFromBeforeTheirLimitCountFromTheUpdate() {
@@ -802,7 +804,8 @@ private func ops(in contents: [[String: Data]]?) throws -> [[String: Any]] {
     store.flush()
     let url = dir.appendingPathComponent("history.json")
     // One entry a later version wrote in a way this one can't read.
-    var list = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [Any])
+    let saved = try #require(Vault.shared.read(url))
+    var list = try #require(JSONSerialization.jsonObject(with: saved) as? [Any])
     list.append(["kind": "hologram"])
     try JSONSerialization.data(withJSONObject: list).write(to: url)
     let reloaded = ClipStore(directory: dir, pasteboard: pb)
@@ -834,7 +837,7 @@ private func samplePicture(_ type: NSBitmapImageRep.FileType) -> Data {
     return rep.representation(using: type, properties: [:])!
 }
 
-private func waitUntil(_ timeout: Double = 3, _ done: () -> Bool) async {
+func waitUntil(_ timeout: Double = 3, _ done: () -> Bool) async {
     let end = Date().addingTimeInterval(timeout)
     while !done(), Date() < end { try? await Task.sleep(nanoseconds: 20_000_000) }
 }
@@ -885,7 +888,7 @@ private func waitUntil(_ timeout: Double = 3, _ done: () -> Bool) async {
     let item = try #require(store.addImage(Data([1]), base: Data([2]), spotlights: [area]))
     #expect(item.spotlights == [area])
     let base = try #require(store.editableURL(for: item))
-    #expect(try Data(contentsOf: base) == Data([2]))
+    #expect(Vault.shared.read(base) == Data([2]))
     store.delete(item)
     #expect(!FileManager.default.fileExists(atPath: base.path))
     // Without spotlights the edit starts from the saved picture itself.

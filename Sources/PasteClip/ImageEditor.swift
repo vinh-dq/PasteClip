@@ -45,7 +45,7 @@ final class ImageEditors {
     func edit(_ item: ClipItem) {
         if let controller = open[item.id] { return controller.show() }
         guard let url = store.editableURL(for: item),
-              let source = CGImageSourceCreateWithURL(url as CFURL, nil),
+              let source = Vault.shared.picture(at: url),
               let image = CGImageSourceCreateImageAtIndex(source, 0, nil) else { return NSSound.beep() }
         let controller = ImageEditorController(item: item, image: image, store: store, settings: settings)
         // Spotlights from an earlier edit come back as marks, on the picture without their dimming.

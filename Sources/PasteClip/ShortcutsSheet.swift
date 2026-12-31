@@ -19,7 +19,7 @@ struct ShortcutsSheet: View {
     }
 
     private var inShelf: [(String, String?)] {
-        [("Paste", "↩"), ("Larger or smaller", "Space"), ("Zoom a picture, fit", "Pinch  ⌘+ ⌘−  ⌘0"), ("Ask AI, then a number", settings.aiEnabled ? "A" : nil), ("Edit, rename", "⌘E  ⌘R"),
+        [("Paste", "↩"), ("Larger or smaller", "Space"), ("Zoom a picture, fit", "Pinch  ⌘+ ⌘−  ⌘0"), ("Ask AI, then a number", settings.aiEnabled ? "A" : nil), ("Edit, rename", "⌘E  ⌘R"), ("Show or keep a covered key", settings.hidesSecrets ? "⌘J  ⌘K" : nil),
          ("Move, extend selection", "← → ↑ ↓  with ⇧"),
          ("Next pinboard", settings.nextPinboardKey?.display), ("Quick paste", "\(settings.quickPasteModifier.symbol)1…9"),
          ("Search", "⌘F"), ("Delete", "⌘⌫"), ("Undo delete", "⌘Z")]

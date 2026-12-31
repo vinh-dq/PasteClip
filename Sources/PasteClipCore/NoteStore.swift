@@ -1,6 +1,6 @@
 import Foundation
 
-/// Notes, kept in `notes.json` beside the clipboard history. Plain text on this Mac, not encrypted.
+/// Notes, kept in `notes.json` beside the clipboard history. Encrypted for this Mac (`Vault`).
 public final class NoteStore: ObservableObject {
     @Published public private(set) var notes: [Note] = []
     public let directory: URL
@@ -13,8 +13,9 @@ public final class NoteStore: ObservableObject {
         fileURL = directory.appendingPathComponent("notes.json")
         try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         if let data = try? Data(contentsOf: fileURL) {
-            if let loaded = try? JSONDecoder().decode([Note].self, from: data) {
+            if let loaded = Vault.shared.open(data).flatMap({ try? JSONDecoder().decode([Note].self, from: $0) }) {
                 notes = loaded
+                if !Vault.isSealed(data) { scheduleSave() }
             } else {
                 // A file that can't be read (a newer format, damage) is kept aside, not written over by the next save.
                 let stamp = Int(Date().timeIntervalSince1970)
@@ -189,7 +190,7 @@ public final class NoteStore: ObservableObject {
         let snapshot = notes
         let url = fileURL
         let job = {
-            do { try JSONEncoder().encode(snapshot).write(to: url, options: .atomic) } catch { NSLog("PasteClip: notes not saved: %@", error.localizedDescription) }
+            do { try Vault.shared.write(JSONEncoder().encode(snapshot), to: url) } catch { NSLog("PasteClip: notes not saved: %@", error.localizedDescription) }
         }
         if sync { ioQueue.sync(execute: job) } else { ioQueue.async(execute: job) }
     }

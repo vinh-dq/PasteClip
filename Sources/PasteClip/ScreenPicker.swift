@@ -24,9 +24,19 @@ enum PickMode: CaseIterable {
 
     var hint: String {
         switch self {
-        case .area: "Drag an area  ·  Space for Scroll  ·  Esc cancels"
-        case .scroll: "Drag the region, then scroll it yourself  ·  Space for Window"
-        case .window: "Click a window  ·  Space for Area"
+        case .area: "Drag an area  ·  Space switches  ·  Esc cancels"
+        case .scroll: "Drag a region, then scroll it yourself  ·  Space switches  ·  Esc cancels"
+        case .window: "Click a window or popup  ·  Space switches  ·  Esc cancels"
+        }
+    }
+
+    /// The keys of 1, 2 and 3, above the letters and on the number pad.
+    init?(keyCode: UInt16) {
+        switch keyCode {
+        case 18, 83: self = .area
+        case 19, 84: self = .scroll
+        case 20, 85: self = .window
+        default: return nil
         }
     }
 
@@ -42,6 +52,9 @@ enum PickMode: CaseIterable {
 
 final class PickModel: ObservableObject {
     @Published var mode = PickMode.area
+    /// Where the switch is: how far along the room there is for it, 0 to 1 from the left and the top, so that it fits every screen.
+    @Published var place = PickModel.start
+    static let start = CGPoint(x: 0.5, y: 0.05)
 }
 
 /// A screenshot, and where on screen it was taken when that is the area dragged.
@@ -51,8 +64,8 @@ struct PickedScreenshot {
     let frame: NSRect?
 }
 
-/// PasteClip's own picker for ⇧⌘1, in place of the system's: the screen dims, and Space moves
-/// between Area (drag), Scroll (drag a region, then scroll it by hand) and Window (click one).
+/// PasteClip's own picker for ⇧⌘1, in place of the system's: the screen dims, and Area (drag),
+/// Scroll (drag a region, then scroll it by hand) or Window (click one) is chosen at the top, with 1, 2, 3 or Space.
 /// Esc cancels. It starts in Area, as the system's does.
 final class ScreenPicker: @unchecked Sendable {
     private let model = PickModel()
@@ -77,6 +90,12 @@ final class ScreenPicker: @unchecked Sendable {
     var sharingType = NSWindow.SharingType.readOnly
 
     var mode: PickMode { model.mode }
+    /// Where the user left the switch, kept by who has the settings.
+    var switchPlace: CGPoint {
+        get { model.place }
+        set { model.place = newValue }
+    }
+    var onSwitchMoved: (CGPoint) -> Void = { _ in }
 
     /// `hiding` stay out of the pictures (the card about the last screenshot). `frozen` is called
     /// once the screens are pictured, just before the picker covers them.
@@ -192,15 +211,25 @@ final class ScreenPicker: @unchecked Sendable {
     func key(_ event: NSEvent) {
         switch event.keyCode {
         case 53: finish(nil)
-        case 49:
-            guard !event.isARepeat, dragStart == nil else { return }
-            model.mode = model.mode.next
-            hovered = nil
-            if model.mode == .window { hovered = window(at: NSEvent.mouseLocation) }
-            windows.forEach { $0.invalidateCursorRects(for: $0.contentView!) }
-            redraw()
-        default: break
+        case 49: if !event.isARepeat { switchTo(mode.next) }
+        default: if let mode = PickMode(keyCode: event.keyCode) { switchTo(mode) }
         }
+    }
+
+    func switchTo(_ mode: PickMode) {
+        // The keys stay with the picker after a press on the switch.
+        if let window = NSApp.keyWindow, windows.contains(where: { $0 === window }) { window.makeFirstResponder(window.contentView) }
+        guard mode != self.mode, dragStart == nil else { return }
+        model.mode = mode
+        hovered = nil
+        if mode == .window, !isOverSwitch(NSEvent.mouseLocation) { hovered = window(at: NSEvent.mouseLocation) }
+        windows.forEach { $0.invalidateCursorRects(for: $0.contentView!) }
+        redraw()
+    }
+
+    /// On the switch at the top nothing under it is meant.
+    private func isOverSwitch(_ point: NSPoint) -> Bool {
+        windows.contains { ($0.contentView as? PickView)?.switchPlace.contains($0.convertPoint(fromScreen: point)) == true && NSMouseInRect(point, $0.frame, false) }
     }
 
     func mouseDown(_ point: NSPoint) {
@@ -220,7 +249,7 @@ final class ScreenPicker: @unchecked Sendable {
 
     func mouseMoved(_ point: NSPoint) {
         guard mode == .window else { return }
-        hover(at: point)
+        if isOverSwitch(point) { if hovered != nil { hovered = nil; redraw() } } else { hover(at: point) }
     }
 
     private func hover(at point: NSPoint) {
@@ -334,7 +363,10 @@ private final class PickWindow: NSWindow {
         let view = PickView(picker: picker)
         view.frame = NSRect(origin: .zero, size: screen.frame.size)
         contentView = view
-        let chrome = ClickThroughHostingView(rootView: PickerChrome(model: model))
+        let chrome = SwitchHostingView(rootView: PickerChrome(model: model, pick: { [weak picker] in picker?.switchTo($0) }, left: { [weak picker] in picker?.onSwitchMoved($0) }, moved: { [weak view] place in
+            guard let view else { return }
+            view.switchPlace = NSRect(x: place.minX, y: view.bounds.height - place.maxY, width: place.width, height: place.height)
+        }))
         chrome.frame = view.bounds
         chrome.autoresizingMask = [.width, .height]
         view.addSubview(chrome)
@@ -344,12 +376,16 @@ private final class PickWindow: NSWindow {
     override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect { frameRect }
 }
 
-private final class ClickThroughHostingView<Content: View>: NSHostingView<Content> {
-    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+/// The pointer passes through all of it but the switch.
+private final class SwitchHostingView<Content: View>: NSHostingView<Content> {
+    override func hitTest(_ point: NSPoint) -> NSView? { (superview as? PickView)?.switchPlace.contains(point) == true ? super.hitTest(point) : nil }
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 }
 
 private final class PickView: NSView {
     private unowned let picker: ScreenPicker
+    /// Where the switch is, from the bottom left.
+    var switchPlace = NSRect.zero { didSet { if switchPlace != oldValue { window?.invalidateCursorRects(for: self) } } }
 
     init(picker: ScreenPicker) {
         self.picker = picker
@@ -371,7 +407,13 @@ private final class PickView: NSView {
         characters: "", charactersIgnoringModifiers: "", isARepeat: false, keyCode: 53)!) }
 
     override func resetCursorRects() {
-        addCursorRect(bounds, cursor: picker.mode == .window ? .arrow : .crosshair)
+        let cursor = picker.mode == .window ? NSCursor.arrow : .crosshair, hole = switchPlace
+        // All around the switch, whose buttons have the arrow.
+        addCursorRect(NSRect(x: 0, y: hole.maxY, width: bounds.width, height: bounds.height - hole.maxY), cursor: cursor)
+        addCursorRect(NSRect(x: 0, y: 0, width: bounds.width, height: hole.minY), cursor: cursor)
+        addCursorRect(NSRect(x: 0, y: hole.minY, width: hole.minX, height: hole.height), cursor: cursor)
+        addCursorRect(NSRect(x: hole.maxX, y: hole.minY, width: bounds.width - hole.maxX, height: hole.height), cursor: cursor)
+        addCursorRect(hole, cursor: .arrow)
     }
 
     override func draw(_ dirtyRect: NSRect) {
@@ -411,40 +453,138 @@ private final class PickView: NSView {
     }
 }
 
-/// The mode switch at the top and the hint at the bottom; the pointer passes through both.
+/// The switch between the modes, and beside it what to do: at the bottom of the screen nobody saw it. It starts at the top, and
+/// is dragged away from what is to be in the picture.
 private struct PickerChrome: View {
     @ObservedObject var model: PickModel
+    let pick: (PickMode) -> Void
+    /// The switch was let go there.
+    let left: (CGPoint) -> Void
+    /// Where the switch is, from the top left.
+    let moved: (CGRect) -> Void
     @StateObject private var tone = GlowTone()
+    @StateObject private var size = ViewState(CGSize(width: 330, height: 42))
+    @StateObject private var hintSize = ViewState(CGSize(width: 300, height: 30))
+    /// Where it was as the drag began.
+    @StateObject private var grabbed = ViewState<CGPoint?>(nil)
+    private static let edge: CGFloat = 12, gap: CGFloat = 10
 
     var body: some View {
-        VStack {
-            HStack(spacing: 4) {
-                ForEach(PickMode.allCases, id: \.self) { mode in
-                    HStack(spacing: 5) {
-                        Image(systemName: mode.symbol).font(.system(size: 11, weight: .medium))
-                        Text(mode.title).font(.system(size: 12, weight: .medium))
+        GeometryReader { screen in
+            let room = Self.room(in: screen, for: size.value)
+            let bar = CGRect(origin: CGPoint(x: room.minX + room.width * model.place.x, y: room.minY + room.height * model.place.y), size: size.value)
+            // Under it, or over it at the bottom of the screen; never past a side.
+            let isAbove = bar.maxY + Self.gap + hintSize.value.height > screen.size.height - Self.edge
+            let half = hintSize.value.width / 2, middle = min(max(bar.midX, Self.edge + half), screen.size.width - Self.edge - half)
+            hint.position(x: middle, y: isAbove ? bar.minY - Self.gap - hintSize.value.height / 2 : bar.maxY + Self.gap + hintSize.value.height / 2)
+            modes
+                .onGeometryChange(for: CGSize.self) { $0.size } action: { size.value = $0 }
+                .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { moved($0) }
+                // A press picks a mode; once it moves it's the switch that is held, also by one of its buttons.
+                .highPriorityGesture(DragGesture(minimumDistance: 4, coordinateSpace: .global)
+                    .onChanged { drag in
+                        let from = grabbed.value ?? bar.origin
+                        if grabbed.value == nil { grabbed.value = from }
+                        model.place = Self.place(of: CGPoint(x: from.x + drag.translation.width, y: from.y + drag.translation.height), in: room)
                     }
-                    .foregroundStyle(model.mode == mode ? Color.white : Color.primary)
-                    .padding(.horizontal, 12)
-                    .frame(height: 30)
-                    .background(Capsule().fill(model.mode == mode ? Color.accentColor : Color.clear))
-                }
-            }
-            .padding(5)
-            .lightRim(cornerRadius: 20, tone: tone)
-            .background(GlassBackground(cornerRadius: 20))
-            .padding(.top, 54)
-            Spacer()
-            Text(model.mode.hint)
-                .font(.system(size: 12, weight: .medium))
-                .foregroundStyle(.primary)
-                .padding(.horizontal, 14)
-                .padding(.vertical, 7)
-                .lightRim(cornerRadius: 15, tone: tone)
-                .background(GlassBackground(cornerRadius: 15))
-                .padding(.bottom, 54)
+                    .onEnded { _ in
+                        grabbed.value = nil
+                        left(model.place)
+                    })
+                .position(x: bar.midX, y: bar.midY)
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .ignoresSafeArea()
+    }
+
+    /// Where its top left corner can be: not behind the notch.
+    private static func room(in screen: GeometryProxy, for size: CGSize) -> CGRect {
+        let top = max(edge, screen.safeAreaInsets.top)
+        return CGRect(x: edge, y: top, width: max(1, screen.size.width - 2 * edge - size.width), height: max(1, screen.size.height - top - edge - size.height))
+    }
+
+    private static func place(of corner: CGPoint, in room: CGRect) -> CGPoint {
+        CGPoint(x: min(max((corner.x - room.minX) / room.width, 0), 1), y: min(max((corner.y - room.minY) / room.height, 0), 1))
+    }
+
+    private var modes: some View {
+        HStack(spacing: 4) {
+            // The grip.
+            HStack(spacing: 3.5) {
+                ForEach(0..<2, id: \.self) { _ in VStack(spacing: 3.5) { ForEach(0..<3, id: \.self) { _ in Circle().fill(Color.quiet).frame(width: 2.5, height: 2.5) } } }
+            }
+            .opacity(0.75).frame(width: 20, height: 32).padding(.leading, 5).accessibilityHidden(true)
+            ForEach(Array(PickMode.allCases.enumerated()), id: \.element) { i, mode in
+                ModeButton(mode: mode, key: "\(i + 1)", isPicked: model.mode == mode) { pick(mode) }
+            }
+        }
+        .padding(5)
+        .fixedSize()
+        .lightRim(cornerRadius: 21, tone: tone)
+        // Nearly solid: over a dark screen dark words on clear glass can't be read.
+        .background(PanelBacking().clipShape(RoundedRectangle(cornerRadius: 21, style: .continuous)))
+        .background(GlassBackground(cornerRadius: 21))
+        .contentShape(RoundedRectangle(cornerRadius: 21, style: .continuous))
+        .help("Drag to move it out of the way")
         .animation(.easeOut(duration: 0.15), value: model.mode)
     }
+
+    private var hint: some View {
+        Text(model.mode.hint)
+            .font(.system(size: 12, weight: .medium))
+            .foregroundStyle(.primary)
+            .padding(.horizontal, 14).padding(.vertical, 7)
+            .fixedSize()
+            .lightRim(cornerRadius: 15, tone: tone)
+            .background(PanelBacking().clipShape(RoundedRectangle(cornerRadius: 15, style: .continuous)))
+            .background(GlassBackground(cornerRadius: 15))
+            .onGeometryChange(for: CGSize.self) { $0.size } action: { hintSize.value = $0 }
+    }
 }
+
+private struct ModeButton: View {
+    let mode: PickMode
+    let key: String
+    let isPicked: Bool
+    let press: () -> Void
+    @StateObject private var hovering = ViewState(false)
+
+    var body: some View {
+        Button(action: press) {
+            HStack(spacing: 6) {
+                Image(systemName: mode.symbol).font(.system(size: 11, weight: .medium))
+                Text(mode.title).font(.system(size: 12.5, weight: .semibold))
+                Text(key).font(.system(size: 11, weight: .medium, design: .rounded)).opacity(0.65)
+            }
+            .foregroundStyle(isPicked ? Color.onInk : .primary)
+            .padding(.horizontal, 13).frame(height: 32)
+            .background(Capsule().fill(isPicked ? Color.ink : Color.primary.opacity(hovering.value ? 0.1 : 0)))
+            .contentShape(Capsule())
+        }
+        .buttonStyle(.plain).focusable(false)
+        .onHover { hovering.value = $0 }
+        .accessibilityLabel(mode.title).accessibilityAddTraits(isPicked ? .isSelected : [])
+    }
+}
+
+#if DEBUG
+extension ScreenPicker {
+    /// For `Walkthrough`: over nothing but the desktop's own picture, out of the user's way.
+    func tryOut(over picture: CGImage) -> NSWindow? {
+        guard let screen = NSScreen.screens.first else { return nil }
+        model.mode = .area
+        frozen = [(screen.frame, screen.backingScaleFactor, picture)]
+        let window = PickWindow(screen: screen, picker: self, model: model, sharingType: .readOnly)
+        window.level = .init(Int(CGWindowLevelForKey(.desktopWindow)) - 1)
+        windows = [window]
+        window.orderFront(nil)
+        window.makeFirstResponder(window.contentView)
+        return window
+    }
+    var isOpen: Bool { !windows.isEmpty }
+    /// From the screen's top left.
+    func switchFrame(from screen: NSScreen) -> CGRect {
+        guard let place = (windows.first?.contentView as? PickView)?.switchPlace else { return .zero }
+        return CGRect(x: place.minX, y: screen.frame.height - place.maxY, width: place.width, height: place.height)
+    }
+}
+#endif

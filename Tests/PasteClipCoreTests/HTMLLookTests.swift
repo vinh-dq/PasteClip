@@ -92,3 +92,7 @@ struct HTMLLookTests {
         #expect(wide.string == "Đường và chanh")
     }
 }
+
+@Test(arguments: [("https://example.com", true), ("HTTP://example.com", true), ("mailto:an@example.com", true), ("tel:123", true),
+                  ("file:///System/Applications/Calculator.app", false), ("ssh://example.com", false), ("shortcuts://run-shortcut?name=x", false), ("example", false)])
+func onlyOrdinaryLinksOpen(_ link: String, _ opens: Bool) { #expect(URL(string: link)?.isSafeLink == opens) }

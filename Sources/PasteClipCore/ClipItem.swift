@@ -75,6 +75,13 @@ public struct ClipItem: Identifiable, Codable, Equatable {
     /// Position on its pinboard, lower first. nil sorts by date, newest first (see `boardKey`).
     public var boardOrder: Double?
 
+    /// What was found in its text that is nobody else's business ("API key"): covered where it's shown.
+    public var secret: String?
+    /// When it's deleted, sooner than the others, unless it's pinned or waits on the paste stack.
+    public var goesAt: Date?
+    /// The user said it has no secret: that isn't asked again when the same is copied.
+    public var isNoSecret: Bool?
+
     public init(kind: ClipKind, text: String? = nil, imageFile: String? = nil, filePaths: [String]? = nil,
                 sourceBundleID: String? = nil, sourceName: String? = nil) {
         self.kind = kind
@@ -118,7 +125,7 @@ public struct ClipItem: Identifiable, Codable, Equatable {
 
     /// Everything search looks at.
     public var searchableText: String {
-        [title, text, filePaths?.joined(separator: "\n"), ocrText, sourceName]
+        [title ?? secret, shownText, filePaths?.joined(separator: "\n"), ocrText, sourceName]
             .compactMap { $0 }
             .joined(separator: "\n")
     }
