@@ -83,7 +83,7 @@ The animations are drawings of the app with sample content; nothing in them come
 
 ## Install
 
-1. Download **`PasteClip-<version>.dmg`** from the [latest release](https://github.com/classmethod-dn-labs/cmdn-tool-pasteclip/releases/latest).
+1. Download **`PasteClip-<version>.dmg`** from the [latest release](https://github.com/vinh-dq/PasteClip/releases/latest).
 2. Open it and drag **PasteClip** into **Applications**.
 3. Open PasteClip from Applications. It runs in the menu bar (there is no Dock icon).
 
