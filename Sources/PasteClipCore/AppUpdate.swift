@@ -10,7 +10,7 @@ public struct AppRelease: Equatable {
 
     /// Leads to the page of the latest release, whose address has its version. Read instead of GitHub's
     /// API, which answers 60 times an hour for a whole network: an office used that up.
-    public static let latest = URL(string: "https://github.com/classmethod-dn-labs/cmdn-tool-pasteclip/releases/latest")!
+    public static let latest = URL(string: "https://github.com/vinh-dq/PasteClip/releases/latest")!
 
     /// From `…/releases/tag/v2.1.0`.
     public init?(page: URL) {
