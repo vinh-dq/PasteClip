@@ -464,7 +464,10 @@ final class TimerController {
         }
         if appObserver == nil {
             appObserver = NSWorkspace.shared.notificationCenter.addObserver(
-                forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main) { [weak self] _ in self?.collapse() }
+                forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main) { [weak self] note in
+                    // A click on a timer's notification brings PasteClip itself to the front, and opens that timer.
+                    if (note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication) != .current { self?.collapse() }
+                }
         }
     }
 
