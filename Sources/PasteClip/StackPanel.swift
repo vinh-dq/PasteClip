@@ -85,7 +85,7 @@ struct StackView: View {
 
             let items = store.stackItems
             if items.isEmpty {
-                Text("Copy things one after another. They line up here, then paste them in the same order.")
+                Text(store.paused ? "Saving is paused. Resume it to collect what you copy." : "Copy things one after another. They line up here, then paste them in the same order.")
                     .font(.system(size: 12))
                     .foregroundStyle(.quiet)
                     .frame(maxWidth: .infinity, alignment: .topLeading)

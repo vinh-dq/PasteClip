@@ -215,6 +215,28 @@ enum Renders {
         }
         func item(_ kind: ClipKind) -> ClipItem { store.items.first { $0.kind == kind }! }
         if CommandLine.arguments.contains("shelf") { return shelf(into: out, dark: dark, store: store, settings: settings, access: access, tone: tone) }
+        // `--render <folder> pause light|dark`: saving paused, in all its places.
+        if CommandLine.arguments.contains("pause") {
+            let state = ShelfState(store: store), frame = FrameModel(state: state, store: store, settings: settings, access: access)
+            func all(_ name: String) {
+                let view = HStack(alignment: .top, spacing: 30) {
+                    PauseNoticeView(store: store, settings: settings, ended: false, tone: tone)
+                    PauseNoticeView(store: store, settings: settings, ended: true, tone: tone)
+                    StackView(store: store, settings: settings, tone: tone)
+                    Image(nsImage: store.paused ? MenuBarIcon.paused : MenuBarIcon.image).resizable().frame(width: 90, height: 90)
+                    Image(nsImage: store.paused ? MenuBarIcon.paused : MenuBarIcon.image)
+                }
+                save(view, NSSize(width: 1180, height: 150), to: out.appendingPathComponent("pause-\(name)-\(look).png"), dark: dark)
+                for width in [1480.0, 1000] {
+                    save(WholeShelf(state: state, store: store, settings: settings, frame: frame, tone: tone, size: ShelfSize()), NSSize(width: width, height: ShelfSize.usual),
+                         to: out.appendingPathComponent("pause-shelf-\(Int(width))-\(name)-\(look).png"), dark: dark, wait: 0.7)
+                }
+            }
+            all("off")
+            store.pause(); all("open")
+            store.pause(minutes: 15); all("timed")
+            return
+        }
         func panel(_ name: String, text: String, editing: Bool = false, set up: (CardPanelModel) -> Void = { _ in }) {
             let model = CardPanelModel(access: access)
             model.open(text: text, editing: editing, canReplace: true)

@@ -2006,6 +2006,7 @@ private struct ShortcutsPage: View {
     var body: some View {
         SettingsGroup(FeatureGroup.clipboard.title, footer: "All but the last group work in any app, and come before its own shortcuts. Change or clear any that get in the way.") {
             row("Open the shelf", $settings.shelfHotKey)
+            row("Pause or resume saving", $settings.pauseHotKey)
             if settings.stackEnabled {
                 row("Start or stop paste stack", $settings.stackHotKey)
                 row("Paste next from stack", $settings.pasteNextHotKey)

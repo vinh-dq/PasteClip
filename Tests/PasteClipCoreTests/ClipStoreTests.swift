@@ -49,11 +49,62 @@ private func makeStore() -> (ClipStore, NSPasteboard, URL) {
 
 @Test func skipsCaptureWhilePaused() {
     let (store, pb, _) = makeStore()
-    store.paused = true
+    var skipped = 0
+    store.onSkipped = { skipped += 1 }
+    store.pause()
     pb.clearContents()
     pb.setString("hello", forType: .string)
     store.poll()
+    #expect(store.items.isEmpty && skipped == 1 && pb.string(forType: .string) == "hello")
+}
+
+@Test func whatWasCopiedWhilePausedIsNeverCaughtUpOn() {
+    let (store, pb, _) = makeStore()
+    func copy(_ text: String) { pb.clearContents(); pb.setString(text, forType: .string) }
+    store.pause()
+    // Resumed before the clipboard was looked at again.
+    copy("lemon secret")
+    store.resume()
+    store.poll()
     #expect(store.items.isEmpty)
+    // The same when the time is up by itself.
+    store.pause(minutes: 15)
+    #expect(store.pauseLeft == 15 && store.pauseMinutes == 15)
+    copy("another lemon secret")
+    store.endPause()
+    copy("and one more")
+    store.poll()
+    #expect(!store.paused && store.items.isEmpty)
+    copy("sugar")
+    store.poll()
+    #expect(store.items.map(\.text) == ["sugar"])
+}
+
+@Test func aPauseOutlivesTheApp() {
+    let defaults = Scratch.defaults(), (store, _, _) = makeStore()
+    AppSettings(defaults: defaults).pausedUntil = .distantFuture
+    store.pause(until: AppSettings(defaults: defaults).pausedUntil)
+    #expect(store.paused && store.pauseLeft == nil && store.pauseMinutes == 0)
+    store.resume()
+    AppSettings(defaults: defaults).pausedUntil = store.pausedUntil
+    #expect(AppSettings(defaults: defaults).pausedUntil == nil)
+    store.pause(until: Date().addingTimeInterval(-1))
+    #expect(!store.paused)
+}
+
+@Test func whatPasteClipMakesIsCopiedButNotKeptWhilePaused() {
+    let (store, pb, _) = makeStore()
+    store.pause()
+    store.copyMade("Nước chanh", source: "Translation", html: "<b>Nước chanh</b>")
+    #expect(store.items.isEmpty && pb.string(forType: .string) == "Nước chanh" && pb.string(forType: .html) != nil)
+    store.copyWithoutSaving(picture: Data([1, 2, 3]))
+    #expect(store.items.isEmpty && pb.data(forType: .png) == Data([1, 2, 3]))
+    // Typed into the shelf: asked for.
+    #expect(store.addText("Cups, ice") != nil)
+    store.resume()
+    store.poll()
+    store.copyMade("Nước chanh", source: "Translation")
+    #expect(store.items.map(\.text) == ["Nước chanh", "Cups, ice"])
 }
 
 /// A clip pinned before Pin was removed, which is still kept.
@@ -657,6 +708,13 @@ private func ops(in contents: [[String: Data]]?) throws -> [[String: Any]] {
     #expect(settings.shelfHotKey == .openShelf)
     #expect(settings.nextPinboardKey == .nextPinboard)
     #expect(settings.quickPasteModifier == .command)
+}
+
+@Test func thePauseKeyTakesNoKeyInUse() {
+    let defaults = Scratch.defaults()
+    #expect(AppSettings(defaults: defaults).pauseHotKey == .pauseSaving)
+    AppSettings(defaults: defaults).editHotKey = .pauseSaving
+    #expect(AppSettings(defaults: defaults).pauseHotKey == nil && AppSettings(defaults: defaults).editHotKey == .pauseSaving)
 }
 
 @Test func addsTypedTextClips() {

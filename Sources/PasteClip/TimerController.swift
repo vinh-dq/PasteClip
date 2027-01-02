@@ -506,8 +506,8 @@ final class TimerController {
     }
 
     /// Opens the first task that has run out, as clicking its ring does.
-    func openDue() {
-        guard let task = store.tasks.first(where: { $0.isDue() }) else { return }
+    func openDue(_ id: String? = nil) {
+        guard let task = store.tasks.first(where: { $0.isDue() && (id == nil || $0.id.uuidString == id) }) else { return }
         model.adding = false
         model.open = task.id
     }
@@ -528,17 +528,17 @@ final class TimerController {
         add: { [weak self] in self?.addFromDraft() },
         finish: { [weak self] id, outcome in self?.finish(id, outcome) },
         snooze: { [weak self] id in
-            self?.announced.remove(id)
+            self?.forget(id)
             self?.store.snooze(id)
         },
         setMinutes: { [weak self] id, minutes in
-            self?.announced.remove(id)
+            self?.forget(id)
             self?.store.setRemaining(id, minutes: minutes)
         },
         setEnd: { [weak self] id, text in
             guard let self, let end = TimerMath.parseClock(text) else { return false }
             let ok = store.setEnd(id, to: end)
-            if ok { announced.remove(id) }
+            if ok { forget(id) }
             return ok
         },
         moved: { [weak self] in self?.moved() },
@@ -557,8 +557,15 @@ final class TimerController {
 
     private func finish(_ id: UUID, _ outcome: TimerOutcome) {
         store.finish(id, as: outcome)
-        announced.remove(id)
+        forget(id)
         if model.open == id { model.open = nil }
+    }
+
+    /// Answered: it may be told again, and its notification goes.
+    private func forget(_ id: UUID) {
+        announced.remove(id)
+        guard Bundle.main.bundleIdentifier != nil else { return }
+        UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: [id.uuidString])
     }
 
     // MARK: Ticking

@@ -7,7 +7,34 @@ import UniformTypeIdentifiers
 public final class ClipStore: ObservableObject {
     @Published public private(set) var items: [ClipItem] = []
     @Published public private(set) var pinboards: [Pinboard] = []
-    @Published public var paused = false
+    /// While set, nothing new is kept: until then, or `.distantFuture` for until the user resumes.
+    @Published public private(set) var pausedUntil: Date? {
+        // What was copied meanwhile isn't caught up on, not even a copy made just before saving goes on.
+        didSet { lastChangeCount = pasteboard.changeCount }
+    }
+    /// What the user chose: 0 for until they resume; nil when it isn't known any more.
+    public private(set) var pauseMinutes: Int?
+    public var paused: Bool { pausedUntil != nil }
+    /// Minutes until saving goes on by itself; nil if it doesn't.
+    public var pauseLeft: Int? {
+        pausedUntil.flatMap { $0 == .distantFuture ? nil : max(1, Int(($0.timeIntervalSinceNow / 60).rounded(.up))) }
+    }
+    /// A copy by another app was let go by, as saving is paused.
+    public var onSkipped: () -> Void = {}
+
+    public func pause(minutes: Int = 0) {
+        pauseMinutes = minutes
+        pausedUntil = minutes > 0 ? Date().addingTimeInterval(Double(minutes) * 60) : .distantFuture
+    }
+
+    /// Goes on with a pause from before the app was quit, unless its time is up.
+    public func pause(until end: Date?) {
+        guard let end, end > Date() else { return }
+        pauseMinutes = end == .distantFuture ? 0 : nil
+        pausedUntil = end
+    }
+
+    public func resume() { pausedUntil = nil }
 
     /// Clips waiting to be pasted in order, oldest first. Local to this Mac.
     @Published public private(set) var stack: [UUID] = []
@@ -87,13 +114,14 @@ public final class ClipStore: ObservableObject {
     /// Latest state waiting to be written. Only touched on ioQueue.
     private var unsaved: ([ClipItem], [Pinboard])?
 
+    public static let usualFolder = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("PasteClip", isDirectory: true)
+
     /// - Parameters:
     ///   - directory: Where history is stored. Defaults to `~/Library/Application Support/PasteClip`.
     ///   - pasteboard: The pasteboard to watch. Tests pass a private named pasteboard.
     public init(directory: URL? = nil, pasteboard: NSPasteboard = .general) {
-        let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
         self.pasteboard = pasteboard
-        self.directory = directory ?? support.appendingPathComponent("PasteClip", isDirectory: true)
+        self.directory = directory ?? Self.usualFolder
         imageDir = self.directory.appendingPathComponent("images", isDirectory: true)
         richDir = self.directory.appendingPathComponent("rich", isDirectory: true)
         deletedDir = self.directory.appendingPathComponent("deleted", isDirectory: true)
@@ -124,16 +152,19 @@ public final class ClipStore: ObservableObject {
     }
 
     // For tests: time goes by.
+    func endPause() { pausedUntil = .distantPast }
     func endSecrets() { for i in items.indices where items[i].goesAt != nil { items[i].goesAt = .distantPast } }
     func age(by seconds: TimeInterval) { for i in items.indices { items[i].date -= seconds } }
 
     // MARK: - Capture
 
     public func poll() {
+        if let end = pausedUntil, end <= Date() { resume() }
         if Date() >= nextTidy { tidyNow() }
         guard pasteboard.changeCount != lastChangeCount else { return }
         lastChangeCount = pasteboard.changeCount
-        guard !paused, !captureSuspended else { return }
+        guard !captureSuspended else { return }
+        guard !paused else { return onSkipped() }
 
         let types = pasteboard.types ?? []
         guard !shouldSkip(types) else { return }
@@ -689,6 +720,19 @@ public final class ClipStore: ObservableObject {
         pasteboard.setString(text, forType: .string)
         if let html { pasteboard.setString(html, forType: .html) }
         lastChangeCount = pasteboard.changeCount
+    }
+
+    /// A picture, the same way.
+    public func copyWithoutSaving(picture png: Data) {
+        pasteboard.clearContents()
+        pasteboard.writeObjects([Self.pictureEntry(png)])
+        lastChangeCount = pasteboard.changeCount
+    }
+
+    /// Copies what was read or made here, such as the text of a screenshot or a translation, and keeps it as a clip,
+    /// except while saving is paused.
+    public func copyMade(_ text: String, source: String, html: String? = nil) {
+        if !paused, let item = addText(text, source: source, html: html) { copyToPasteboard(item) } else { copyWithoutSaving(text, html: html) }
     }
 
     /// Adds a text clip typed by the user, or read from the screen.

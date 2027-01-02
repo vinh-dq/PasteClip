@@ -1,17 +1,19 @@
 import AppKit
 import Combine
 import PasteClipCore
+import UserNotifications
 import PasteClipSystem
 
-final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
+final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUserNotificationCenterDelegate {
     /// `--settings <name>` keeps settings in a domain of their own, starting from the defaults (as
     /// for recording demos), without touching your own.
     private let settings = AppSettings(defaults: CommandLine.arguments.firstIndex(of: "--settings")
         .flatMap { CommandLine.arguments.indices.contains($0 + 1) ? UserDefaults(suiteName: CommandLine.arguments[$0 + 1]) : nil }
         ?? .standard)
     /// `--store <folder>` keeps history somewhere else, for trying things out without touching your own.
-    private let store = ClipStore(directory: CommandLine.arguments.firstIndex(of: "--store")
-        .flatMap { CommandLine.arguments.indices.contains($0 + 1) ? URL(fileURLWithPath: CommandLine.arguments[$0 + 1]) : nil })
+    static let folder = CommandLine.arguments.firstIndex(of: "--store")
+        .flatMap { CommandLine.arguments.indices.contains($0 + 1) ? URL(fileURLWithPath: CommandLine.arguments[$0 + 1]) : nil } ?? ClipStore.usualFolder
+    private let store = ClipStore(directory: folder)
     private lazy var apiKeys = APIKeys(directory: store.directory)
     private lazy var settingsWindow = SettingsWindowController(settings: settings, store: store, keys: apiKeys, notes: noteStore)
     private lazy var shelf = ShelfController(store: store, settings: settings, access: aiAccess) { [weak self] page in
@@ -39,6 +41,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private lazy var screenText = ScreenTextCapture(store: store, settings: settings)
     private lazy var screenshot = ScreenshotCapture(store: store, settings: settings)
     private let screenshotOffer = ScreenshotOffer()
+    private lazy var pauseNotice = PauseNotice(store: store, settings: settings)
     private lazy var screenTranslation = ScreenTranslation()
     private lazy var translation = TranslationController(store: store, settings: settings, keys: apiKeys, access: aiAccess)
     private lazy var imageEditors = ImageEditors(store: store, settings: settings)
@@ -111,7 +114,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         floatingImages.onEdit = { [weak self] item in self?.imageEditors.edit(item) }
         translation.onTranslateImage = { [weak self] item in self?.floatingImages.show(item, translate: true) }
         translation.onShowOnImage = { [weak self] item, target in self?.floatingImages.show(item, translate: true, target: target) }
-        screenTranslation.onCaptured = { [weak self] image, placement in self?.floatingImages.showTranslated(image, over: placement) }
+        screenTranslation.onCaptured = { [weak self] image, placement in self?.floatingImages.show(image, over: placement, translate: true) }
+        shelf.onFloatUnsaved = { [weak self] in self?.floatingImages.show($0, over: nil) }
+        screenshot.onUnsaved = { [weak self] image, placement in
+            if self?.settings.activeScreenshotAction == .float { self?.floatingImages.show(image, over: placement) }
+        }
         screenshot.onCaptured = { [weak self] item in
             guard let self else { return }
             self.play("Tink")
@@ -123,6 +130,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             case .float: self.floatingImages.show(item)
             }
         }
+        if Bundle.main.bundleIdentifier != nil { UNUserNotificationCenter.current().delegate = self }
         store.start()
         notes.start()
         timers.start()
@@ -144,6 +152,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if store.isFromAnotherMac { DispatchQueue.main.async { [store] in Self.sayFromAnotherMac(store.directory) } }
     }
 
+    /// Another copy of the app has the folder: this one says so and ends, before it has read or written anything.
+    static func sayAlreadyRunning() {
+        let alert = NSAlert()
+        alert.messageText = "PasteClip is already running"
+        alert.informativeText = "Another copy of it is open. To use this one, quit that one from its menu bar icon first, then open this one again."
+        NSApp.activate()
+        alert.runModal()
+    }
+
     private static func sayFromAnotherMac(_ folder: URL) {
         let alert = NSAlert()
         alert.messageText = "Your earlier clips can't be opened on this Mac"
@@ -161,7 +178,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     /// Lets you jump straight to a screen while working on the UI:
-    /// `PasteClip --open shelf|card|ask-text|welcome|chat|answer|capture|timer|timer-due|note|notes-list|preview|editor|float|general|text|translation|privacy|shortcuts`, `--translate "some text"`,
+    /// `PasteClip --open shelf|card|ask-text|welcome|chat|answer|capture|pause|timer|timer-due|note|notes-list|preview|editor|float|general|text|translation|privacy|shortcuts`, `--translate "some text"`,
     /// `--translate-image path/to/image.png` (floated, translated where its text is), `--read-text-from
     /// path/to/image.png` (as if that area of the screen were picked for its text), or `--open offer|stack`
     /// (the card after a screenshot for the latest image; the paste stack with the three latest texts).
@@ -181,7 +198,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if let i = args.firstIndex(of: "--translate-image"), args.indices.contains(i + 1),
            let source = CGImageSourceCreateWithURL(URL(fileURLWithPath: args[i + 1]) as CFURL, nil),
            let image = CGImageSourceCreateImageAtIndex(source, 0, nil) {
-            floatingImages.showTranslated(image, over: nil)
+            floatingImages.show(image, over: nil, translate: true)
             return
         }
         guard let i = args.firstIndex(of: "--open"), args.indices.contains(i + 1) else { return }
@@ -190,6 +207,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         } else if args[i + 1] == "stack" {
             store.stackMode = true
             for item in store.items.filter({ $0.kind == .text }).prefix(3).reversed() { store.addToStack(item) }
+        } else if args[i + 1] == "pause" {
+            // The menu bar icon isn't in its place yet.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { self.store.pause() }
         } else if args[i + 1] == "note" {
             notes.newNote()
         } else if args[i + 1] == "notes-list" {
@@ -261,6 +281,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func bindSettings() {
+        store.pause(until: settings.pausedUntil)
         settings.$historyLimit.sink { [store] in store.historyLimit = $0 }.store(in: &subscriptions)
         settings.$retentionMinutes.sink { [store, settings] in store.retentionMinutes = settings.clipMinutes($0) }.store(in: &subscriptions)
         settings.$hidesSecrets.sink { [store] in store.hidesSecrets = $0 }.store(in: &subscriptions)
@@ -288,7 +309,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             .store(in: &subscriptions)
 
         // Re-register shortcuts when they change; drop them while a shortcut field is recording.
-        let shortcuts = [settings.$shelfHotKey, settings.$stackHotKey, settings.$pasteNextHotKey,
+        let shortcuts = [settings.$shelfHotKey, settings.$stackHotKey, settings.$pasteNextHotKey, settings.$pauseHotKey,
                          settings.$captureTextHotKey, settings.$screenshotHotKey, settings.$translateHotKey,
                          settings.$translateScreenHotKey, settings.$floatImageKey,
                          settings.$newNoteHotKey, settings.$allNotesHotKey, settings.$archivedNotesHotKey,
@@ -336,6 +357,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             (settings.shelfHotKey, { [weak self] in self?.shelf.toggle() }),
             (settings.stackEnabled ? settings.stackHotKey : nil, { [weak self] in self?.toggleStack() }),
             (settings.stackEnabled ? settings.pasteNextHotKey : nil, { [weak self] in self?.pasteNextFromStack() }),
+            (settings.pauseHotKey, { [weak self] in self?.togglePause() }),
             (settings.activeCaptureTextKey, { [weak self] in self?.captureText() }),
             (settings.activeCaptureKey, { [weak self] in self?.captureScreenshot() }),
             (settings.activeTranslateScreenKey, { [weak self] in self?.translateScreen() }),
@@ -368,6 +390,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     // MARK: - Paste stack
 
     @objc private func toggleStack() {
+        // It collects what is saved: nothing would come in.
+        if store.paused, !store.stackMode { return pauseNotice.show(under: iconPlace) }
         store.stackMode.toggle()
     }
 
@@ -404,7 +428,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     @objc private func captureScreenshot() {
         // Not allowed yet: the card that says so comes up where the shelf is.
         if !ScreenTextCapture.hasAccess { shelf.hide() }
-        screenshot.start(hiding: screenshotOffer.windowIDs, frozen: { [weak self] in self?.shelf.hide() })
+        screenshot.start(hiding: screenshotOffer.windowIDs.union(pauseNotice.windowIDs), frozen: { [weak self] in self?.shelf.hide() })
     }
 
     // MARK: - Translation
@@ -526,10 +550,47 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private func setupStatusItem() {
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
-        statusItem.button?.image = MenuBarIcon.image
         let menu = NSMenu()
         menu.delegate = self
+        // Items are greyed out by hand.
+        menu.autoenablesItems = false
         statusItem.menu = menu
+        var last = store.pausedUntil
+        store.$pausedUntil.removeDuplicates().receive(on: DispatchQueue.main).sink { [weak self] until in
+            guard let self else { return }
+            self.settings.pausedUntil = until
+            self.statusItem.button?.image = until == nil ? MenuBarIcon.image : MenuBarIcon.paused
+            self.statusItem.button?.toolTip = until == nil ? nil : "Saving is paused"
+            defer { last = until }
+            guard until != last else { return }
+            self.pauseNotice.show(under: self.iconPlace, ended: last.map { $0 <= Date() } ?? false)
+        }.store(in: &subscriptions)
+        store.onSkipped = { [weak self] in self?.nod() }
+    }
+
+    /// Nil just after launch, when macOS hasn't given it a place.
+    private var iconPlace: NSRect? { statusItem.button?.window.flatMap { $0.frame.height > 0 ? $0.frame : nil } }
+
+    /// The icon blinks once, softly: that copy was let go by.
+    private func nod() {
+        guard let button = statusItem.button, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else { return }
+        NSAnimationContext.runAnimationGroup({ $0.duration = 0.14; button.animator().alphaValue = 0.25 }, completionHandler: {
+            NSAnimationContext.runAnimationGroup { $0.duration = 0.22; button.animator().alphaValue = 1 }
+        })
+    }
+
+    /// The notice would lie under it.
+    func menuWillOpen(_ menu: NSMenu) { pauseNotice.hide() }
+
+    // MARK: - Notifications
+
+    /// Also while PasteClip itself is in front, such as its Settings: macOS keeps them back then unless told.
+    func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification) async -> UNNotificationPresentationOptions { [.banner, .list] }
+
+    /// A click on "Time's up" opens that timer, to finish or snooze it.
+    func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse) async {
+        let id = response.notification.request.identifier
+        await MainActor.run { timers.openDue(id) }
     }
 
     func menuNeedsUpdate(_ menu: NSMenu) {
@@ -545,11 +606,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         // the card after a capture, the archived notes in the window of all notes.
         menu.addItem(item("Open PasteClip", #selector(openShelf), settings.shelfHotKey))
         if settings.stackEnabled {
-            menu.addItem(item(store.stackMode ? "Stop Paste Stack" : "Start Paste Stack", #selector(toggleStack), settings.stackHotKey))
+            let stack = item(store.stackMode ? "Stop Paste Stack" : "Start Paste Stack", #selector(toggleStack), settings.stackHotKey)
+            stack.isEnabled = store.stackMode || !store.paused
+            menu.addItem(stack)
         }
         group(FeatureGroup.screen.title, [
             settings.captureEnabled ? item("Capture Screen Area", #selector(captureScreenshot), settings.screenshotHotKey) : nil,
             settings.floatEnabled ? item("Float Latest Image", #selector(floatImage), settings.floatImageKey) : nil,
+            floatingImages.count > 0 ? item(floatingImages.count == 1 ? "Close Floating Image" : "Close \(floatingImages.count) Floating Images",
+                                            #selector(closeFloatingImages), nil) : nil,
         ])
         group(FeatureGroup.text.title, [
             settings.aiEnabled ? item("Ask AI", #selector(openChats), settings.aiHotKey) : nil,
@@ -560,13 +625,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             settings.notesEnabled ? item("New Note", #selector(newNote), settings.newNoteHotKey) : nil,
             settings.notesEnabled ? item("All Notes", #selector(allNotes), settings.allNotesHotKey) : nil,
         ])
-        if floatingImages.count > 0 {
-            menu.addItem(.separator())
-            menu.addItem(item(floatingImages.count == 1 ? "Close Floating Image" : "Close \(floatingImages.count) Floating Images",
-                              #selector(closeFloatingImages), nil))
-        }
         menu.addItem(.separator())
-        menu.addItem(item(store.paused ? "Resume Capturing" : "Pause Capturing", #selector(togglePause), nil))
+        // For how long is chosen in the notice that follows.
+        let pause = item(store.paused ? "Resume Saving" : "Pause Saving", #selector(togglePause), settings.pauseHotKey)
+        if store.paused { pause.subtitle = store.pauseLeft.map { "Paused, \($0) min left" } ?? "Paused until you resume" }
+        menu.addItem(pause)
         if !Permission.allCases.allSatisfy(\.isOn) {
             menu.addItem(item("Finish Setting Up…", #selector(showPermissions), nil))
         }
@@ -606,7 +669,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     @objc private func openSettings() { settingsWindow.show() }
 
-    @objc private func togglePause() { store.paused.toggle() }
+    @objc private func togglePause() { store.paused ? store.resume() : store.pause() }
 
     @objc private func showPermissions() { settingsWindow.show(.general) }
 

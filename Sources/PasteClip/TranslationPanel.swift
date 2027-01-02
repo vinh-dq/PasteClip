@@ -287,11 +287,7 @@ final class TranslationController {
 
     /// Copy and Paste both keep the translation in the clip list, from "Translation".
     private func keep(_ text: AnswerCopy) {
-        if let item = store.addText(text.plain, source: "Translation", html: text.html) {
-            store.copyToPasteboard(item)
-        } else {
-            store.copyWithoutSaving(text.plain, html: text.html)
-        }
+        store.copyMade(text.plain, source: "Translation", html: text.html)
     }
 
     /// Takes the keys now, and AI can be asked: the AI shortcut goes on from this translation.
