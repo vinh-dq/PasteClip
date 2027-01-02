@@ -219,7 +219,7 @@ final class TextEdits {
             replace(with: text, job)
         case .copy:
             guard case .result(let text, _, _) = model.phase else { return }
-            if !store.items.contains(where: { $0.isTextual && $0.text == text }), let item = store.addText(text, source: "AI") { store.copyToPasteboard(item) } else { store.copyWithoutSaving(text) }
+            if store.items.contains(where: { $0.isTextual && $0.text == text }) { store.copyWithoutSaving(text) } else { store.copyMade(text, source: "AI") }
             job = nil
             pass(.nothing("Copied"), for: 1.4)
         case .again: run()

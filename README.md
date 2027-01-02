@@ -174,6 +174,7 @@ Skipped one? PasteClip offers it when you need it, or open **Settings → Genera
 - **Settings that show what they do**: the shelf, screenshots, translation, timers and notes each open with a short looping picture of the feature that follows your settings and shortcuts, and short choices sit side by side instead of in menus
 - **Privacy**: skips clips that password managers mark as private, and anything copied in apps you exclude. Links in a copied text open only web pages, e-mail and phone numbers
 - **Encrypted**: clips, pinboards, AI chats, notes and timers are files on this Mac, in `~/Library/Application Support/PasteClip`, encrypted for this Mac (AES-256). A copy of them or a backup can't simply be read; on another Mac they can't be opened, so export your notes before you move. It doesn't stop a program made to attack PasteClip that already runs under your account
+- **Pause saving**: **⌃⇧P**, the pause button in the shelf or the menu bar stops PasteClip from keeping what you copy, at once; the same again goes on. You copy and paste as always meanwhile, screenshots and translations too, and nothing of it is caught up on later. A notice under the menu bar icon lets you pick 15 minutes, 1 hour or until you resume; the icon shows two bars while it lasts, also after a restart. Clips you already have stay, and chats with AI are kept as usual
 - **Keys and passwords**: API keys, tokens, private keys, `.env` values and passwords in links are recognised on this Mac, covered in the shelf and deleted from it after 10 minutes (or an hour, a day, like others). They paste in full; ⌘J shows them, ⌘K keeps them, and in the shelf AI and translation get them only if you say so. A password standing alone looks like any word and isn't recognised
 - **Light or dark**: the sun / moon button at the top right of the shelf switches PasteClip between light and dark; Settings → General → Appearance goes back to following the system
 - **Settings**: paste into the front app or only copy, always plain text, how long and how many clips are kept (10 minutes to a month, 10 to 5,000), translation (languages and their order, service, API keys), privacy options (screen sharing, link previews (off unless you turn them on), passwords, temporary clips, ignored apps), shortcuts, sounds, launch at login
@@ -210,6 +211,7 @@ shortcuts, so change any that get in the way.
 | ⌃V | Open or close the shelf |
 | ⌃⇧C | Start or stop the paste stack |
 | ⌃⇧V | Paste the next clip from the stack |
+| ⌃⇧P | Pause or resume saving what you copy |
 | ⇧⌘1 | Screenshot: 1 an area, 2 a scrolling capture (scroll by hand, Space to finish), 3 a window; Space goes from one to the next; saved as a clip and copied; a card in the corner offers Copy Text C, Edit E, Float P, Translate T, Ask AI A (Settings → Capture can instead always copy, edit or float) |
 | ⇧⌘2 | Translate an area of the screen in one step: the translation floats over it, where the text was (not set on a new install; use ⇧⌘1, then T) |
 | ⌥&#96; | Copy text from an area of the screen in one step (not set on a new install; use ⇧⌘1, then C) |

@@ -617,15 +617,14 @@ struct ShelfView: View {
             searchField
             boardTabs
             Spacer(minLength: 4)
-            if store.paused {
-                Label("Paused", systemImage: "pause.circle.fill").foregroundStyle(.orange)
-            }
+            if store.paused { pausedNote }
             if store.stackMode {
                 Label("\(store.stack.count)", systemImage: "square.stack.3d.up.fill")
                     .foregroundStyle(Color.accentColor)
                     .help("Paste stack")
             }
             HStack(spacing: 2) {
+                if !store.paused { pauseButton }
                 newBoardButton
                 shortcutsButton
                 appearanceButton
@@ -721,6 +720,7 @@ struct ShelfView: View {
                 Text("Ask AI").font(.system(size: 12.5, weight: .semibold))
                 if let key = settings.aiHotKey { KeyHint(keys: key.display) }
             }
+            .fixedSize()
             .padding(.horizontal, 12)
             .frame(height: 32)
             .contentShape(Capsule())
@@ -766,6 +766,40 @@ struct ShelfView: View {
         .buttonStyle(.plain)
         .foregroundStyle(.onGlass)
         .help(dark ? "Light appearance" : "Dark appearance")
+    }
+
+    private var pauseButton: some View {
+        Button { store.pause() } label: {
+            Image(systemName: "pause")
+                .frame(width: 30, height: 30)
+                .modifier(BarControl(plain: true))
+        }
+        .buttonStyle(.plain)
+        .foregroundStyle(.onGlass)
+        .help("Pause Saving" + (settings.pauseHotKey.map { " (\($0.display))" } ?? ""))
+        .accessibilityLabel("Pause Saving")
+    }
+
+    /// In the place of the pause button: that nothing is saved, for how long still, and the way back.
+    private var pausedNote: some View {
+        HStack(spacing: 9) {
+            TimelineView(.periodic(from: .now, by: 5)) { _ in
+                Text(store.pauseLeft.map { "Paused, \($0) min left" } ?? "Paused").font(.system(size: 12.5)).monospacedDigit().foregroundStyle(.onGlass)
+            }
+            Button { store.resume() } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: "play.fill").font(.system(size: 10))
+                    Text("Resume").font(.system(size: 12.5, weight: .medium))
+                }
+                .foregroundStyle(.onInk).padding(.horizontal, 13).frame(height: 28)
+                .background(FlatFill(shape: Capsule()))
+                .contentShape(Capsule())
+            }
+            .buttonStyle(.plain)
+            .help("Resume Saving" + (settings.pauseHotKey.map { " (\($0.display))" } ?? ""))
+        }
+        .lineLimit(1).fixedSize()
+        .transition(.opacity)
     }
 
     private var newBoardButton: some View {
@@ -907,9 +941,10 @@ struct ShelfView: View {
         Menu {
             Button("New Text Item") { frame.compose() }
                 .keyboardShortcut("n")
-            if settings.stackEnabled { Button(store.stackMode ? "Stop Paste Stack" : "Start Paste Stack") { store.stackMode.toggle() } }
+            if settings.stackEnabled {
+                Button(store.stackMode ? "Stop Paste Stack" : "Start Paste Stack") { store.stackMode.toggle() }.disabled(store.paused && !store.stackMode)
+            }
             Divider()
-            Button(store.paused ? "Resume Capturing" : "Pause Capturing") { store.paused.toggle() }
             Button("Settings…") { state.onOpenSettings() }
                 .keyboardShortcut(",")
             Divider()

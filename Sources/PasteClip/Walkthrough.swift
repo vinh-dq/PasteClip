@@ -580,6 +580,39 @@ final class Walkthrough {
         key(53, "\u{1b}"); check("Esc closes it", !picker.isOpen)
     }
 
+    private func paused() {
+        part = "paused"
+        let sign = Renders.sample(CGSize(width: 900, height: 600), lines: ["The stand opens on Saturday"])
+        store.addImage(sign, title: "Sign"); open(); choose("Sign")
+        let count = store.items.count
+        func png() -> Data? { board.data(forType: .png) }
+
+        let capture = ScreenshotCapture(store: store, settings: settings), image = NSBitmapImageRep(data: sign)!.cgImage!
+        var unsaved = 0, captured = 0
+        capture.onUnsaved = { _, _ in unsaved += 1 }; capture.onCaptured = { _ in captured += 1 }
+        store.pause(); board.clearContents()
+        capture.save(sign, PickedScreenshot(image: image, scale: 2, frame: nil))
+        check("a screenshot is copied and handed on, not kept", png() == sign && unsaved == 1 && captured == 0 && store.items.count == count)
+
+        // Its translation is made up: reading a picture takes macOS most of a minute the first time.
+        frame.translate(into: "vi")
+        guard case .picture(let picture) = frame.made else { return check("the picture is translated", false) }
+        picture.stop(); picture.take(.init(image: NSBitmapImageRep(data: Renders.sample(CGSize(width: 700, height: 500), lines: ["Saturday"]))!.cgImage!, spots: [], by: "Google", isStandIn: false), in: "vi"); wait(0.3)
+        board.clearContents(); press("c", .command); wait(0.3)
+        check("its translation is copied, not kept", png().flatMap { NSBitmapImageRep(data: $0)?.pixelsWide } == 700 && store.items.count == count)
+        open(); choose("Sign"); wait(0.2)
+        var floated = 0, clips = 0
+        shelf.onFloatUnsaved = { _ in floated += 1 }; shelf.onFloatImages = { clips += $0.count }
+        if !frame.showsMade { frame.show(.made) }; wait(0.2)
+        click(frame.place.maxX - 71, frame.place.minY + 20); wait(0.3)
+        check("Float floats it, not kept (\(floated), \(clips))", floated == 1 && clips == 0 && store.items.count == count)
+
+        store.resume(); store.poll()
+        check("nothing is caught up on", store.items.count == count)
+        capture.save(sign, PickedScreenshot(image: image, scale: 2, frame: nil))
+        check("then screenshots are kept again", captured == 1 && unsaved == 1 && store.items.count == count + 1)
+    }
+
     private func secrets() {
         part = "secrets"
         // Nobody's: nothing is sent anywhere.
@@ -713,6 +746,11 @@ final class Walkthrough {
         // `picker walk`: the ways of taking a screenshot, switched with the mouse and by keys. Takes none.
         if CommandLine.arguments.contains("picker") {
             picker()
+            return done(nil)
+        }
+        // `pause walk`: what PasteClip itself makes while saving is paused.
+        if CommandLine.arguments.contains("pause") {
+            paused()
             return done(nil)
         }
         // `secrets walk`: clips with keys and passwords, by keys and with the mouse.

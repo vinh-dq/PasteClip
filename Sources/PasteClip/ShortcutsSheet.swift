@@ -15,6 +15,7 @@ struct ShortcutsSheet: View {
          ("Ask AI: selected text, chosen clips, or a new chat", settings.aiEnabled ? settings.aiHotKey?.display : nil),
          ("Edit selected text", settings.aiEnabled ? settings.editHotKey?.display ?? settings.aiHotKey.map { "\($0.display) twice" } : nil),
          ("Float the latest image", settings.activeFloatKey?.display),
+         ("Pause or resume saving", settings.pauseHotKey?.display),
          ("Start or stop paste stack", settings.stackEnabled ? settings.stackHotKey?.display : nil), ("Paste next from the stack", settings.stackEnabled ? settings.pasteNextHotKey?.display : nil)]
     }
 

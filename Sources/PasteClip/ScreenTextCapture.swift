@@ -95,11 +95,11 @@ final class ScreenTextCapture {
     private func finish(_ text: String?, translates: Bool) {
         running = false
         toast.sharingType = settings.hideDuringScreenSharing ? .none : .readOnly
-        guard let text, let item = store.addText(text, source: "Screen Text") else {
+        guard let text, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             toast.show(TextRecognizer.isFailing ? TextRecognizer.nothingFoundMessage : "No text found", symbol: "text.viewfinder")
             return
         }
-        store.copyToPasteboard(item)
+        store.copyMade(text, source: "Screen Text")
         onCopied?()
         if translates, settings.translationEnabled, settings.translateScreenText, let onTranslate {
             // The translation panel says the rest; "Reading text…" mustn't stay behind.
@@ -107,7 +107,7 @@ final class ScreenTextCapture {
             return onTranslate(text)
         }
         let lines = text.split(separator: "\n").count
-        toast.show(lines > 1 ? "Copied \(lines) lines of text" : "Copied text", symbol: "checkmark.circle.fill",
+        toast.show((lines > 1 ? "Copied \(lines) lines of text" : "Copied text") + (store.paused ? ", not saved" : ""), symbol: "checkmark.circle.fill",
                    preview: text)
     }
 }
@@ -120,6 +120,8 @@ final class ScreenshotCapture {
     private let toast = Toast()
     private let picker = ScreenPicker()
     private var running = false
+    /// Called instead while saving is paused: copied, but no clip, with where on screen it goes.
+    var onUnsaved: ((CGImage, NSRect?) -> Void)?
     /// Called with the new clip once it's saved and copied.
     var onCaptured: ((ClipItem) -> Void)?
 
@@ -148,10 +150,17 @@ final class ScreenshotCapture {
         }
     }
 
-    private func save(_ png: Data?, _ shot: PickedScreenshot) {
+    func save(_ png: Data?, _ shot: PickedScreenshot) {
         running = false
         // Where it was taken, so floating it puts it back over that spot.
         let frame = shot.frame.flatMap { FloatingImages.placement(of: shot.image, at: $0) }
+        if store.paused, let png {
+            store.copyWithoutSaving(picture: png)
+            toast.sharingType = settings.hideDuringScreenSharing ? .none : .readOnly
+            toast.show("Screenshot copied, not saved", symbol: "pause.circle.fill")
+            onUnsaved?(shot.image, frame)
+            return
+        }
         guard let png, let item = store.addImage(png, source: "Screenshot", screenFrame: frame) else { return NSSound.beep() }
         store.copyToPasteboard(item)
         if settings.screenshotAction == .copy {

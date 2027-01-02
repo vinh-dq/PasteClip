@@ -55,10 +55,11 @@ final class FloatingImages {
         if translate { self.translate(window, to: target) }
     }
 
-    /// Floats a screenshot of an area exactly over that area (`placement`, on screen), and
-    /// translates it, so the translation reads in place of the text there.
-    func showTranslated(_ image: CGImage, over placement: NSRect?) {
-        translate(open(image, item: nil, placement: placement), to: nil)
+    /// Floats a picture that is no clip. A screenshot of an area goes exactly over that area (`placement`, on
+    /// screen), so its translation reads in place of the text there.
+    func show(_ image: CGImage, over placement: NSRect?, translate: Bool = false) {
+        let window = open(image, item: nil, placement: placement)
+        if translate { self.translate(window, to: nil) }
     }
 
     /// `frame` on screen, sized exactly as `image` shows there, when the image is that size
@@ -106,12 +107,7 @@ final class FloatingImages {
         window.recognitionLanguages = { [weak self] in self?.store.recognitionLanguages ?? TextRecognizer.defaultLanguages }
         window.startReading()
         window.onCopyText = { [weak self] text in
-            guard let self else { return }
-            if let item = self.store.addText(text, source: "Screen Text") {
-                self.store.copyToPasteboard(item)
-            } else {
-                self.store.copyWithoutSaving(text)
-            }
+            self?.store.copyMade(text, source: "Screen Text")
         }
         window.onTranslate = { [weak self, weak window] target in
             guard let self, let window else { return }
@@ -172,11 +168,12 @@ final class FloatingImages {
                 guard window.isCurrent(generation) else { return }
                 // The clip saved for another language is replaced; one saved by editing it, with
                 // saving turned off, was asked for and stays.
-                if self.settings.saveImageTranslations,
-                   let old = window.translatedClip.flatMap({ self.store.item(withID: $0.id) }), !old.isKept {
+                // Paused, nothing would take its place.
+                let saves = self.settings.saveImageTranslations && !self.store.paused
+                if saves, let old = window.translatedClip.flatMap({ self.store.item(withID: $0.id) }), !old.isKept {
                     self.store.delete(old)
                 }
-                let clip = self.settings.saveImageTranslations ? self.save(made.image, of: window, in: target) : nil
+                let clip = saves ? self.save(made.image, of: window, in: target) : nil
                 window.showTranslation(made, clip: clip, target: target)
             } catch {
                 guard window.isCurrent(generation), !Task.isCancelled else { return }

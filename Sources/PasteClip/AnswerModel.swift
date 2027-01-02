@@ -1341,11 +1341,10 @@ final class AnswerModel: ObservableObject, Identifiable {
     func copy(_ answer: AnswerCopy) {
         // Already a clip, such as a sentence that had nothing to correct: adding it again would move
         // that clip to the front and change where it says it's from.
-        if !store.items.contains(where: { $0.isTextual && $0.text == answer.plain }),
-           let item = store.addText(answer.plain, source: "AI", html: answer.html) {
-            store.copyToPasteboard(item)
-        } else {
+        if store.items.contains(where: { $0.isTextual && $0.text == answer.plain }) {
             store.copyWithoutSaving(answer.plain, html: answer.html)
+        } else {
+            store.copyMade(answer.plain, source: "AI", html: answer.html)
         }
     }
 }

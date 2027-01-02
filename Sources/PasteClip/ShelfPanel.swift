@@ -53,6 +53,7 @@ final class ShelfController {
     var onPasted: () -> Void = {}
     var onEditImage: (ClipItem) -> Void = { _ in }
     var onFloatImages: ([ClipItem]) -> Void = { _ in }
+    var onFloatUnsaved: (CGImage) -> Void = { _ in }
     /// Translates clips in the panel for translations, which can have languages downloaded.
     var onTranslateInto: ([ClipItem], String) -> Void = { _, _ in }
     /// Opens the AI window about some clips, or goes on with a chat in it.
@@ -156,9 +157,20 @@ final class ShelfController {
             store.copyWithoutSaving(words.plain, html: plainText || settings.alwaysPlainText ? nil : words.html)
             hide()
             sendPaste()
-        case .picture(_, let picture): picture.clip(in: store).map { paste([$0], plainText: false) }
+        case .picture(_, let picture):
+            if copyUnsaved(picture) {
+                hide()
+                sendPaste()
+            } else { picture.clip(in: store).map { paste([$0], plainText: false) } }
         case nil: NSSound.beep()
         }
+    }
+
+    /// While saving is paused a translated picture goes on the clipboard without becoming a clip.
+    private func copyUnsaved(_ picture: PictureTranslation) -> Bool {
+        guard store.paused, let png = (picture.made?.image).flatMap(MarkupRenderer.pngData) else { return false }
+        store.copyWithoutSaving(picture: png)
+        return true
     }
 
     private func copyShown() {
@@ -167,9 +179,9 @@ final class ShelfController {
         switch frame.usable {
         case .words(let words):
             // Kept as a clip, as a copied answer is in the AI window.
-            if case .answer(let model) = frame.made { model.copy(words) } else if let item = store.addText(words.plain, source: "Translation") { store.copyToPasteboard(item) } else { store.copyWithoutSaving(words.plain) }
+            if case .answer(let model) = frame.made { model.copy(words) } else { store.copyMade(words.plain, source: "Translation") }
             hide()
-        case .picture(_, let picture): picture.clip(in: store).map { copy([$0]) }
+        case .picture(_, let picture): if copyUnsaved(picture) { hide() } else { picture.clip(in: store).map { copy([$0]) } }
         case nil: NSSound.beep()
         }
     }
@@ -192,6 +204,10 @@ final class ShelfController {
     }
 
     private func floatMade() {
+        if store.paused, case .picture(_, let picture) = frame.usable, let image = picture.made?.image {
+            hide()
+            return onFloatUnsaved(image)
+        }
         guard case .picture(_, let picture) = frame.usable, let clip = picture.clip(in: store) else { return NSSound.beep() }
         floatImages([clip])
     }
@@ -260,7 +276,7 @@ final class ShelfController {
         if let one, one.isImage, let text = one.ocrText, !text.isEmpty {
             add("Copy Text in Image", "text.viewfinder") { [weak self] in
                 guard let self else { return }
-                if let item = self.store.addText(text, source: "Screen Text") { self.store.copyToPasteboard(item) } else { self.store.copyWithoutSaving(text) }
+                self.store.copyMade(text, source: "Screen Text")
                 self.hide()
             }
         }

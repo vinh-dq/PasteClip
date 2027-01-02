@@ -28,6 +28,8 @@ public struct KeyCombo: Codable, Equatable {
     public static let openShelf = KeyCombo(keyCode: 9, modifiers: control, keyName: "V")
     public static let toggleStack = KeyCombo(keyCode: 8, modifiers: control | shift, keyName: "C")
     public static let pasteNext = KeyCombo(keyCode: 9, modifiers: control | shift, keyName: "V")
+    // P = 35, with ⌃⇧ as the other keys of the clipboard.
+    public static let pauseSaving = KeyCombo(keyCode: 35, modifiers: control | shift, keyName: "P")
     // → = 124, ← = 123. Only active while the shelf is open.
     public static let nextPinboard = KeyCombo(keyCode: 124, modifiers: command, keyName: "→")
     public static let previousPinboard = KeyCombo(keyCode: 123, modifiers: command, keyName: "←")
@@ -234,6 +236,12 @@ public final class AppSettings: ObservableObject {
     @Published public var shelfHotKey: KeyCombo? { didSet { store(shelfHotKey, "shelfHotKey") } }
     @Published public var stackHotKey: KeyCombo? { didSet { store(stackHotKey, "stackHotKey") } }
     @Published public var pasteNextHotKey: KeyCombo? { didSet { store(pasteNextHotKey, "pasteNextHotKey") } }
+    @Published public var pauseHotKey: KeyCombo? { didSet { store(pauseHotKey, "pauseHotKey") } }
+    /// `ClipStore.pausedUntil`, kept: saving mustn't go on because the app or the Mac was started again.
+    public var pausedUntil: Date? {
+        get { defaults.object(forKey: "pausedUntil") as? Date }
+        set { defaults.set(newValue, forKey: "pausedUntil") }
+    }
     @Published public var nextPinboardKey: KeyCombo? { didSet { store(nextPinboardKey, "nextPinboardKey") } }
     @Published public var previousPinboardKey: KeyCombo? { didSet { store(previousPinboardKey, "previousPinboardKey") } }
     @Published public var captureTextHotKey: KeyCombo? { didSet { store(captureTextHotKey, "captureTextHotKey") } }
@@ -522,6 +530,7 @@ public final class AppSettings: ObservableObject {
         shelfHotKey = Self.load(defaults, "shelfHotKey", default: .openShelf)
         stackHotKey = Self.load(defaults, "stackHotKey", default: .toggleStack)
         pasteNextHotKey = Self.load(defaults, "pasteNextHotKey", default: .pasteNext)
+        pauseHotKey = Self.load(defaults, "pauseHotKey", default: .pauseSaving)
         nextPinboardKey = Self.load(defaults, "nextPinboardKey", default: .nextPinboard)
         previousPinboardKey = Self.load(defaults, "previousPinboardKey", default: .previousPinboard)
         captureTextHotKey = Self.load(defaults, "captureTextHotKey", default: .captureText)
@@ -652,6 +661,12 @@ public final class AppSettings: ObservableObject {
             store(translateHotKey, "translateHotKey")
             defaults.set(true, forKey: "aiAndTranslateKeysSwapped")
         }
+        // New in 2.10: a key the user already gave to something else stays there.
+        if defaults.data(forKey: "pauseHotKey") == nil,
+           [shelfHotKey, stackHotKey, pasteNextHotKey, screenshotHotKey, translateScreenHotKey, captureTextHotKey, translateHotKey, floatImageKey,
+            aiHotKey, editHotKey, newTimerHotKey, newNoteHotKey, allNotesHotKey, archivedNotesHotKey].contains(.pauseSaving) {
+            pauseHotKey = nil
+        }
         // Floating an image was ⇧⌘P, VS Code's Command Palette, at first; a key kept as it was moves
         // to the new default once.
         if !defaults.bool(forKey: "floatImageKeyMoved") {
@@ -673,6 +688,7 @@ public final class AppSettings: ObservableObject {
         shelfHotKey = .openShelf
         stackHotKey = .toggleStack
         pasteNextHotKey = .pasteNext
+        pauseHotKey = .pauseSaving
         nextPinboardKey = .nextPinboard
         previousPinboardKey = .previousPinboard
         captureTextHotKey = .captureText

@@ -631,11 +631,13 @@ final class PictureTranslation: ObservableObject {
             try Task.checkCancellation()
             // With a language that failed, it's tried again the next time.
             if made.problem == nil { model.done[target] = made }
-            (model.made, model.madeIn) = (made, target)
+            model.take(made, in: target)
             // One pasted while part of it had failed was another picture.
             model.saved[target] = nil
         }
     }
+
+    func take(_ result: ImageTranslator.Result, in target: String) { (made, madeIn) = (result, target) }
 
     private func run(_ body: @escaping @MainActor (PictureTranslation) async throws -> Void) {
         task?.cancel()
